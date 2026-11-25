@@ -1,5 +1,6 @@
 #include <iostream>
 #include <string>
+#include <vector>
 
 // UWP-style Navigation Drawer Component for GmailMobile
 // Windows 10 Mobile (Lumia 830) Compatibility
@@ -7,7 +8,7 @@
 class NavigationDrawer {
 private:
     bool isOpen;
-    std::string[] menuItems = {"Inbox", "Starred", "Snoozed", "Important", "Sent", "Drafts", "Trash"};
+    std::vector<std::string> menuItems = {"Inbox", "Starred", "Snoozed", "Important", "Sent", "Drafts", "Trash"};
     
 public:
     NavigationDrawer() : isOpen(false) {}
