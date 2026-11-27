@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    IgnorableNamespaces="uap mp">
+  <Identity
+      Name="GmailMobile"
+      Publisher="CN=MyPublisher"
+      Version="1.0.0.0" />
+  <Properties>
+    <DisplayName>Gmail Mobile</DisplayName>
+    <PublisherDisplayName>My Publisher</PublisherDisplayName>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily
+        Name="Windows.Mobile"
+        MinVersion="10.0.16299.0"
+        MaxVersionTested="10.0.19041.0" />
+  </Dependencies>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="enterpriseAuthentication" />
+  </Capabilities>
+  <Applications>
+    <Application Id="GmailMobileApp"
+        Executable="GmailMobile.exe"
+        EntryPoint="GmailMobile.App">
+      <uap:VisualElements
+          DisplayName="Gmail Mobile"
+          Description="A lightweight Gmail client for Windows 10 Mobile."
+          Square150x150Logo="Assets/StoreLogo.png"
+          Square44x44Logo="Assets/SmallLogo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets/WideLogo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>

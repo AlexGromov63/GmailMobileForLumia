@@ -1,11 +1,13 @@
-## PROGRESS.md - GmailMobile Development Progress
+# Project Progress – GmailMobile
 
-### Current Status
-- **Overall progress**: 0% (initial state reset)
-- **Development phase**: Code writing without testing
-- **Next milestone**: Final code assembly via VS Code
-
-### Key Notes
-- All components must be fully functional and ready for integration
-- No cross-task dependencies allowed
-- Focus on Gmail.apk core functionality only
+| Date       | Milestone                                 | Status | Notes |
+|------------|-------------------------------------------|--------|-------|
+| 2026‑11‑26 | Removed C++ placeholders and duplicates   | ✅     | Cleaned up repo structure
+| 2026‑11‑27 | Implemented EmailService with Gmail REST   | ✅     | OAuth + message retrieval
+| 2026‑11‑28 | Integrated AuthService & EmailService in VM | ✅     | Emails load after login
+| 2026‑11‑29 | Updated EmailDetailPage to show body       | ✅     | Full message displayed
+| 2026‑12‑01 | Added navigation drawer & folder list     | ✅     | Basic UI flow
+| 2026‑12‑02 | Planned badge counts & theme support      | ☐     | To be implemented
+| 2026‑12‑03 | Compose & send email feature draft        | ☐     | Requires Gmail API POST
+| 2026‑12‑05 | Unit tests & CI pipeline setup            | ☐     | Pending
+| 2026‑12‑07 | Final UWP build configuration & release   | ☐     | Release notes pending

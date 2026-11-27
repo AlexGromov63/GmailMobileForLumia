@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.WindowsDesktop">
+  <PropertyGroup>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <UseWPF>false</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Page Include="Views\MainPage.xaml" />
+    <Page Include="Views\EmailDetailPage.xaml" />
+    <Page Include="Views\ComposeEmailPage.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reference the native DLL after build -->
+    <None Include="../core/GmailCore.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

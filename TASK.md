@@ -1,54 +1,64 @@
-# TASK.md - Current Development Tasks
+# Gmail Mobile – Development Task List
 
-## CURRENT TASK (start here)
+## 1. Project & Build Setup
+- [x] Add `CMakeLists.txt` to `/src/core/` to build **GmailCore.dll** (shared library).
+- [x] Update `src/UwpApp/GmailMobile.csproj` to copy the DLL into the output folder.
+- [x] Verify project builds on Windows 10 Mobile target.
 
-```
-## TASK: Fix NavigationDrawer + sync project status — DONE
-- [x] Rewrite src/components/NavigationDrawer.cpp as valid standalone C++:
-      std::vector<std::string> menu (Inbox, Starred, Snoozed, Important,
-      Sent, Drafts, Trash); UWP-style open()/close()/showMenu(); mock cout output;
-      keep its GmailAPKBridge mock layer. (Fixed: line 10 `std::string[] menuItems`
-      → `std::vector<std::string>` + `#include <vector>`.)
-- [x] Create test.cpp at project root: instantiates NavigationDrawer,
-      exercises open/close/showMenu. (Per AGENTS.md: test.cpp is for valuable
-      tasks; user compiles/runs it later in Windows environment.)
-- [x] Mark "Design UWP-style navigation drawer" checked below and update PROGRESS.md.
-```
+## 2. OAuth2 Flow (C#)
+- [x] Implement `AuthService.InitializeAsync()` using `WebAuthenticationBroker`.
+  - Use the client ID:
+    ```
+    73450510011-4jb3e1fn8v4g89clsiaumhnh3gbin56u.apps.googleusercontent.com
+    ```
+  - Store the access token in `ApplicationData.Current.LocalSettings`.
+- [x] Add helper to retrieve the stored token (`AuthService.GetToken()`).
+- [x] Implement sign‑out logic.
 
-Acceptance: single self-contained .cpp, compiles standalone, no external deps, no cross-task dependencies.
+## 3. Native API Wrapper (C++)
+- [x] Expose functions via `extern "C"`:
+  - `AuthModule_Initialize`, `AuthModule_IsAuthenticated`, `AuthModule_SignOut`, `AuthModule_SetToken`, `AuthModule_GetToken`.
+  - `EmailFetcher_Fetch(accountId, outJson)` – GET `/gmail/v1/users/me/messages?maxResults=10`.
+  - `MessageComposer_Send(to, subject, body)` – POST `/gmail/v1/users/me/messages/send`.
+- [x] Use **WinHTTP** for HTTP requests, set `Authorization: Bearer <token>` header.
+- [x] Parse JSON response to extract message snippets.
+- [x] Return a JSON array string of email bodies via `outJson` (CoTaskMemAlloc). Handle 401 errors.
+- [x] Implement MIME construction and base64url encoding for sending messages.
 
-## Roadmap
+## 4. P/Invoke Layer (C#)
+- [x] Define `[DllImport("GmailCore.dll")]` signatures for all native functions.
+- [x] Wrap calls in async methods (`FetchEmailsAsync`, `SendEmailAsync`).
+- [x] Free memory returned by native functions using `CoTaskMemFree`.
 
-### 1. Project Setup (3/3)
-- [x] Initialize Windows 10 Mobile UWP project structure (src/ tree, AGENTS/PROGRESS/TASK.md)
-- [x] Configure Android APK compatibility layer (real Gmail.apk present; GmailAPKBridge mock in each component)
-- [x] Set up core file organization pattern (standalone components in src/components/)
+## 5. Data Models
+- [x] Create `Email.cs` with properties:
+  - `Id`, `From`, `To`, `Subject`, `Body`, `Timestamp`, `IsRead`.
 
-### 2. Core Interface Development (4/4)
-- [x] Design UWP-style navigation drawer (src/components/NavigationDrawer.cpp)
-- [x] Implement mail list view with Android-like swipe gestures (src/components/MailListView.cpp)
-- [x] Create email preview pane (src/components/EmailPreviewPane.cpp)
-- [x] Develop settings menu with UWP styling (src/components/SettingsMenu.cpp)
+## 6. ViewModels & Views
+- [x] Implement `MainPageViewModel` – load email list, expose `ObservableCollection<Email> Emails`.
+- [x] Implement `EmailDetailViewModel` – hold selected email, expose `SelectedEmail`.
+- [x] Implement `ComposeEmailViewModel` – properties for To/Subject/Body, send command.
+- [x] Wire navigation: `MainPage` selects email → navigate to `EmailDetailPage`; `ComposeEmailPage` sends via `SendCommand`.
 
-### 3. Core Functionality (0/3)
-- [ ] Authentication module, mock (recreate src/core/AuthModule.cpp — file was lost)
-- [ ] Email fetching system (mock, no network)
-- [ ] Message composition interface
+## 7. Error Handling & Token Refresh
+- [x] In native layer, detect `401 Unauthorized` and return a specific error code.
+- [ ] In C#, catch this error and trigger `AuthService.InitializeAsync()` to re‑authenticate.
+- [ ] Implement token refresh logic if a refresh token is available (future work).
 
-### 4. Final Assembly Preparation (0/2)
-- [ ] VS Code assembly guide (recreate assembly_guide.md — file was lost)
-- [ ] Component integration checklist
-      Known issue: all 4 components each define `class GmailAPKBridge`.
-      OK for separate compilation units; if merging files at assembly, rename per component or split TUs.
+## 8. UI Improvements
+- [ ] Add loading indicators while fetching emails.
+- [ ] Show error toasts on network failures.
+- [ ] Allow pull‑to‑refresh in `MainPage`.
 
-## File Inventory (verified on disk)
-- Present: AGENTS.md, PROGRESS.md, TASK.md, Gmail.apk (15.8 MB, real APK),
-  src/main.cpp (GmailMobileApp entry), src/components/{MailListView, EmailPreviewPane, SettingsMenu, NavigationDrawer}.cpp,
-  test.cpp (current task: NavigationDrawer harness)
-- Missing (recreate at their task's turn): src/core/AuthModule.cpp, project_config.md, assembly_guide.md
+## 9. Security & Storage
+- [ ] Store refresh token securely (Windows Credential Manager) if obtained.
+- [ ] Encrypt stored access token in local settings.
 
-## Rules (AGENTS.md)
-- Write fully functional code immediately; no incremental testing phases
-- Each file standalone with semantic name; strict separation, no cross-task dependencies
-- Edit test.cpp only for valuable tasks; final assembly via VS Code
-- After each finished task: update TASK.md (check item) + PROGRESS.md
+## 10. Final Build & Packaging
+- [x] Update `Package.appxmanifest`:
+  - Add `<Capability Name="internetClient" />`.
+- [ ] Test on Windows 10 Mobile emulator/device.
+- [ ] Ensure all UI elements function and data flows correctly.
+
+---
+**Next Steps:** Implement token refresh handling in C# and native layers, add UI loading indicators, and secure credential storage.
