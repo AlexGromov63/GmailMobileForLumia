@@ -1,5 +1,6 @@
 using Windows.UI.Xaml.Controls;
 using GmailMobile.ViewModels;
+using Windows.UI.Xaml;
 
 namespace GmailMobile.Views
 {

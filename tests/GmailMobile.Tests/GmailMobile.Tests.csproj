@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.6.6" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.6" />
+  </ItemGroup>
+
+  <!-- Compile the platform-independent sources directly so tests run without UWP/Windows refs -->
+  <ItemGroup>
+    <Compile Include="..\..\src\UwpApp\Models\Email.cs" Link="Models\Email.cs" />
+    <Compile Include="..\..\src\UwpApp\Helpers\EmailParser.cs" Link="Helpers\EmailParser.cs" />
+    <Compile Include="..\..\src\UwpApp\Helpers\SimpleJson.cs" Link="Helpers\SimpleJson.cs" />
+  </ItemGroup>
+
+</Project>

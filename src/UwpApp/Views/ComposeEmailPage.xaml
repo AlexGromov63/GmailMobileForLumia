@@ -12,11 +12,14 @@
         <TextBlock Text="Compose Email" FontSize="24" Margin="0,0,0,12" />
         <StackPanel>
             <TextBlock Text="To:" />
-            <TextBox Text="{Binding To}" Margin="0,4,0,8" />
+            <TextBox x:Name="ToTextBox" Text="{Binding To}" Margin="0,4,0,8" />
+
             <TextBlock Text="Subject:" />
-            <TextBox x:Name="SubjectTextBox" Margin="0,4,0,8" />
+            <TextBox x:Name="SubjectTextBox" Text="{Binding Subject}" Margin="0,4,0,8" />
+
             <TextBlock Text="Body:" />
             <RichEditBox x:Name="BodyEditor" Height="200" Margin="0,4,0,8" />
+
             <Button Content="Send" Command="{Binding SendCommand}" Width="100" HorizontalAlignment="Right" />
         </StackPanel>
     </StackPanel>

@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using GmailMobile.Services;
+using GmailMobile.Helpers;
 
 namespace GmailMobile.ViewModels
 {
@@ -14,10 +15,10 @@ namespace GmailMobile.ViewModels
 
         public ComposeEmailViewModel()
         {
-            SendCommand = new RelayCommand(async () => await SendEmailAsync(), () => !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
+            SendCommand = new RelayCommand(async () => await SendAsync(), () => !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
         }
 
-        private async Task SendEmailAsync()
+        public async Task SendAsync()
         {
             await EmailService.SendEmailAsync(To, Subject, Body);
         }

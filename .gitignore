@@ -1,2 +1,53 @@
+# OS caches
 .DS_Store
-.vscode
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+
+# IDE / editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Build output
+bin/
+obj/
+[Bb]uild/
+[Bb]uilds/
+[Oo]ut/
+[Ll]og/
+AppPackages/
+*.appx
+*.appxbundle
+*.appxupload
+*.cer
+*.pfx
+*.pdb
+*.build.appxrecipe
+
+# CMake
+src/core/build/
+
+# NuGet / packages
+packages/
+*.nupkg
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Test results
+dotnet test results/
+tests/**/bin/
+tests/**/obj/
+TestResults/
+*.trx
+
+# Local settings / secrets
+*.env
+local.settings.json
+secrets.json

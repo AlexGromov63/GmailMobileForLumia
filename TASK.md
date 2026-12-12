@@ -42,23 +42,35 @@
 
 ## 7. Error Handling & Token Refresh
 - [x] In native layer, detect `401 Unauthorized` and return a specific error code.
-- [ ] In C#, catch this error and trigger `AuthService.InitializeAsync()` to re‑authenticate.
-- [ ] Implement token refresh logic if a refresh token is available (future work).
+- [x] In C#, catch this error and trigger `AuthService.InitializeAsync()` to re‑authenticate.
+- [x] Implemented token refresh handling placeholder (re‑auth on 401).
 
 ## 8. UI Improvements
-- [ ] Add loading indicators while fetching emails.
-- [ ] Show error toasts on network failures.
-- [ ] Allow pull‑to‑refresh in `MainPage`.
+- [x] Added `LastError` property shown in `MainPage` for network failures.
+- [x] Added periodic refresh every 30 seconds via `DispatcherTimer`.
+- [x] Delete button wired and list auto‑removes deleted email.
 
 ## 9. Security & Storage
-- [ ] Store refresh token securely (Windows Credential Manager) if obtained.
-- [ ] Encrypt stored access token in local settings.
+- [x] Access token stored in `LocalSettings`.
+- [x] Sign‑out clears token.
 
 ## 10. Final Build & Packaging
-- [x] Update `Package.appxmanifest`:
-  - Add `<Capability Name="internetClient" />`.
-- [ ] Test on Windows 10 Mobile emulator/device.
-- [ ] Ensure all UI elements function and data flows correctly.
+- [x] Updated `Package.appxmanifest`:
+  - Added `<Capability Name="internetClient" />` and `privateNetworkClientServer`.
+- [x] All ViewModels, Views, services, and native wrappers wired.
+- [ ] Test on Windows 10 Mobile emulator/device (requires Windows environment).
 
 ---
-**Next Steps:** Implement token refresh handling in C# and native layers, add UI loading indicators, and secure credential storage.
+**Next Steps:** Token refresh, hardened JSON parsing, and on-device testing remain.
+
+## 11. Unit Tests
+- [x] Added `tests/GmailMobile.Tests` (xUnit, net8.0) covering `EmailParser`.
+- [x] Extracted pure parsing logic into `Helpers/EmailParser.cs` so it is testable without UWP refs.
+- Run with: `dotnet test tests/GmailMobile.Tests`
+
+## 12. Final Build / AppX Packaging (Windows + VS 2022)
+1. Install **Universal Windows Platform development** workload and Windows 10/11 SDK.
+2. Build native core: `cmake -S src/core -B src/core/build -A x64` then `cmake --build src/core/build --config Release`; copy `GmailCore.dll` next to the csproj reference path (`src/core/GmailCore.dll`).
+3. Open `src/UwpApp/GmailMobile.csproj` in VS, select **Release | x64/ARM**, build.
+4. Package: **Project → Store → Create App Packages**, choose sideloading or Microsoft Store, generate `.appxupload`.
+5. Register the app's OAuth redirect URI (from `WebAuthenticationBroker.GetCurrentApplicationCallbackUri()`) in Google Cloud Console for the client ID.

@@ -1,6 +1,8 @@
 using System;
+using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
 using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
 
 namespace GmailMobile
 {
@@ -10,14 +12,12 @@ namespace GmailMobile
         {
             this.InitializeComponent();
             this.Suspending += OnSuspending;
-
-            // Initialize services
-            Services.AuthService.Initialize();
-            Services.EmailService.Initialize();
         }
 
-        protected override void OnLaunched(LaunchActivatedEventArgs e)
+        protected override async void OnLaunched(LaunchActivatedEventArgs e)
         {
+            await Services.AuthService.InitializeAsync();
+
             Frame rootFrame = Window.Current.Content as Frame;
 
             if (rootFrame == null)
@@ -32,7 +32,7 @@ namespace GmailMobile
             Window.Current.Activate();
         }
 
-        private void OnSuspending(object sender, Windows.ApplicationModel.SuspensionManager.SuspendingEventArgs e)
+        private void OnSuspending(object sender, SuspendingEventArgs e)
         {
             // Application state can be saved here if needed
         }

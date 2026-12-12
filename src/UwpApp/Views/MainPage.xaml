@@ -12,6 +12,7 @@
 
     <Grid Padding="12">
         <StackPanel>
+            <TextBlock Text="{Binding LastError}" Foreground="Red" Margin="0,0,0,8" />
             <Button Content="Compose" Click="ComposeButton_Click" HorizontalAlignment="Right" Margin="0,0,0,12" />
             <ListView ItemsSource="{Binding Emails}" SelectionMode="Single" x:Name="EmailList">
                 <ListView.ItemTemplate>

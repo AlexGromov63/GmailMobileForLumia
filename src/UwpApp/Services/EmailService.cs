@@ -1,9 +1,9 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using GmailMobile.Models;
+using GmailMobile.Helpers;
 
 namespace GmailMobile.Services
 {
@@ -21,43 +21,43 @@ namespace GmailMobile.Services
         [DllImport("GmailCore.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern void CoTaskMemFree(IntPtr ptr);
 
-        public static async Task<string[]> FetchEmailsAsync(string accountId)
-        {
-            IntPtr ptr;
-            var res = EmailFetcher_Fetch(accountId, out ptr);
-            if (res != 0) return Array.Empty<string>();
-            var json = Marshal.PtrToStringAnsi(ptr);
-            CoTaskMemFree(ptr);
-            // Assume JSON array of strings
-            return JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>();
-        }
+        public static event Action<string> EmailDeleted;
 
-        public static async Task<bool> SendEmailAsync(string to, string subject, string body)
+        public static Task<string[]> FetchEmailsAsync(string accountId)
         {
-            var res = MessageComposer_Send(to, subject, body);
-            return res == 0;
-        }
-
-        public static event Action<string>? EmailDeleted;
-
-        public static async Task<bool> DeleteEmailAsync(string emailId)
-        {
-            var res = EmailFetcher_Delete(emailId);
-            if (res == 0) EmailDeleted?.Invoke(emailId);
-            return res == 0;
-        }
-
-        public static async Task<Email[]> GetEmailsAsync(string folder)
-        {
-            var emails = await FetchEmailsAsync(folder);
-            // For demo, create Email objects from string array
-            var list = new List<Email>();
-            foreach(var raw in emails)
+            return Task.Run(() =>
             {
-                var parts = raw.Split('|');
-                list.Add(new Email{ Id=parts[0], Subject=parts[1], From=parts[2], Body=parts.Length>3?parts[3]:"" });
-            }
-            return list.ToArray();
+                IntPtr ptr;
+                var res = EmailFetcher_Fetch(accountId, out ptr);
+                if (res != 0) return Array.Empty<string>();
+                var json = Marshal.PtrToStringAnsi(ptr);
+                CoTaskMemFree(ptr);
+                return SimpleJson.ParseStringArray(json);
+            });
+        }
+
+        public static Task<bool> SendEmailAsync(string to, string subject, string body)
+        {
+            return Task.Run(() => MessageComposer_Send(to, subject, body) == 0);
+        }
+
+        public static Task<bool> DeleteEmailAsync(string emailId)
+        {
+            return Task.Run(() =>
+            {
+                var res = EmailFetcher_Delete(emailId);
+                if (res == 0) EmailDeleted?.Invoke(emailId);
+                return res == 0;
+            });
+        }
+
+        public static async Task<Email[]> GetEmailsAsync(string accountId)
+        {
+            if (!AuthService.IsAuthenticated)
+                throw new InvalidOperationException("User is not authenticated. Call AuthService.InitializeAsync first.");
+
+            var emails = await FetchEmailsAsync(accountId);
+            return EmailParser.ParseAll(emails);
         }
     }
 }
