@@ -1,76 +1,59 @@
 # Gmail Mobile – Development Task List
 
 ## 1. Project & Build Setup
-- [x] Add `CMakeLists.txt` to `/src/core/` to build **GmailCore.dll** (shared library).
-- [x] Update `src/UwpApp/GmailMobile.csproj` to copy the DLL into the output folder.
-- [x] Verify project builds on Windows 10 Mobile target.
+- [x] `CMakeLists.txt` in `src/core/` builds **GmailCore.dll** as a plain Win32 DLL (`VS_WINRT_COMPONENT FALSE`) — VS2017 compatible.
+- [x] `src/UwpApp/GmailMobile.csproj` is a classic VS2017 UWP project (UAP, x86/x64/ARM, LangVersion 7.3, `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14).
+- [x] Native DLL copied to output (`..\core\GmailCore.dll`).
+- [x] MinVersion `10.0.15063.0` so Lumia 830 can install.
+- [x] `.gitignore` for macOS/IDE/build outputs/secrets.
 
-## 2. OAuth2 Flow (C#)
-- [x] Implement `AuthService.InitializeAsync()` using `WebAuthenticationBroker`.
-  - Use the client ID:
-    ```
-    73450510011-4jb3e1fn8v4g89clsiaumhnh3gbin56u.apps.googleusercontent.com
-    ```
-  - Store the access token in `ApplicationData.Current.LocalSettings`.
-- [x] Add helper to retrieve the stored token (`AuthService.GetToken()`).
-- [x] Implement sign‑out logic.
+## 2. OAuth2 (C#) — Authorization Code + PKCE
+- [x] `AuthService.InitializeAsync()` uses `WebAuthenticationBroker` with `response_type=code`, `code_challenge_method=S256`, `redirect_uri=http://localhost`.
+- [x] Client ID: `73450510011-n55jvt6o8h83l49m2md5u5k73g4t2kch.apps.googleusercontent.com` (Desktop app; loopback allowed, no redirect-URI field needed).
+- [x] Code exchanged at `https://oauth2.googleapis.com/token` with `code_verifier` (no client secret).
+- [x] Access token stored in `ApplicationData.Current.LocalSettings`; set into native core via `AuthModule_SetToken`.
+- [x] Sign-out clears token.
+- [ ] Token refresh via `refresh_token` (`access_type=offline` requested).
 
-## 3. Native API Wrapper (C++)
-- [x] Expose functions via `extern "C"`:
-  - `AuthModule_Initialize`, `AuthModule_IsAuthenticated`, `AuthModule_SignOut`, `AuthModule_SetToken`, `AuthModule_GetToken`.
-  - `EmailFetcher_Fetch(accountId, outJson)` – GET `/gmail/v1/users/me/messages?maxResults=10`.
-  - `MessageComposer_Send(to, subject, body)` – POST `/gmail/v1/users/me/messages/send`.
-- [x] Use **WinHTTP** for HTTP requests, set `Authorization: Bearer <token>` header.
-- [x] Parse JSON response to extract message snippets.
-- [x] Return a JSON array string of email bodies via `outJson` (CoTaskMemAlloc). Handle 401 errors.
-- [x] Implement MIME construction and base64url encoding for sending messages.
+## 3. Native API (C++ / WinHTTP)
+- [x] `AuthModule_*` token functions.
+- [x] `EmailFetcher_Fetch` — lists 10 messages, fetches each `format=metadata`, extracts **id/subject/from/snippet**, JSON-escaped array output.
+- [x] `EmailFetcher_Delete` — DELETE `/messages/{id}`, expects 204.
+- [x] `MessageComposer_Send` — builds MIME, base64url, POST `/messages/send`.
+- [x] 401 detection returns `-10`.
+- [ ] Full body fetch (`format=full` + payload decode) for detail view.
 
 ## 4. P/Invoke Layer (C#)
-- [x] Define `[DllImport("GmailCore.dll")]` signatures for all native functions.
-- [x] Wrap calls in async methods (`FetchEmailsAsync`, `SendEmailAsync`).
-- [x] Free memory returned by native functions using `CoTaskMemFree`.
+- [x] DllImports for all native functions + `CoTaskMemFree`.
+- [x] Calls wrapped in `Task.Run` (no UI blocking, no CS1998).
+- [x] JSON parsing via built-in `SimpleJson` (no System.Text.Json — incompatible with uap10.0.15063).
 
-## 5. Data Models
-- [x] Create `Email.cs` with properties:
-  - `Id`, `From`, `To`, `Subject`, `Body`, `Timestamp`, `IsRead`.
+## 5. Models / Helpers
+- [x] `Email` model (Id, From, To, Subject, Body, Timestamp, IsRead).
+- [x] `EmailParser` — parses `id|subject|from|snippet` (legacy 2-field supported).
+- [x] `SimpleJson` — string-array parser + `GetString`, full escape handling incl. `\uXXXX`.
+- [x] `RelayCommand`.
 
 ## 6. ViewModels & Views
-- [x] Implement `MainPageViewModel` – load email list, expose `ObservableCollection<Email> Emails`.
-- [x] Implement `EmailDetailViewModel` – hold selected email, expose `SelectedEmail`.
-- [x] Implement `ComposeEmailViewModel` – properties for To/Subject/Body, send command.
-- [x] Wire navigation: `MainPage` selects email → navigate to `EmailDetailPage`; `ComposeEmailPage` sends via `SendCommand`.
+- [x] `MainPageViewModel` — inbox list, 60s auto-refresh, `LastError` display, delete-removal via `EmailDeleted` event.
+- [x] `EmailDetailViewModel` — `SelectedEmail`, `DeleteEmailCommand`.
+- [x] `ComposeEmailViewModel` — To/Subject/Body, `SendCommand`.
+- [x] Navigation: MainPage select → EmailDetailPage (param), Compose button → ComposeEmailPage.
+- [x] XAML bindings for list, detail (+Delete button), compose (+Send command).
 
-## 7. Error Handling & Token Refresh
-- [x] In native layer, detect `401 Unauthorized` and return a specific error code.
-- [x] In C#, catch this error and trigger `AuthService.InitializeAsync()` to re‑authenticate.
-- [x] Implemented token refresh handling placeholder (re‑auth on 401).
+## 7. Unit Tests
+- [x] `tests/GmailMobile.Tests` (xUnit, net8.0): 10 tests — EmailParser (5) + SimpleJson (5). **All passing.**
+- Run: `dotnet test tests/GmailMobile.Tests`
 
-## 8. UI Improvements
-- [x] Added `LastError` property shown in `MainPage` for network failures.
-- [x] Added periodic refresh every 30 seconds via `DispatcherTimer`.
-- [x] Delete button wired and list auto‑removes deleted email.
+## 8. Packaging / Manifest
+- [x] Valid UWP manifest: `mp:PhoneIdentity`, `Windows.Universal` 15063–19041, `Resources/x-generate`, `Logo`, capabilities `internetClient` + `privateNetworkClientServer`, `uap:VisualElements` with correctly-sized logos (50/150/44/310x150/620x300 splash).
+- [x] Signed ARM package via VS **Project → Store → Create App Packages** (`src\UwpApp\AppPackages\...` → `.cer` then `.appx`).
 
-## 9. Security & Storage
-- [x] Access token stored in `LocalSettings`.
-- [x] Sign‑out clears token.
+## 9. Google Cloud Console checklist
+- [x] Desktop OAuth client (new ID), Gmail API enabled, both test accounts added as Test users, `http://localhost` loopback auto-allowed.
 
-## 10. Final Build & Packaging
-- [x] Updated `Package.appxmanifest`:
-  - Added `<Capability Name="internetClient" />` and `privateNetworkClientServer`.
-- [x] All ViewModels, Views, services, and native wrappers wired.
-- [ ] Test on Windows 10 Mobile emulator/device (requires Windows environment).
-
----
-**Next Steps:** Token refresh, hardened JSON parsing, and on-device testing remain.
-
-## 11. Unit Tests
-- [x] Added `tests/GmailMobile.Tests` (xUnit, net8.0) covering `EmailParser`.
-- [x] Extracted pure parsing logic into `Helpers/EmailParser.cs` so it is testable without UWP refs.
-- Run with: `dotnet test tests/GmailMobile.Tests`
-
-## 12. Final Build / AppX Packaging (Windows + VS 2022)
-1. Install **Universal Windows Platform development** workload and Windows 10/11 SDK.
-2. Build native core: `cmake -S src/core -B src/core/build -A x64` then `cmake --build src/core/build --config Release`; copy `GmailCore.dll` next to the csproj reference path (`src/core/GmailCore.dll`).
-3. Open `src/UwpApp/GmailMobile.csproj` in VS, select **Release | x64/ARM**, build.
-4. Package: **Project → Store → Create App Packages**, choose sideloading or Microsoft Store, generate `.appxupload`.
-5. Register the app's OAuth redirect URI (from `WebAuthenticationBroker.GetCurrentApplicationCallbackUri()`) in Google Cloud Console for the client ID.
+## 10. Remaining / known gaps
+- [ ] On-device smoke test (login → list → open → delete → send).
+- [ ] Automatic re-auth on 401 / token refresh.
+- [ ] Full message body in detail view.
+- [ ] Real logo artwork (placeholders are valid-size solid color).
