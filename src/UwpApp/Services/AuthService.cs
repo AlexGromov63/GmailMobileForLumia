@@ -136,8 +136,8 @@ namespace GmailMobile.Services
                 if (result.ResponseStatus != WebAuthenticationStatus.Success)
                 {
                     LastError = "Authentication failed: " + result.ResponseStatus;
-                    if (!string.IsNullOrEmpty(result.ResponseErrorDetail))
-                        LastError += " (" + result.ResponseErrorDetail + ")";
+                    if (result.ResponseErrorDetail != 0)
+                        LastError += " (error " + result.ResponseErrorDetail + ")";
                     return false;
                 }
 

@@ -48,8 +48,14 @@ namespace GmailMobile.Views
         private void OnViewModelPropertyChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             // Disable all inputs while a send is in flight.
+            // (StackPanel has no IsEnabled in UWP; set it on the controls.)
             if (e.PropertyName == nameof(ComposeEmailViewModel.IsSending))
-                InputPanel.IsEnabled = !_vm.IsSending;
+            {
+                bool enabled = !_vm.IsSending;
+                ToTextBox.IsEnabled = enabled;
+                SubjectTextBox.IsEnabled = enabled;
+                BodyEditor.IsEnabled = enabled;
+            }
         }
 
         private void OnSendSucceeded()

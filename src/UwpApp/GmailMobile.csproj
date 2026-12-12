@@ -82,17 +82,16 @@
     <AppxBundle>Always</AppxBundle>
     <AppxBundlePlatforms>ARM</AppxBundlePlatforms>
   </PropertyGroup>
-  <ItemGroup>
+  <PropertyGroup>
     <!-- Native core built by src/core/build_gmailcore.bat into bin/<Platform>/<Configuration>.
-         The architecture-matching DLL is packaged so ARM Lumia devices never hit
-         BadImageFormatException or a missing GmailCore.dll. -->
-    <None Include="..\core\bin\ARM\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'ARM'">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Include="..\core\bin\x86\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'x86'">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Include="..\core\bin\x64\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'x64'">
+         A single item with a computed path avoids VS duplicate-link warnings and
+         packages the architecture-matching DLL (no BadImageFormatException). -->
+    <GmailCoreDllPath>..\core\bin\$(Platform)\$(Configuration)\GmailCore.dll</GmailCoreDllPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(GmailCoreDllPath)">
+      <Link>GmailCore.dll</Link>
+      <Visible>false</Visible>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <AppxManifest Include="Package.appxmanifest" />
