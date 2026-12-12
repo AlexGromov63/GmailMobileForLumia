@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(GmailCore LANGUAGES CXX)
 
+# Target the Windows 10 SDK that matches the Lumia / UWP minimum version.
+# Can still be overridden on the command line if only a newer SDK is installed.
+if(NOT CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+    set(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION 10.0.15063.0)
+endif()
+
 add_library(GmailCore SHARED
     AuthModule.cpp
     EmailFetcher.cpp
@@ -11,12 +17,26 @@ add_library(GmailCore SHARED
 # otherwise VS2017 pulls in the UAP SDK and fails with MSB3843.
 set_target_properties(GmailCore PROPERTIES
     VS_WINRT_COMPONENT FALSE
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    CXX_STANDARD 14
+    CXX_STANDARD_REQUIRED ON
 )
 
-# Target Windows 10 SDK available in VS2017
-if(NOT CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
-    set(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION 10.0.17763.0)
-endif()
+# All exported functions use explicit extern "C" __declspec(dllexport),
+# so WINDOWS_EXPORT_ALL_SYMBOLS is intentionally not used.
 
-# Export symbols with __declspec(dllexport) already used
+target_link_libraries(GmailCore PRIVATE WinHttp)
+
+# Copy the built DLL next to the UWP project layout so GmailMobile.csproj can
+# pick the binary matching $(Platform): src/core/bin/<Platform>/<Config>/GmailCore.dll
+# (the build script also performs this copy for non-VS generators).
+if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    set_target_properties(GmailCore PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin/$(Platform)"
+    )
+    foreach(CONFIG Debug Release RelWithDebInfo MinSizeRel)
+        string(TOUPPER ${CONFIG} CONFIG_UPPER)
+        set_target_properties(GmailCore PROPERTIES
+            "RUNTIME_OUTPUT_DIRECTORY_${CONFIG_UPPER}" "${CMAKE_SOURCE_DIR}/bin/$(Platform)/${CONFIG}"
+        )
+    endforeach()
+endif()

@@ -83,8 +83,16 @@
     <AppxBundlePlatforms>ARM</AppxBundlePlatforms>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Native core built by CMake; copied next to the project -->
-    <None Include="..\core\GmailCore.dll">
+    <!-- Native core built by src/core/build_gmailcore.bat into bin/<Platform>/<Configuration>.
+         The architecture-matching DLL is packaged so ARM Lumia devices never hit
+         BadImageFormatException or a missing GmailCore.dll. -->
+    <None Include="..\core\bin\ARM\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'ARM'">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\core\bin\x86\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'x86'">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\core\bin\x64\$(Configuration)\GmailCore.dll" Condition="'$(Platform)' == 'x64'">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <AppxManifest Include="Package.appxmanifest" />
@@ -98,10 +106,12 @@
     <Compile Include="Helpers\RelayCommand.cs" />
     <Compile Include="Models\Email.cs" />
     <Compile Include="Services\AuthService.cs" />
+    <!-- Real credentials are git-ignored; the sample keeps fresh clones buildable. -->
+    <Compile Include="Services\OAuthCredentials.cs" Condition="Exists('Services\OAuthCredentials.cs')" />
+    <Compile Include="Services\OAuthCredentials.sample.cs" Condition="!Exists('Services\OAuthCredentials.cs')" />
     <Compile Include="Services\EmailService.cs" />
     <Compile Include="ViewModels\ComposeEmailViewModel.cs" />
     <Compile Include="ViewModels\EmailDetailViewModel.cs" />
-    <Compile Include="ViewModels\EmailListViewModel.cs" />
     <Compile Include="ViewModels\MainPageViewModel.cs" />
     <Compile Include="Views\ComposeEmailPage.xaml.cs">
       <DependentUpon>ComposeEmailPage.xaml</DependentUpon>

@@ -8,19 +8,42 @@
     mc:Ignorable="d"
     Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
 
-    <StackPanel Padding="12">
-        <TextBlock Text="Compose Email" FontSize="24" Margin="0,0,0,12" />
-        <StackPanel>
-            <TextBlock Text="To:" />
-            <TextBox x:Name="ToTextBox" Text="{Binding To}" Margin="0,4,0,8" />
+    <Grid Padding="12">
+        <ScrollViewer>
+            <StackPanel>
+                <TextBlock Text="Compose Email" FontSize="24" Margin="0,0,0,12" />
 
-            <TextBlock Text="Subject:" />
-            <TextBox x:Name="SubjectTextBox" Text="{Binding Subject}" Margin="0,4,0,8" />
+                <StackPanel x:Name="InputPanel">
+                    <TextBlock Text="To:" />
+                    <TextBox x:Name="ToTextBox"
+                             Text="{Binding To, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             InputScope="EmailSmtpAddress"
+                             Margin="0,4,0,8" />
 
-            <TextBlock Text="Body:" />
-            <RichEditBox x:Name="BodyEditor" Height="200" Margin="0,4,0,8" />
+                    <TextBlock Text="Subject:" />
+                    <TextBox x:Name="SubjectTextBox"
+                             Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             Margin="0,4,0,8" />
 
-            <Button Content="Send" Command="{Binding SendCommand}" Width="100" HorizontalAlignment="Right" />
-        </StackPanel>
-    </StackPanel>
+                    <TextBlock Text="Body:" />
+                    <RichEditBox x:Name="BodyEditor" Height="220" Margin="0,4,0,8" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <ProgressRing IsActive="{Binding IsSending}" Width="24" Height="24" />
+                    <TextBlock Text="{Binding LastError}"
+                               Foreground="Red"
+                               TextWrapping="Wrap"
+                               Margin="8,0,0,0" />
+                </StackPanel>
+
+                <!-- Single wiring path: SendCommand only. The body is captured in
+                     code-behind before the command runs (BodyEditor_TextChanged). -->
+                <Button Content="Send"
+                        Command="{Binding SendCommand}"
+                        Width="100"
+                        HorizontalAlignment="Right" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </Page>

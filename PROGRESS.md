@@ -1,24 +1,47 @@
-# Project Progress – GmailMobile
+# GmailMobileForLumia — Project Audit & Progress Tracker
 
-| Date       | Milestone                                              | Status | Notes |
-|------------|--------------------------------------------------------|--------|-------|
-| 2026‑11‑26 | Removed C++ placeholders and duplicates                | ✅     | Cleaned up repo structure |
-| 2026‑11‑27 | Implemented EmailService with Gmail REST               | ✅     | OAuth + message retrieval |
-| 2026‑11‑28 | Integrated AuthService & EmailService in ViewModels     | ✅     | Emails load after login |
-| 2026‑11‑29 | EmailDetailPage shows full message                      | ✅     | Detail view wired |
-| 2026‑12‑01 | Navigation: list → detail, compose page                | ✅     | MainPage buttons working |
-| 2026‑12‑03 | Compose & send email                                   | ✅     | PKCE code flow, MIME send via native DLL |
-| 2026‑12‑07 | Delete email                                           | ✅     | Native delete + list auto-remove via event |
-| 2026‑12‑12 | VS2017-compatible classic UWP csproj                   | ✅     | Replaced SDK-style project; fixed XML/manifest schema issues |
-| 2026‑12‑12 | Native DLL builds on VS2017 (plain Win32 DLL)          | ✅     | `VS_WINRT_COMPONENT FALSE`; WinHTTP fetch/delete/send |
-| 2026‑12‑12 | Real message data (id/subject/from/snippet)            | ✅     | Per-message metadata fetch, JSON-escaped output |
-| 2026‑12‑12 | OAuth2 authorization code + PKCE (desktop client)      | ✅     | Client `...n55jvt6o8h83l49m2md5u5k73g4t2kch...`, `http://localhost` loopback |
-| 2026‑12‑12 | Unit tests (xUnit, net8.0)                             | ✅     | 10/10 passing — EmailParser + SimpleJson |
-| 2026‑12‑12 | Dropped System.Text.Json (uap15063 incompatible)       | ✅     | Replaced with built-in SimpleJson parser |
-| 2026‑12‑12 | MinVersion lowered to 10.0.15063 (Lumia 830)           | ✅     | Signed ARM appx installs on phone |
-| 2026‑12‑12 | Phone optimizations                                    | ✅     | 10 msgs/refresh, 60s auto-refresh, single StringBuilder parser |
-| 2026‑12‑12 | .gitignore (macOS/IDE/build/outputs/secrets)           | ✅     | Repo hygiene |
-| 2026‑12‑12 | Release ARM build + appx packaging                      | ✅     | Build succeeds; install .cer then .appx on device |
-| —          | On-device smoke test (login, list, open, delete, send) | ☐     | Requires phone; watch for 401 token expiry (no auto-refresh yet) |
-| —          | Token refresh via refresh_token                        | ☐     | `access_type=offline` already requested |
-| —          | Full message body (not just snippet) in detail view    | ☐     | Needs `format=full` + payload parsing in C++ |
+## Current Status
+- **Architecture:** UWP C# frontend (`TargetPlatformMinVersion` `10.0.15063.0`, `TargetPlatformVersion` `10.0.19041.0`) calling a native C++ Win32 DLL (`GmailCore.dll`) over P/Invoke (`WinHttp`).
+- **Overall State:** Feature-complete implementation. All previously known blockers (ARM packaging, OAuth persistence/refresh, UTF-8/MIME handling, JSON serialization, UI command bindings, mobile lifecycle) have been fixed. Remaining work is on-device verification (Phase 5 in TASK.md).
+
+## Completed / Working Baseline
+- [x] Basic UWP project structure (`Views`, `ViewModels`, `Services`, `Helpers`, `Models`) and MVVM scaffolding.
+- [x] Native C++ `WinHttp` wrappers for listing/fetching Gmail messages, deleting messages, and sending MIME messages.
+- [x] PKCE (`S256`) authorization code exchange in `AuthService.cs`.
+- [x] Custom `SimpleJson` helper for `uap10.0.15063` compatibility without `System.Text.Json`.
+
+## Fixes Completed
+
+### 1. Native Build & Lumia ARM Packaging
+- [x] `build_gmailcore.bat` now builds **ARM**, **x86**, and **x64** (default: all three, Release) with per-arch build/output directories (`src/core/bin/<Arch>/<Config>/GmailCore.dll`).
+- [x] `CMakeLists.txt` targets Windows 10 SDK `10.0.15063.0`, links `WinHttp`, and outputs per-platform binaries for the VS generator.
+- [x] `GmailMobile.csproj` packages the `$(Platform)`-matching `GmailCore.dll` (ARM/x86/x64) so there are no `BadImageFormatException` / missing-DLL errors on device.
+- [x] `EmailFetcher_Delete` (and every other export) now has explicit `extern "C" __declspec(dllexport)` on both declaration and definition.
+- [x] `g_token` in `AuthModule.cpp` is protected by `std::mutex`; new `AuthModule_GetTokenCopy` API copies the token under the lock so `EmailFetcher` / `MessageComposer` never hold an unsynchronized `g_token.c_str()` pointer. `AuthModule_GetToken` returns a `CoTaskMemAlloc`'d copy.
+
+### 2. Authentication & Token Lifecycle (`AuthService.cs` / `App.xaml.cs`)
+- [x] Replaced `http://localhost` with the custom protocol redirect `gmailmobile://oauth2callback`, declared in `Package.appxmanifest` (`windows.protocol` extension) and handled in `App.xaml.cs` `OnActivated` (also works via `WebAuthenticationBroker` with the same callback URI).
+- [x] `access_token`, `refresh_token`, and `expires_in` are parsed; credentials (incl. absolute expiry) are stored in `Windows.Security.Credentials.PasswordVault` (resource `GmailMobile`), never in `LocalSettings`.
+- [x] Automatic refresh before expiry (60s skew) via `GetValidAccessTokenAsync`/`InitializeAsync`, plus one refresh-and-retry on HTTP 401 (`EmailService.WithAuthRetry`, native code `-401`).
+- [x] `InitializeAsync()` and all token mutations are guarded by a `SemaphoreSlim`; `SignOut()` clears all vault entries and the native token.
+- [x] Callback parsing (`ParseCallbackParameters`) handles `?error=`/`error_description`, empty values, and values containing `=` (`Split('=', 2)`) without `IndexOutOfRangeException`.
+
+### 3. Gmail API, Serialization & Marshaling
+- [x] `EmailService.cs` no longer P/Invokes `CoTaskMemFree`; uses `Marshal.FreeCoTaskMem`. Native strings are decoded as UTF-8 (byte-wise read + `Encoding.UTF8`), and all string arguments are marshaled as null-terminated UTF-8 byte arrays.
+- [x] Non-zero native return codes surface as descriptive `GmailCoreException`s (including HTTP status mapping); no silent empty lists. Send failures expose details via `EmailService.LastSendError`.
+- [x] `EmailFetcher.cpp` uses `MultiByteToWideChar(CP_UTF8)` for UTF-8→UTF-16 and fetches `format=full` payloads with recursive MIME part walking and Base64URL decoding (`text/plain` preferred, `text/html` fallback).
+- [x] Pipe-delimited serialization replaced with structured JSON objects: `id`, `threadId`, `subject`, `from`, `to`, `date`, `snippet`, `body`, `isRead`, `internalDate`. Added `EmailFetcher_GetMessage` and label-filtered listing (`INBOX`/`SENT`/`DRAFTS`/`TRASH`).
+- [x] `SimpleJson.cs` shared static `StringBuilder` removed (all state is local → thread-safe under `Task.Run`); added a recursive-descent parser (`ParseValue`/`ParseObject`/`ParseArray`) and `GetInt`. Legacy `ParseStringArray`/`GetString` behavior preserved (unit tests still apply).
+- [x] `EmailParser.cs` parses the JSON objects into `Email` (`Id`, `ThreadId`, `From`, `To`, `Subject`, `Snippet`, `Body`, `Timestamp` from `internalDate`/`Date`, `IsRead`); legacy pipe format still supported.
+- [x] `MessageComposer.cpp` sends `Content-Type: application/json`, strips `\r`/`\n` from `To`/`Subject` (header-injection fix), RFC 2047 encodes non-ASCII subjects (`=?UTF-8?B?...?=`), base64-encodes the UTF-8 body (76-column wrap) instead of invalid `7bit`, and returns HTTP status + API error details via `outError`.
+
+### 4. UI & ViewModel Wiring (`Views/*`, `ViewModels/*`)
+- [x] `ComposeEmailViewModel` implements `INotifyPropertyChanged`; `SendCommand.RaiseCanExecuteChanged()` fires on `To`/`Subject`/`IsSending` changes; `RichEditBox` body is synced on `TextChanged`; single send path via `SendCommand`; inputs disabled while sending; errors shown in UI; `Frame.GoBack()` only after `SendEmailAsync` returns `true` (`SendSucceeded` event).
+- [x] `EmailDetailPage.xaml` uses `<Run Text="From: " /><Run Text="{Binding SelectedEmail.From}" />`; `DeleteEmailCommand.RaiseCanExecuteChanged()` fires when `SelectedEmail` is set and while deleting; deletion errors displayed; navigates back on success only.
+- [x] `MainPageViewModel` has full `INotifyPropertyChanged` `LastError`/`IsLoading` (with `ProgressRing`), `Interlocked` guard against overlapping `DispatcherTimer` refreshes, and only replaces `Emails` after a successful fetch.
+- [x] `MainPage` adds Refresh, Sign-In/Sign-Out, Compose (`CommandBar`) and Folder filtering (`INBOX`, `SENT`, `DRAFTS`, `TRASH`); `EmailService.EmailDeleted` subscribe/unsubscribe in `OnNavigatedTo`/`OnNavigatedFrom`; unused `EmailListViewModel` removed; `EmailDeleted` marshaled to the UI thread via `CoreDispatcher`.
+- [x] `App.xaml.cs` wires `SystemNavigationManager.BackRequested` + `AppViewBackButtonVisibility` on `Navigated` (Lumia Back button works on all pages) and saves/restores the compose draft (`OnSuspending` / `ComposeEmailPage` draft keys in `LocalSettings`).
+
+## Remaining
+- [ ] Phase 5 (TASK.md): on-device verification — build the ARM Release `.appxbundle`, sideload to a Lumia, and run the end-to-end flow (Sign-in → token persistence across restart → Inbox → open email → compose/send → delete → Back navigation).
+- [x] OAuth Desktop-app client configured in `AuthService.cs` (client ID + secret included in token exchange/refresh); `gmailmobile://oauth2callback` redirect, `https://mail.google.com/` scope, Gmail address added to test users.

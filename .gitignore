@@ -51,3 +51,7 @@ TestResults/
 *.env
 local.settings.json
 secrets.json
+src/UwpApp/Services/OAuthCredentials.cs
+
+# Per-architecture native build directories
+src/core/build-*/
