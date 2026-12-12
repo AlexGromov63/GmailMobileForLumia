@@ -14,6 +14,7 @@ namespace GmailMobile
         {
             this.InitializeComponent();
             this.Suspending += OnSuspending;
+            this.Resuming += OnResuming;
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs e)
@@ -70,6 +71,14 @@ namespace GmailMobile
         private void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
         {
             throw new InvalidOperationException("Failed to load page " + e.SourcePageType.FullName);
+        }
+
+        private void OnResuming(object sender, object e)
+        {
+            // There is no periodic timer: refresh once after a long suspension.
+            if (Window.Current.Content is Frame rootFrame &&
+                rootFrame.Content is Views.MainPage mainPage)
+                mainPage.RefreshIfStale();
         }
 
         private async void OnSuspending(object sender, SuspendingEventArgs e)

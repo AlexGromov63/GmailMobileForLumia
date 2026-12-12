@@ -6,45 +6,88 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
-    Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    Background="{ThemeResource AppPageBackgroundBrush}">
 
-    <Grid Padding="12">
-        <ScrollViewer>
-            <StackPanel>
-                <TextBlock Text="Compose Email" FontSize="24" Margin="0,0,0,12" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Padding="20,18,20,12"
+                    MaxWidth="680"
+                    HorizontalAlignment="Stretch">
 
-                <StackPanel x:Name="InputPanel">
-                    <TextBlock Text="To:" />
-                    <TextBox x:Name="ToTextBox"
-                             Text="{Binding To, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                             InputScope="EmailSmtpAddress"
-                             Margin="0,4,0,8" />
+            <TextBlock Text="{Binding NewMessage, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppPageTitleStyle}" />
+            <TextBlock Text="{Binding ComposeSubtitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,2,0,0" />
 
-                    <TextBlock Text="Subject:" />
-                    <TextBox x:Name="SubjectTextBox"
-                             Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                             Margin="0,4,0,8" />
+            <StackPanel Margin="0,16,0,0">
+                <TextBox x:Name="ToTextBox"
+                         Header="{Binding To, Source={StaticResource Strings}}"
+                         Text="{Binding To, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         InputScope="EmailSmtpAddress"
+                         PlaceholderText="{Binding ToPlaceholder, Source={StaticResource Strings}}"
+                         IsSpellCheckEnabled="False"
+                         IsTextPredictionEnabled="False"
+                         Style="{StaticResource AppTextBoxStyle}"
+                         Margin="0,0,0,12" />
 
-                    <TextBlock Text="Body:" />
-                    <RichEditBox x:Name="BodyEditor" Height="220" Margin="0,4,0,8" />
-                </StackPanel>
-
-                <TextBlock x:Name="DraftStatus" TextWrapping="Wrap" Foreground="Red" />
-                <StackPanel Margin="0,0,0,8">
-                    <ProgressRing IsActive="{Binding IsSending}" Width="24" Height="24" />
-                    <TextBlock Text="{Binding LastError}"
-                               Foreground="Red"
-                               TextWrapping="Wrap"
-                               Margin="8,0,0,0" />
-                </StackPanel>
-
-                <!-- Single wiring path: SendCommand only. The body is captured in
-                     code-behind before the command runs (BodyEditor_TextChanged). -->
-                <Button x:Name="SendButton" Content="Send"
-                        Command="{Binding SendCommand}"
-                        Width="100"
-                        HorizontalAlignment="Right" />
+                <TextBox x:Name="SubjectTextBox"
+                         Header="{Binding Subject, Source={StaticResource Strings}}"
+                         Text="{Binding Subject, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         PlaceholderText="{Binding SubjectPlaceholder, Source={StaticResource Strings}}"
+                         Style="{StaticResource AppTextBoxStyle}" />
             </StackPanel>
-        </ScrollViewer>
-    </Grid>
+
+            <TextBlock Text="{Binding Message, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppFieldLabelStyle}"
+                       Margin="0,16,0,4" />
+
+            <TextBox x:Name="BodyEditor"
+                     Height="220"
+                     MaxLength="100000"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     VerticalContentAlignment="Top"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     Text="{Binding Body, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                     PlaceholderText="{Binding MessagePlaceholder, Source={StaticResource Strings}}"
+                     Style="{StaticResource AppTextBoxStyle}" />
+
+            <StackPanel Margin="0,8,0,0">
+                <StackPanel Orientation="Horizontal">
+                    <ProgressRing IsActive="{Binding IsSending}"
+                                  Width="18"
+                                  Height="18"
+                                  Margin="0,0,8,0"
+                                  Visibility="{Binding IsSending, Converter={StaticResource BooleanVisibilityConverter}}" />
+                    <TextBlock Text="{Binding Sending, Source={StaticResource Strings}}"
+                               FontSize="13"
+                               Foreground="{ThemeResource AppSecondaryTextBrush}"
+                               VerticalAlignment="Center"
+                               Visibility="{Binding IsSending, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </StackPanel>
+
+                <TextBlock x:Name="DraftStatus"
+                           TextWrapping="Wrap"
+                           FontSize="13"
+                           Foreground="{ThemeResource AppWarningTextBrush}" />
+
+                <TextBlock Text="{Binding LastError}"
+                           TextWrapping="Wrap"
+                           FontSize="13"
+                           Foreground="{ThemeResource AppErrorTextBrush}"
+                           Margin="0,2,0,0" />
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+
+    <Page.BottomAppBar>
+        <CommandBar>
+            <!-- The name is also used by the code-behind while a send is in flight. -->
+            <AppBarButton x:Name="SendButton"
+                          Icon="Send"
+                          Label="{Binding Send, Source={StaticResource Strings}}"
+                          Command="{Binding SendCommand}" />
+        </CommandBar>
+    </Page.BottomAppBar>
 </Page>

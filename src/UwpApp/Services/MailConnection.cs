@@ -7,12 +7,13 @@ using System.Threading.Tasks;
 using Windows.Storage.Streams;
 using Windows.Networking;
 using Windows.Networking.Sockets;
+using GmailMobile.Localization;
 
 namespace GmailMobile.Services
 {
     internal sealed class MailLoginException : Exception
     {
-        internal MailLoginException() : base("Gmail refused sign-in. Check your email, app password and account permissions.") { }
+        internal MailLoginException() : base(AppStrings.Current.SignInRefused) { }
     }
 
     // IMAP literal sizes count bytes. Never let a text reader prefetch a MIME body.
@@ -59,7 +60,7 @@ namespace GmailMobile.Services
             if (end == 0) throw new IOException("Gmail closed the connection.");
         }
 
-        internal async Task<string> LineAsync()
+        internal async Task<string> LineAsync(int maxLength = 65536)
         {
             var line = new StringBuilder();
             while (true)
@@ -67,7 +68,7 @@ namespace GmailMobile.Services
                 if (position == end) await FillAsync();
                 byte b = buffer[position++];
                 if (b == 10) return line.ToString().TrimEnd('\r');
-                if (line.Length >= 65536) throw new IOException("Gmail response line too long.");
+                if (line.Length >= maxLength) throw new IOException("Gmail response line too long.");
                 line.Append((char)b);
             }
         }

@@ -15,6 +15,9 @@ namespace GmailMobile.Services
         {
             ["INBOX"] = "\"INBOX\""
         };
+        private const int ListPreviewBytes = 8192;
+        private const int FullMessageBytes = 4194304;
+
         private int sequence;
         private string validity;
         private bool canMove;
@@ -27,13 +30,13 @@ namespace GmailMobile.Services
         }
 
         // Consume the entire tagged response, including any unsolicited updates.
-        private async Task CommandAsync(string command, Action<string, byte[]> receive = null)
+        private async Task CommandAsync(string command, Action<string, byte[]> receive = null, int maxLine = 65536)
         {
             string tag = "A" + (++sequence).ToString(CultureInfo.InvariantCulture);
             await wire.WriteAsync(tag + " " + command);
             while (true)
             {
-                string line = await wire.LineAsync();
+                string line = await wire.LineAsync(maxLine);
                 if (line.StartsWith(tag + " ", StringComparison.Ordinal))
                 {
                     if (line.StartsWith(tag + " OK", StringComparison.OrdinalIgnoreCase)) return;
@@ -93,16 +96,63 @@ namespace GmailMobile.Services
             if (validity == null) throw new IOException("Gmail did not identify the mailbox.");
         }
 
-        internal async Task<Email[]> FetchAsync(MailAccount account, string folder, int limit, string id = null)
+        internal async Task<Email[]> FetchAsync(MailAccount account, string folder, int limit, string id = null, string category = null)
         {
             await OpenAsync(account, folder, false);
             if (count == 0) return new Email[0];
+            if (id != null)
+                return await FetchMessagesAsync(folder, "UID FETCH " + CheckId(id), FullMessageBytes);
+
+            if (!string.IsNullOrEmpty(category))
+            {
+                // Gmail answers with every matching UID in ascending order on a
+                // single line. Keep only the newest ones while parsing, so a
+                // large inbox does not allocate a huge array on the phone.
+                var newest = new Queue<long>();
+                var wanted = Math.Max(1, Math.Min(25, limit));
+                await CommandAsync("UID SEARCH X-GM-RAW \"" + CategoryQuery(category) + "\"", (line, data) =>
+                {
+                    if (data != null || !line.StartsWith("* SEARCH", StringComparison.OrdinalIgnoreCase)) return;
+                    long uid = 0;
+                    bool digits = false;
+                    for (int i = 7; i < line.Length; i++)
+                    {
+                        char current = line[i];
+                        if (current >= '0' && current <= '9')
+                        {
+                            uid = uid * 10 + (current - '0');
+                            digits = true;
+                        }
+                        else if (digits)
+                        {
+                            newest.Enqueue(uid);
+                            if (newest.Count > wanted) newest.Dequeue();
+                            uid = 0;
+                            digits = false;
+                        }
+                    }
+                    if (digits)
+                    {
+                        newest.Enqueue(uid);
+                        if (newest.Count > wanted) newest.Dequeue();
+                    }
+                }, 1048576);
+                if (newest.Count == 0) return new Email[0];
+
+                return await FetchMessagesAsync(folder,
+                    "UID FETCH " + string.Join(",", newest),
+                    ListPreviewBytes);
+            }
+
             string range = "FETCH " + Math.Max(1, count - limit + 1).ToString(CultureInfo.InvariantCulture) + ":*";
-            if (id != null) range = "UID FETCH " + CheckId(id);
-            int max = id == null ? 32768 : 4194304;
+            return await FetchMessagesAsync(folder, range, ListPreviewBytes);
+        }
+
+        private async Task<Email[]> FetchMessagesAsync(string folder, string command, int maxBytes)
+        {
             var messages = new List<Email>();
-            await CommandAsync(range + " (UID FLAGS RFC822.SIZE BODY.PEEK[]<0." +
-                max.ToString(CultureInfo.InvariantCulture) + ">)", (line, data) =>
+            await CommandAsync(command + " (UID FLAGS RFC822.SIZE BODY.PEEK[]<0." +
+                maxBytes.ToString(CultureInfo.InvariantCulture) + ">)", (line, data) =>
             {
                 if (data == null) return;
                 var uid = Regex.Match(line, @"\bUID (\d+)");
@@ -117,6 +167,18 @@ namespace GmailMobile.Services
             });
             messages.Sort((a, b) => Uid(b.Id).CompareTo(Uid(a.Id)));
             return messages.ToArray();
+        }
+
+        private static string CategoryQuery(string category)
+        {
+            switch (category)
+            {
+                case "social": return "in:inbox category:social";
+                case "promotions": return "in:inbox category:promotions";
+                case "updates": return "in:inbox category:updates";
+                case "forums": return "in:inbox category:forums";
+                default: return "in:inbox category:primary";
+            }
         }
 
         private static long Uid(string id) => long.Parse(id.Split(':')[2], CultureInfo.InvariantCulture);

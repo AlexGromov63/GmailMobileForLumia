@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using GmailMobile.Helpers;
+using GmailMobile.Localization;
 using GmailMobile.Models;
 using GmailMobile.Services;
 
@@ -41,11 +42,11 @@ namespace GmailMobile.ViewModels
             {
                 IsLoading = true;
                 try { SelectedEmail = await EmailService.GetEmailAsync(preview.Id); }
-                catch (Exception ex) { LastError = "Showing preview. " + ex.Message; return; }
+                catch (Exception ex) { LastError = AppStrings.Current.ShowingPreview + " " + ex.Message; return; }
                 finally { IsLoading = false; }
             }
-            if (SelectedEmail.IsPartial) LastError = "Showing only the first 4 MB of this message.";
-            else if (string.IsNullOrEmpty(SelectedEmail.Body)) LastError = "No readable text in this message.";
+            if (SelectedEmail.IsPartial) LastError = AppStrings.Current.ShowingFirst4Mb;
+            else if (string.IsNullOrEmpty(SelectedEmail.Body)) LastError = AppStrings.Current.NoReadableText;
         }
 
         private bool _isDeleting;
@@ -92,12 +93,12 @@ namespace GmailMobile.ViewModels
                     DeleteSucceeded?.Invoke();
                     return true;
                 }
-                LastError = "The email could not be deleted.";
+                LastError = AppStrings.Current.CouldNotDelete;
                 return false;
             }
             catch (Exception ex)
             {
-                LastError = "Delete failed: " + ex.Message;
+                LastError = AppStrings.Current.DeleteFailed + " " + ex.Message;
                 return false;
             }
             finally

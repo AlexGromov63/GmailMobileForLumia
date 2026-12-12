@@ -12,6 +12,9 @@ namespace GmailMobile.Views
         public MainPage()
         {
             this.InitializeComponent();
+            // Keep the selected folder/category and scroll position when the
+            // user returns from a message, the composer or Settings.
+            NavigationCacheMode = NavigationCacheMode.Required;
             _vm = new MainPageViewModel();
             this.DataContext = _vm;
             EmailList.SelectionChanged += OnSelectionChanged;
@@ -26,8 +29,10 @@ namespace GmailMobile.Views
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
             base.OnNavigatedFrom(e);
-            _vm.Deactivate(); // unsubscribes events and stops the timer (no leaks)
+            _vm.Deactivate(); // unsubscribes events (no leaks)
         }
+
+        internal void RefreshIfStale() => _vm.RefreshIfStale();
 
         private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
@@ -41,6 +46,11 @@ namespace GmailMobile.Views
         private void ComposeButton_Click(object sender, RoutedEventArgs e)
         {
             Frame.Navigate(typeof(Views.ComposeEmailPage));
+        }
+
+        private void SettingsButton_Click(object sender, RoutedEventArgs e)
+        {
+            Frame.Navigate(typeof(Views.SettingsPage));
         }
     }
 }

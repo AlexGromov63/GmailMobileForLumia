@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using GmailMobile.Helpers;
+using GmailMobile.Localization;
 using GmailMobile.Services;
 
 namespace GmailMobile.ViewModels
@@ -43,7 +44,12 @@ namespace GmailMobile.ViewModels
         public string Body
         {
             get => _body;
-            set { _body = value; OnPropertyChanged(); }
+            set
+            {
+                if (_body == value) return;
+                _body = value;
+                OnPropertyChanged();
+            }
         }
 
         private bool _isSending;
@@ -81,7 +87,7 @@ namespace GmailMobile.ViewModels
             if (IsSending) return false;
             if (string.IsNullOrWhiteSpace(To) || string.IsNullOrWhiteSpace(Subject))
             {
-                LastError = "Please fill in both To and Subject.";
+                LastError = AppStrings.Current.ComposeNeedsFields;
                 return false;
             }
 
@@ -92,7 +98,7 @@ namespace GmailMobile.ViewModels
                 var ok = await EmailService.SendEmailAsync(To, Subject, Body);
                 if (!ok)
                 {
-                    LastError = EmailService.LastSendError ?? "Sending failed. Please try again.";
+                    LastError = EmailService.LastSendError ?? AppStrings.Current.SendingFailed;
                     return false;
                 }
                 SendSucceeded?.Invoke();

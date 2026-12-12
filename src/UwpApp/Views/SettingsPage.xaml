@@ -1,0 +1,95 @@
+<Page
+    x:Class="GmailMobile.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GmailMobile.Views"
+    Background="{ThemeResource AppPageBackgroundBrush}">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Padding="20,18,20,28"
+                    MaxWidth="680"
+                    HorizontalAlignment="Stretch">
+
+            <TextBlock Text="{Binding SettingsTitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppPageTitleStyle}" />
+            <TextBlock Text="{Binding SettingsSubtitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,2,0,0" />
+
+            <Border Height="1"
+                    Background="{ThemeResource AppDividerBrush}"
+                    Margin="0,18,0,18" />
+
+            <TextBlock Text="{Binding LanguageTitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}"
+                       FontSize="18" />
+            <TextBlock Text="{Binding LanguageDescription, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,3,0,10" />
+
+            <Border Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2">
+                <StackPanel>
+                    <RadioButton x:Name="EnglishRadio"
+                                 GroupName="AppLanguage"
+                                 MinHeight="52"
+                                 Padding="12,8"
+                                 Content="{Binding English, Source={StaticResource Strings}}"
+                                 Click="EnglishRadio_Click" />
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}"
+                            Margin="12,0" />
+                    <RadioButton x:Name="RussianRadio"
+                                 GroupName="AppLanguage"
+                                 MinHeight="52"
+                                 Padding="12,8"
+                                 Content="{Binding Russian, Source={StaticResource Strings}}"
+                                 Click="RussianRadio_Click" />
+                </StackPanel>
+            </Border>
+
+            <Border Height="1"
+                    Background="{ThemeResource AppDividerBrush}"
+                    Margin="0,20,0,18" />
+
+            <TextBlock Text="{Binding AppearanceTitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}"
+                       FontSize="18" />
+
+            <Border Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2"
+                    Margin="0,10,0,0"
+                    Padding="14,13">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <SymbolIcon Symbol="Setting"
+                                Foreground="{ThemeResource SystemControlForegroundAccentBrush}"
+                                Width="22"
+                                Height="22"
+                                VerticalAlignment="Top"
+                                Margin="0,1,12,0" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding AppearanceDescription, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               FontSize="13" />
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+
+    <Page.BottomAppBar>
+        <CommandBar>
+            <AppBarButton Icon="Back"
+                          Label="{Binding Back, Source={StaticResource Strings}}"
+                          Click="BackButton_Click" />
+        </CommandBar>
+    </Page.BottomAppBar>
+</Page>

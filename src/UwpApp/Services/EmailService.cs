@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using GmailMobile.Localization;
 using GmailMobile.Models;
 
 namespace GmailMobile.Services
@@ -15,7 +16,7 @@ namespace GmailMobile.Services
         private static async Task<T> RunAsync<T>(Func<MailAccount, Task<T>> operation)
         {
             var account = AuthService.Current;
-            if (account == null) throw new InvalidOperationException("Please sign in first.");
+            if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
             try
             {
                 return await Task.Run(() => operation(account));
@@ -27,15 +28,15 @@ namespace GmailMobile.Services
             }
             catch (OperationCanceledException)
             {
-                throw new IOException("Gmail timed out. Check your connection.");
+                throw new IOException(AppStrings.Current.MailTimedOut);
             }
         }
 
-        public static Task<Email[]> GetEmailsAsync(string labelId = "INBOX", int maxResults = 25) =>
+        public static Task<Email[]> GetEmailsAsync(string labelId = "INBOX", int maxResults = 25, string category = null) =>
             RunAsync(async account =>
             {
                 using (var imap = new GmailImap())
-                    return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)));
+                    return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)), null, category);
             });
 
         public static Task<Email> GetEmailAsync(string messageId) =>
@@ -45,7 +46,7 @@ namespace GmailMobile.Services
                 {
                     var results = await imap.FetchAsync(account, messageId.Split(':')[0], 1, messageId);
                     return results.FirstOrDefault(m => m.Id == messageId) ??
-                        throw new IOException("Message moved or removed. Refresh the mailbox.");
+                        throw new IOException(AppStrings.Current.MessageMoved);
                 }
             });
 

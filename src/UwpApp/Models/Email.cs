@@ -1,4 +1,5 @@
 using System;
+using GmailMobile.Localization;
 
 namespace GmailMobile.Models
 {
@@ -13,12 +14,31 @@ namespace GmailMobile.Models
         public string Body { get; set; } = string.Empty;
         public DateTime Timestamp { get; set; }
         public bool IsPartial { get; set; }
+        public bool IsBodyTruncated { get; set; }
         public bool IsInTrash { get; set; }
         public bool IsRead { get; set; }
 
-        /// <summary>Short display form of the timestamp for list items.</summary>
-        public string DisplayDate => Timestamp == default(DateTime)
-            ? string.Empty
-            : Timestamp.ToLocalTime().ToString("g");
+        public string DisplaySubject =>
+            string.IsNullOrWhiteSpace(Subject) ? AppStrings.Current.NoSubject : Subject;
+
+        public string DisplaySender =>
+            string.IsNullOrWhiteSpace(From) ? AppStrings.Current.UnknownSender : From;
+
+        /// <summary>Compact, familiar date text for the message list and reading view.</summary>
+        public string DisplayDate
+        {
+            get
+            {
+                if (Timestamp == default(DateTime)) return string.Empty;
+                var local = Timestamp.ToLocalTime();
+                var today = DateTime.Now.Date;
+                var strings = AppStrings.Current;
+                if (local.Date == today) return local.ToString("t", strings.Culture);
+                if (local.Date == today.AddDays(-1)) return strings.Yesterday;
+                return local.Year == today.Year
+                    ? local.ToString("MMM d", strings.Culture)
+                    : local.ToString("MMM d, yyyy", strings.Culture);
+            }
+        }
     }
 }

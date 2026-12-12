@@ -3,42 +3,88 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:GmailMobile.Views"
-    RequestedTheme="Light">
+    Background="{ThemeResource AppPageBackgroundBrush}">
 
-    <Grid Padding="12">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Padding="20,18,20,28"
+                    MaxWidth="680"
+                    HorizontalAlignment="Stretch">
+            <TextBlock Text="{Binding SelectedEmail.DisplaySubject}"
+                       Style="{StaticResource AppPageTitleStyle}"
+                       FontSize="24" />
 
-        <ScrollViewer Grid.Row="0">
-            <StackPanel>
-                <TextBlock Text="{Binding SelectedEmail.Subject}" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
-                <!-- Inline text breaks {Binding}; use Run elements instead -->
-                <TextBlock FontStyle="Italic" Margin="0,4,0,0" TextWrapping="Wrap">
-                    <Run Text="From: " /><Run Text="{Binding SelectedEmail.From}" />
+            <StackPanel Margin="0,14,0,0">
+                <TextBlock Text="{Binding SelectedEmail.DisplaySender}"
+                           FontSize="15"
+                           FontWeight="SemiBold"
+                           Foreground="{ThemeResource AppPrimaryTextBrush}"
+                           TextWrapping="Wrap" />
+                <TextBlock Margin="0,3,0,0"
+                           FontSize="12"
+                           Foreground="{ThemeResource AppSecondaryTextBrush}"
+                           TextWrapping="Wrap">
+                    <Run Text="{Binding To, Source={StaticResource Strings}}" /><Run Text=" " /><Run Text="{Binding SelectedEmail.To}" />
                 </TextBlock>
-                <TextBlock Margin="0,2,0,0" TextWrapping="Wrap" FontSize="13">
-                    <Run Text="To: " /><Run Text="{Binding SelectedEmail.To}" />
-                </TextBlock>
-                <TextBlock Margin="0,2,0,8" FontSize="12" Foreground="Gray">
-                    <Run Text="{Binding SelectedEmail.DisplayDate}" />
-                </TextBlock>
-
-                <ProgressRing IsActive="{Binding IsLoading}" Width="24" Height="24" />
-                <TextBlock Text="{Binding SelectedEmail.Body}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding SelectedEmail.DisplayDate}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Margin="0,3,0,0" />
             </StackPanel>
-        </ScrollViewer>
 
-        <StackPanel Grid.Row="1" Margin="0,12,0,0">
-            <StackPanel>
-                <ProgressRing IsActive="{Binding IsDeleting}" Width="24" Height="24" />
-                <TextBlock Text="{Binding LastError}" Foreground="Red" TextWrapping="Wrap" Margin="8,0,0,0" />
-            </StackPanel>
-            <!-- Button disables itself via DeleteEmailCommand.CanExecute while deleting -->
-            <Button Content="Move to Trash"
-                    Command="{Binding DeleteEmailCommand}"
-                    Margin="0,8,0,0" />
+            <Border Height="1"
+                    Background="{ThemeResource AppDividerBrush}"
+                    Margin="0,14,0,14" />
+
+            <ProgressRing IsActive="{Binding IsLoading}"
+                          Width="22"
+                          Height="22"
+                          HorizontalAlignment="Left"
+                          Margin="0,0,0,10"
+                          Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
+
+            <Border Padding="12,9"
+                    Margin="0,0,0,14"
+                    Background="{ThemeResource AppWarningBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppWarningBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2"
+                    Visibility="{Binding LastError, Converter={StaticResource StringVisibilityConverter}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE7BA;"
+                              FontSize="14"
+                              Foreground="{ThemeResource AppWarningTextBrush}"
+                              VerticalAlignment="Top"
+                              Margin="0,1,8,0" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding LastError}"
+                               Foreground="{ThemeResource AppWarningTextBrush}"
+                               FontSize="13"
+                               TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+
+            <TextBlock Text="{Binding SelectedEmail.Body}"
+                       Style="{StaticResource AppBodyTextStyle}" />
+
+            <TextBlock Text="{Binding MessageTruncated, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,12,0,0"
+                       Visibility="{Binding SelectedEmail.IsBodyTruncated, Converter={StaticResource BooleanVisibilityConverter}}" />
         </StackPanel>
-    </Grid>
+    </ScrollViewer>
+
+    <Page.BottomAppBar>
+        <CommandBar>
+            <AppBarButton Icon="Delete"
+                          Label="{Binding MoveToTrash, Source={StaticResource Strings}}"
+                          Command="{Binding DeleteEmailCommand}" />
+            <AppBarButton Icon="Back"
+                          Label="{Binding Back, Source={StaticResource Strings}}"
+                          Click="BackButton_Click" />
+        </CommandBar>
+    </Page.BottomAppBar>
 </Page>

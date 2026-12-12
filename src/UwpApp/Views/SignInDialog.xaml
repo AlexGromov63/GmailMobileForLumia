@@ -1,0 +1,64 @@
+<ContentDialog
+    x:Class="GmailMobile.Views.SignInDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GmailMobile.Views"
+    Title="{Binding ConnectGmail, Source={StaticResource Strings}}"
+    PrimaryButtonText="{Binding SignInButton, Source={StaticResource Strings}}"
+    CloseButtonText="{Binding Cancel, Source={StaticResource Strings}}"
+    DefaultButton="Primary">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+            <Border Padding="12,10"
+                    Background="{ThemeResource AppWarningBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppWarningBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2"
+                    Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="{Binding AppPasswordTitle, Source={StaticResource Strings}}"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="{ThemeResource AppWarningTextBrush}" />
+                    <TextBlock Text="{Binding AppPasswordInstructions, Source={StaticResource Strings}}"
+                               FontSize="13"
+                               Foreground="{ThemeResource AppWarningTextBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,3,0,0" />
+                </StackPanel>
+            </Border>
+
+            <HyperlinkButton Content="{Binding CreateAppPassword, Source={StaticResource Strings}}"
+                             NavigateUri="https://myaccount.google.com/apppasswords"
+                             HorizontalAlignment="Left"
+                             Margin="-8,0,0,14" />
+
+            <TextBox x:Name="AddressTextBox"
+                     Header="{Binding GmailAddress, Source={StaticResource Strings}}"
+                     PlaceholderText="{Binding GmailAddressPlaceholder, Source={StaticResource Strings}}"
+                     InputScope="EmailSmtpAddress"
+                     IsSpellCheckEnabled="False"
+                     IsTextPredictionEnabled="False"
+                     Style="{StaticResource AppTextBoxStyle}"
+                     Margin="0,0,0,12" />
+
+            <PasswordBox x:Name="AppPasswordBox"
+                         Header="{Binding AppPasswordField, Source={StaticResource Strings}}"
+                         MaxLength="32"
+                         PasswordRevealMode="Peek"
+                         Style="{StaticResource AppPasswordBoxStyle}" />
+
+            <TextBlock x:Name="ValidationText"
+                       Foreground="{ThemeResource AppErrorTextBrush}"
+                       FontSize="13"
+                       TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="Collapsed" />
+
+            <TextBlock Text="{Binding AppPasswordStoredNote, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,8,0,0" />
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

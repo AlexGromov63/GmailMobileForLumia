@@ -1,12 +1,13 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
-using Windows.UI.Xaml;
+using Windows.UI;
+using Windows.UI.Xaml.Controls;
 using GmailMobile.Helpers;
+using GmailMobile.Localization;
 using GmailMobile.Models;
 using GmailMobile.Services;
 
@@ -18,14 +19,24 @@ namespace GmailMobile.ViewModels
         public ObservableCollection<Email> Emails
         {
             get => _emails;
-            set { _emails = value; OnPropertyChanged(); }
+            set
+            {
+                _emails = value;
+                OnPropertyChanged();
+                NotifyEmptyState();
+            }
         }
 
         private string _lastError;
         public string LastError
         {
             get => _lastError;
-            private set { _lastError = value; OnPropertyChanged(); }
+            private set
+            {
+                _lastError = value;
+                OnPropertyChanged();
+                NotifyEmptyState();
+            }
         }
 
         private bool _isLoading;
@@ -38,70 +49,197 @@ namespace GmailMobile.ViewModels
                 OnPropertyChanged();
                 RefreshCommand.RaiseCanExecuteChanged();
                 SignInOutCommand.RaiseCanExecuteChanged();
+                NotifyEmptyState();
             }
         }
 
-        public List<string> Folders { get; } = new List<string> { "INBOX", "SENT", "DRAFTS", "TRASH" };
+        public bool ShowEmptyState => !IsLoading && Emails.Count == 0;
 
-        private string _selectedFolder = "INBOX";
-        public string SelectedFolder
+        public string EmptyStateTitle
         {
-            get => _selectedFolder;
+            get
+            {
+                var strings = AppStrings.Current;
+                if (!AuthService.IsAuthenticated) return strings.SignInToGmail;
+                var folder = SelectedFolder?.Name ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(LastError))
+                    return (strings.CouldNotLoad + " " + folder).Trim();
+                if (ShowCategories && SelectedCategory != null)
+                    return strings.NoMessagesCategory;
+                return (strings.NoMessagesIn + " " + folder).Trim();
+            }
+        }
+
+        public string EmptyStateMessage
+        {
+            get
+            {
+                var strings = AppStrings.Current;
+                if (!AuthService.IsAuthenticated) return strings.SignInPrompt;
+                if (!string.IsNullOrWhiteSpace(LastError)) return strings.ErrorHint;
+                if (ShowCategories && SelectedCategory != null)
+                    return strings.CategoryEmptyHint;
+                return strings.NewMessagesHere;
+            }
+        }
+
+        private void NotifyEmptyState()
+        {
+            OnPropertyChanged(nameof(ShowEmptyState));
+            OnPropertyChanged(nameof(EmptyStateTitle));
+            OnPropertyChanged(nameof(EmptyStateMessage));
+        }
+
+        // Folder and category objects keep their identity when the language
+        // changes, so the selected item survives without reloading the page.
+        public ObservableCollection<MailFolder> Folders { get; } =
+            new ObservableCollection<MailFolder>();
+
+        public ObservableCollection<MailCategory> Categories { get; } =
+            new ObservableCollection<MailCategory>();
+
+        private MailCategory _selectedCategory;
+        public MailCategory SelectedCategory
+        {
+            get => _selectedCategory;
             set
             {
-                if (_selectedFolder != value && Folders.Contains(value))
+                if (value == null || _selectedCategory == value) return;
+                _selectedCategory = value;
+                OnPropertyChanged();
+                NotifyEmptyState();
+                if (_isActive)
                 {
-                    _selectedFolder = value;
                     Emails.Clear();
                     LastError = null;
-                    OnPropertyChanged();
+                    _lastLoadedUtc = null;
+                    NotifyEmptyState();
                     _ = LoadEmailsAsync();
                 }
             }
         }
 
+        public bool ShowCategories => SelectedFolder?.Id == "INBOX";
+
+        private MailFolder _selectedFolder;
+        public MailFolder SelectedFolder
+        {
+            get => _selectedFolder;
+            set
+            {
+                if (value == null || _selectedFolder == value) return;
+                _selectedFolder = value;
+                Emails.Clear();
+                LastError = null;
+                _lastLoadedUtc = null;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(ShowCategories));
+                NotifyEmptyState();
+                if (_isActive) _ = LoadEmailsAsync();
+            }
+        }
+
         public bool CanCompose => AuthService.IsAuthenticated;
-        public string SignInOutText => AuthService.IsAuthenticated ? "Sign Out" : "Sign In";
+        public string SignInOutText => AuthService.IsAuthenticated
+            ? AppStrings.Current.SignOut
+            : AppStrings.Current.SignIn;
 
         public RelayCommand RefreshCommand { get; }
         public RelayCommand SignInOutCommand { get; }
 
-        private readonly DispatcherTimer _refreshTimer = new DispatcherTimer();
+        private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
         private bool _subscribed;
+        private bool _isActive;
+        private string _appliedLanguage;
+        private DateTime? _lastLoadedUtc;
 
         public MainPageViewModel()
         {
+            Folders.Add(new MailFolder("INBOX", Symbol.Mail));
+            Folders.Add(new MailFolder("SENT", Symbol.Send));
+            Folders.Add(new MailFolder("DRAFTS", Symbol.Edit));
+            Folders.Add(new MailFolder("TRASH", Symbol.Delete));
+            _selectedFolder = Folders[0];
+
+            Categories.Add(new MailCategory("primary", Symbol.Mail, Color.FromArgb(255, 234, 67, 53)));
+            Categories.Add(new MailCategory("social", Symbol.People, Color.FromArgb(255, 66, 133, 244)));
+            Categories.Add(new MailCategory("promotions", Symbol.Tag, Color.FromArgb(255, 52, 168, 83)));
+            Categories.Add(new MailCategory("updates", Symbol.Important, Color.FromArgb(255, 249, 171, 0)));
+            Categories.Add(new MailCategory("forums", Symbol.Message, Color.FromArgb(255, 161, 66, 244)));
+            _selectedCategory = Categories[0];
+
             RefreshCommand = new RelayCommand(async () => await LoadEmailsAsync(), () => !IsLoading);
             SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync(), () => !IsLoading);
-
-            _refreshTimer.Interval = TimeSpan.FromSeconds(60);
-            _refreshTimer.Tick += async (s, e) =>
-            {
-                if (AuthService.IsAuthenticated) await LoadEmailsAsync();
-            };
         }
 
         /// <summary>Called from MainPage.OnNavigatedTo.</summary>
         public void Activate()
         {
+            _isActive = true;
+            AppStrings.Current.LanguageChanged += OnLanguageChanged;
+            bool languageChanged = ApplyLanguageIfNeeded();
             if (!_subscribed)
             {
                 EmailService.EmailDeleted += OnEmailDeleted;
                 _subscribed = true;
             }
-            _refreshTimer.Start();
-            _ = LoadEmailsAsync();
+
+            // Returning from a message must not re-download the mailbox or reset
+            // the scroll position. Reload only for a language change or stale data.
+            if (languageChanged && AuthService.IsAuthenticated)
+                _ = LoadEmailsAsync();
+            else
+                RefreshIfStale();
         }
 
-        /// <summary>Called from MainPage.OnNavigatedFrom: stops timers and unhooks events (no leaks).</summary>
+        /// <summary>Called from MainPage.OnNavigatedFrom: unhooks events (no leaks).</summary>
         public void Deactivate()
         {
-            _refreshTimer.Stop();
+            _isActive = false;
+            AppStrings.Current.LanguageChanged -= OnLanguageChanged;
             if (_subscribed)
             {
                 EmailService.EmailDeleted -= OnEmailDeleted;
                 _subscribed = false;
             }
+        }
+
+        /// <summary>Refreshes after resume or navigation only when the data is stale.</summary>
+        public void RefreshIfStale()
+        {
+            if (!_isActive || IsLoading) return;
+            if (!_lastLoadedUtc.HasValue || !string.IsNullOrEmpty(LastError) ||
+                DateTime.UtcNow - _lastLoadedUtc.Value > StaleAfter)
+                _ = LoadEmailsAsync();
+        }
+
+        private void OnLanguageChanged(object sender, EventArgs e)
+        {
+            _appliedLanguage = AppStrings.Current.LanguageCode;
+            ApplyLanguage();
+            if (_isActive && AuthService.IsAuthenticated)
+                _ = LoadEmailsAsync(); // rebuild the list so dates use the new culture.
+        }
+
+        private bool ApplyLanguageIfNeeded()
+        {
+            var language = AppStrings.Current.LanguageCode;
+            if (language == _appliedLanguage) return false;
+            _appliedLanguage = language;
+            ApplyLanguage();
+            return true;
+        }
+
+        private void ApplyLanguage()
+        {
+            foreach (var folder in Folders)
+                folder.RefreshLanguage();
+            foreach (var category in Categories)
+                category.RefreshLanguage();
+
+            OnPropertyChanged(nameof(SignInOutText));
+            OnPropertyChanged(nameof(CanCompose));
+            NotifyEmptyState();
         }
 
         private void OnEmailDeleted(string emailId)
@@ -122,15 +260,17 @@ namespace GmailMobile.ViewModels
                     await AuthService.SignOutAsync();
                     Emails.Clear();
                     LastError = null;
+                    _lastLoadedUtc = null;
                     return;
                 }
 
                 if (!await AuthService.SignInAsync())
                 {
-                    LastError = AuthService.LastError ?? "Sign-in was cancelled.";
+                    LastError = AuthService.LastError ?? AppStrings.Current.SignInCancelled;
                     return;
                 }
                 Emails.Clear();
+                _lastLoadedUtc = null;
             }
             catch (Exception ex)
             {
@@ -147,9 +287,12 @@ namespace GmailMobile.ViewModels
             await LoadEmailsAsync();
         }
 
+        private string CurrentCategoryId =>
+            ShowCategories ? SelectedCategory?.Id : null;
+
         public async Task LoadEmailsAsync()
         {
-            // Commands, folder bindings and DispatcherTimer all run on the UI thread.
+            // Commands and folder/category bindings run on the UI thread.
             if (IsLoading) return;
             IsLoading = true;
             try
@@ -159,28 +302,32 @@ namespace GmailMobile.ViewModels
 
                 if (!AuthService.IsAuthenticated)
                 {
-                    LastError = AuthService.LastError ?? "Please sign in to load your emails.";
+                    // The empty state is the sign-in prompt; only surface a real error.
+                    LastError = AuthService.LastError;
                     return;
                 }
 
                 OnPropertyChanged(nameof(CanCompose));
-                // Coalesce folder changes while an IMAP request is in flight.
+                // Coalesce folder or category changes while an IMAP request is in flight.
                 while (true)
                 {
-                    var folder = SelectedFolder;
+                    var folder = SelectedFolder?.Id;
+                    var category = CurrentCategoryId;
+                    if (string.IsNullOrEmpty(folder)) return;
                     Email[] emails;
                     try
                     {
-                        emails = await EmailService.GetEmailsAsync(folder);
+                        emails = await EmailService.GetEmailsAsync(folder, 25, category);
                     }
-                    catch (Exception) when (folder != SelectedFolder && AuthService.IsAuthenticated)
+                    catch (Exception) when ((folder != SelectedFolder?.Id || category != CurrentCategoryId) && AuthService.IsAuthenticated)
                     {
                         continue;
                     }
-                    if (folder != SelectedFolder) continue;
+                    if (folder != SelectedFolder?.Id || category != CurrentCategoryId) continue;
 
                     Emails = new ObservableCollection<Email>(emails);
                     LastError = null;
+                    _lastLoadedUtc = DateTime.UtcNow;
                     return;
                 }
             }

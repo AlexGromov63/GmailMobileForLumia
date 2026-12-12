@@ -1,3 +1,4 @@
+using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.ViewModels;
@@ -34,6 +35,13 @@ namespace GmailMobile.Views
         private void OnDeleteSucceeded()
         {
             // Navigate back only after a successful deletion.
+            if (Frame.CanGoBack) Frame.GoBack();
+        }
+
+        private void BackButton_Click(object sender, RoutedEventArgs e)
+        {
+            // Do not detach the page while a delete request is still running.
+            if (_vm.IsDeleting) return;
             if (Frame.CanGoBack) Frame.GoBack();
         }
     }

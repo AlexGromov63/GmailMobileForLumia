@@ -3,69 +3,249 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:GmailMobile.Views"
-    RequestedTheme="Light">
+    Background="{ThemeResource AppPageBackgroundBrush}">
 
-    <Grid Padding="12">
+    <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Folder / label selector + title, sized for a phone screen -->
-        <Grid Grid.Row="0" Margin="0,0,0,8">
+        <!-- Compact Windows 10 Mobile header: identity, mailbox state and folder. -->
+        <Grid Grid.Row="0" Padding="20,18,20,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="Gmail Mobile" FontSize="22" FontWeight="Bold" VerticalAlignment="Center" />
+
+            <StackPanel VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Gmail" Style="{StaticResource AppPageTitleStyle}" />
+                    <ProgressRing IsActive="{Binding IsLoading}"
+                                  Width="20"
+                                  Height="20"
+                                  Margin="10,4,0,0"
+                                  Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </StackPanel>
+                <TextBlock Text="{Binding AppSubtitle, Source={StaticResource Strings}}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Margin="0,1,0,0" />
+            </StackPanel>
+
             <ComboBox x:Name="FolderPicker"
                       Grid.Column="1"
                       ItemsSource="{Binding Folders}"
                       SelectedItem="{Binding SelectedFolder, Mode=TwoWay}"
-                      MinWidth="110"
-                      VerticalAlignment="Center" />
+                      MinWidth="112"
+                      MinHeight="40"
+                      Margin="12,0,0,0"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="{Binding Inbox, Source={StaticResource Strings}}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <SymbolIcon Symbol="{Binding Symbol}"
+                                        Width="16"
+                                        Height="16"
+                                        Foreground="{ThemeResource AppSecondaryTextBrush}"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,8,0" />
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
         </Grid>
 
-        <Grid Grid.Row="1" Margin="0,0,0,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <ProgressRing IsActive="{Binding IsLoading}" Width="28" Height="28" />
-            <TextBlock Grid.Column="1" Text="{Binding LastError}"
-                       Foreground="Red"
-                       TextWrapping="Wrap"
-                       Margin="8,0,0,0"
-                       VerticalAlignment="Center" />
-        </Grid>
+        <!-- Gmail split-inbox categories. Only the Inbox has these categories. -->
+        <Border Grid.Row="1"
+                BorderBrush="{ThemeResource AppDividerBrush}"
+                BorderThickness="0,1,0,1"
+                Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
+            <ListView x:Name="CategoryList"
+                      ItemsSource="{Binding Categories}"
+                      SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
+                      SelectionMode="Single"
+                      IsItemClickEnabled="False"
+                      Height="70"
+                      Padding="10,2"
+                      Background="Transparent"
+                      ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                      ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsStackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Center" />
+                        <Setter Property="VerticalContentAlignment" Value="Center" />
+                        <Setter Property="MinWidth" Value="64" />
+                        <Setter Property="MinHeight" Value="60" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="1,0" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel MinWidth="60" Padding="4,5">
+                            <SymbolIcon Symbol="{Binding Symbol}"
+                                        Foreground="{Binding AccentBrush}"
+                                        Width="20"
+                                        Height="20"
+                                        HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding Name}"
+                                       FontSize="11"
+                                       Foreground="{ThemeResource AppPrimaryTextBrush}"
+                                       TextAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxLines="1"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Border>
 
-        <ListView Grid.Row="2"
-                  x:Name="EmailList"
-                  ItemsSource="{Binding Emails}"
-                  SelectionMode="Single"
-                  IsItemClickEnabled="False">
-            <ListView.ItemTemplate>
-                <DataTemplate>
-                    <StackPanel Padding="4,8">
-                        <TextBlock Text="{Binding Subject}"
-                                   FontWeight="Bold"
-                                   TextWrapping="Wrap"
-                                   TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding From}" FontStyle="Italic" FontSize="13" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Snippet}" TextWrapping="Wrap" MaxLines="2" FontSize="13" Foreground="Gray" />
-                        <TextBlock Text="{Binding DisplayDate}" FontSize="11" Foreground="Gray" />
-                    </StackPanel>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
+        <!-- Errors stay out of the message list so a refresh failure is easy to scan. -->
+        <Border Grid.Row="2"
+                Margin="20,8,20,8"
+                Padding="12,9"
+                Background="{ThemeResource AppWarningBackgroundBrush}"
+                BorderBrush="{ThemeResource AppWarningBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="2"
+                Visibility="{Binding LastError, Converter={StaticResource StringVisibilityConverter}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE7BA;"
+                          FontSize="14"
+                          Foreground="{ThemeResource AppWarningTextBrush}"
+                          VerticalAlignment="Top"
+                          Margin="0,1,8,0" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding LastError}"
+                           Foreground="{ThemeResource AppWarningTextBrush}"
+                           FontSize="13"
+                           TextWrapping="Wrap" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="3">
+            <ListView x:Name="EmailList"
+                      ItemsSource="{Binding Emails}"
+                      Style="{StaticResource AppMessageListStyle}"
+                      ItemContainerStyle="{StaticResource AppMessageListItemStyle}">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <!-- Keep UI virtualization explicit for low-memory phones. -->
+                        <ItemsStackPanel />
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Padding="20,12,20,12" Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Unread marker uses the current phone accent color. -->
+                            <Border Width="3"
+                                    Margin="0,2,12,2"
+                                    Background="{ThemeResource SystemControlBackgroundAccentBrush}"
+                                    CornerRadius="2"
+                                    VerticalAlignment="Stretch"
+                                    Visibility="{Binding IsRead, Converter={StaticResource UnreadVisibilityConverter}}" />
+
+                            <Grid Grid.Column="1">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding DisplaySender}"
+                                               FontSize="14"
+                                               FontWeight="{Binding IsRead, Converter={StaticResource UnreadFontWeightConverter}}"
+                                               Foreground="{ThemeResource AppPrimaryTextBrush}"
+                                               TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" />
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding DisplayDate}"
+                                               Style="{StaticResource AppSecondaryTextStyle}"
+                                               Margin="12,1,0,0"
+                                               VerticalAlignment="Top" />
+                                </Grid>
+
+                                <TextBlock Grid.Row="1"
+                                           Text="{Binding DisplaySubject}"
+                                           FontSize="16"
+                                           Foreground="{ThemeResource AppPrimaryTextBrush}"
+                                           Margin="0,3,0,0"
+                                           TextWrapping="Wrap"
+                                           MaxLines="2"
+                                           TextTrimming="CharacterEllipsis" />
+
+                                <TextBlock Grid.Row="2"
+                                           Text="{Binding Snippet}"
+                                           Style="{StaticResource AppSecondaryTextStyle}"
+                                           Margin="0,3,0,0"
+                                           MaxLines="2"
+                                           TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        MaxWidth="300"
+                        Margin="32"
+                        Visibility="{Binding ShowEmptyState, Converter={StaticResource BooleanVisibilityConverter}}">
+                <FontIcon Glyph="&#xE715;"
+                          FontSize="40"
+                          Foreground="{ThemeResource SystemControlForegroundAccentBrush}"
+                          HorizontalAlignment="Center" />
+                <TextBlock Text="{Binding EmptyStateTitle}"
+                           Style="{StaticResource AppSectionTitleStyle}"
+                           FontSize="18"
+                           TextAlignment="Center"
+                           Margin="0,12,0,4" />
+                <TextBlock Text="{Binding EmptyStateMessage}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           TextAlignment="Center" />
+            </StackPanel>
+        </Grid>
     </Grid>
 
     <Page.BottomAppBar>
         <CommandBar>
-            <AppBarButton Icon="Refresh" Label="Refresh" Command="{Binding RefreshCommand}" />
-            <AppBarButton Icon="Mail" Label="Compose" IsEnabled="{Binding CanCompose}" Click="ComposeButton_Click" />
-            <AppBarButton Icon="Contact" Label="{Binding SignInOutText}" Command="{Binding SignInOutCommand}" />
+            <AppBarButton Icon="Refresh"
+                          Label="{Binding Refresh, Source={StaticResource Strings}}"
+                          Command="{Binding RefreshCommand}" />
+            <AppBarButton Icon="Mail"
+                          Label="{Binding Compose, Source={StaticResource Strings}}"
+                          IsEnabled="{Binding CanCompose}"
+                          Click="ComposeButton_Click" />
+            <AppBarButton Icon="Setting"
+                          Label="{Binding Settings, Source={StaticResource Strings}}"
+                          Click="SettingsButton_Click" />
+            <AppBarButton Icon="Contact"
+                          Label="{Binding SignInOutText}"
+                          Command="{Binding SignInOutCommand}" />
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

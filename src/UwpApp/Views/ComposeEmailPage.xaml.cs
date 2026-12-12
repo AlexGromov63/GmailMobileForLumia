@@ -4,6 +4,7 @@ using Windows.Data.Json;
 using Windows.Storage;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
+using GmailMobile.Localization;
 using GmailMobile.ViewModels;
 
 namespace GmailMobile.Views
@@ -24,10 +25,6 @@ namespace GmailMobile.Views
             _vm.SendSucceeded += OnSendSucceeded;
             _vm.PropertyChanged += OnViewModelPropertyChanged;
             this.DataContext = _vm;
-
-            // Keep BodyEditor always in sync with the view model so SendCommand
-            // never sends a stale/empty body (fixes the disconnected click handler).
-            BodyEditor.TextChanged += BodyEditor_TextChanged;
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -40,7 +37,7 @@ namespace GmailMobile.Views
             }
             catch (Exception)
             {
-                DraftStatus.Text = "Could not restore your saved draft.";
+                DraftStatus.Text = AppStrings.Current.DraftRestoreError;
             }
             finally
             {
@@ -54,12 +51,9 @@ namespace GmailMobile.Views
             base.OnNavigatedFrom(e);
             _vm.SendSucceeded -= OnSendSucceeded;
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
-        }
-
-        private void BodyEditor_TextChanged(object sender, Windows.UI.Xaml.RoutedEventArgs e)
-        {
-            BodyEditor.Document.GetText(Windows.UI.Text.TextGetOptions.None, out string body);
-            _vm.Body = body?.TrimEnd('\r', '\n') ?? string.Empty;
+            // Back keeps the draft, matching Gmail. SaveDraftAsync no-ops after
+            // a successful send or while the initial restore is still running.
+            _ = SaveDraftAsync();
         }
 
         private void OnViewModelPropertyChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -80,7 +74,7 @@ namespace GmailMobile.Views
             _sent = true;
             SendButton.IsEnabled = false;
             try { await ClearDraftAsync(); }
-            catch (Exception) { DraftStatus.Text = "Sent, but the saved draft could not be removed."; }
+            catch (Exception) { DraftStatus.Text = AppStrings.Current.DraftRemoveError; }
             // Navigate back only when SendEmailAsync actually returned true.
             if (Frame?.Content == this && Frame.CanGoBack) Frame.GoBack();
         }
@@ -114,7 +108,7 @@ namespace GmailMobile.Views
             }
             catch (Exception)
             {
-                DraftStatus.Text = "Could not save your draft. Check free space.";
+                DraftStatus.Text = AppStrings.Current.DraftSaveError;
             }
         }
 
@@ -127,7 +121,11 @@ namespace GmailMobile.Views
                 _vm.To = draft.GetNamedString(DraftToKey);
                 _vm.Subject = draft.GetNamedString(DraftSubjectKey);
                 _vm.Body = draft.GetNamedString(DraftBodyKey);
-                BodyEditor.Document.SetText(Windows.UI.Text.TextSetOptions.None, _vm.Body);
+                // Drafts written before the composer had a length cap could exceed
+                // the TextBox limit; trim so restoring never overflows the control.
+                if (_vm.Body.Length > BodyEditor.MaxLength)
+                    _vm.Body = _vm.Body.Substring(0, BodyEditor.MaxLength);
+                BodyEditor.Text = _vm.Body;
             }
         }
 

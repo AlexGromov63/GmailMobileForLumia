@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:GmailMobile.Helpers">
+
+    <!--
+        Windows 10 Mobile uses a pure black or white canvas depending on the
+        phone theme. Accent colors are always taken from the system resources
+        on the page itself, so a new phone accent is picked up automatically.
+    -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="AppPageBackgroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="AppElevatedBackgroundBrush" Color="#FFF7F7F7" />
+            <SolidColorBrush x:Key="AppSubtleBackgroundBrush" Color="#FFF2F2F2" />
+            <SolidColorBrush x:Key="AppPrimaryTextBrush" Color="#FF000000" />
+            <SolidColorBrush x:Key="AppSecondaryTextBrush" Color="#99000000" />
+            <SolidColorBrush x:Key="AppDividerBrush" Color="#1F000000" />
+            <SolidColorBrush x:Key="AppInputBackgroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="AppWarningBackgroundBrush" Color="#FFFFF4CE" />
+            <SolidColorBrush x:Key="AppWarningBorderBrush" Color="#FFE6C35C" />
+            <SolidColorBrush x:Key="AppWarningTextBrush" Color="#FF5C4700" />
+            <SolidColorBrush x:Key="AppErrorTextBrush" Color="#FFC42B1C" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="AppPageBackgroundBrush" Color="#FF000000" />
+            <SolidColorBrush x:Key="AppElevatedBackgroundBrush" Color="#FF1A1A1A" />
+            <SolidColorBrush x:Key="AppSubtleBackgroundBrush" Color="#FF111111" />
+            <SolidColorBrush x:Key="AppPrimaryTextBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="AppSecondaryTextBrush" Color="#B3FFFFFF" />
+            <SolidColorBrush x:Key="AppDividerBrush" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="AppInputBackgroundBrush" Color="#FF1A1A1A" />
+            <SolidColorBrush x:Key="AppWarningBackgroundBrush" Color="#FF332B12" />
+            <SolidColorBrush x:Key="AppWarningBorderBrush" Color="#FF806F2A" />
+            <SolidColorBrush x:Key="AppWarningTextBrush" Color="#FFFFE8A3" />
+            <SolidColorBrush x:Key="AppErrorTextBrush" Color="#FFFF8A80" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="AppPageBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppElevatedBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppSubtleBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppPrimaryTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AppSecondaryTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AppDividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AppInputBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppWarningBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppWarningBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AppWarningTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AppErrorTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <helpers:UnreadFontWeightConverter x:Key="UnreadFontWeightConverter" />
+    <helpers:UnreadVisibilityConverter x:Key="UnreadVisibilityConverter" />
+    <helpers:StringVisibilityConverter x:Key="StringVisibilityConverter" />
+    <helpers:BooleanVisibilityConverter x:Key="BooleanVisibilityConverter" />
+
+    <Style x:Key="AppPageTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="28" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="AppSectionTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="AppBodyTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="LineHeight" Value="22" />
+        <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+        <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="IsTextSelectionEnabled" Value="True" />
+    </Style>
+
+    <Style x:Key="AppSecondaryTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{ThemeResource AppSecondaryTextBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <Style x:Key="AppFieldLabelStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource AppSecondaryTextBrush}" />
+        <Setter Property="Margin" Value="0,0,0,4" />
+    </Style>
+
+    <Style x:Key="AppTextBoxStyle" TargetType="TextBox">
+        <Setter Property="MinHeight" Value="48" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Background" Value="{ThemeResource AppInputBackgroundBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AppDividerBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <Style x:Key="AppPasswordBoxStyle" TargetType="PasswordBox">
+        <Setter Property="MinHeight" Value="48" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="Background" Value="{ThemeResource AppInputBackgroundBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource AppDividerBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <Style x:Key="AppMessageListStyle" TargetType="ListView">
+        <Setter Property="SelectionMode" Value="Single" />
+        <Setter Property="IsItemClickEnabled" Value="False" />
+        <Setter Property="Padding" Value="0,0,0,8" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+    </Style>
+
+    <Style x:Key="AppMessageListItemStyle" TargetType="ListViewItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinHeight" Value="72" />
+    </Style>
+</ResourceDictionary>

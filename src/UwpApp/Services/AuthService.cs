@@ -5,9 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Windows.Security.Credentials;
-using Windows.UI.Xaml;
-using Windows.UI.Xaml.Controls;
-using Windows.UI.Xaml.Input;
+using GmailMobile.Localization;
 
 namespace GmailMobile.Services
 {
@@ -67,39 +65,16 @@ namespace GmailMobile.Services
         public static async Task<bool> SignInAsync()
         {
             LastError = null;
-            var address = new TextBox
-            {
-                Header = "Gmail address",
-                InputScope = new InputScope { Names = { new InputScopeName { NameValue = InputScopeNameValue.EmailSmtpAddress } } },
-                IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
-            };
-            var password = new PasswordBox { Header = "16-character Google app password", MaxLength = 32 };
-            var panel = new StackPanel();
-            panel.Children.Add(new TextBlock
-            {
-                Text = "Turn on 2-Step Verification. This app requires an account that supports app passwords. Never enter your regular Google password.",
-                TextWrapping = TextWrapping.Wrap
-            });
-            panel.Children.Add(new HyperlinkButton
-            {
-                Content = "Create an app password",
-                NavigateUri = new Uri("https://myaccount.google.com/apppasswords")
-            });
-            panel.Children.Add(address);
-            panel.Children.Add(password);
-            var dialog = new ContentDialog
-            {
-                Title = "Connect Gmail", Content = new ScrollViewer { Content = panel },
-                PrimaryButtonText = "Sign in", SecondaryButtonText = "Cancel"
-            };
+            var dialog = new Views.SignInDialog();
             var result = await dialog.ShowAsync();
-            var secret = password.Password.Replace(" ", "").Trim();
-            password.Password = "";
-            if (result != ContentDialogResult.Primary) return false;
-            var email = address.Text.Trim();
+            var secret = dialog.Secret;
+            var email = dialog.Address;
+            dialog.ClearSecret();
+            if (result != Windows.UI.Xaml.Controls.ContentDialogResult.Primary) return false;
+
             if (!MailConnection.IsAddress(email) || !Regex.IsMatch(secret, @"\A[a-zA-Z0-9]{16}\z"))
             {
-                LastError = "Enter your full address and the 16 characters Google generated for this app.";
+                LastError = AppStrings.Current.InvalidSignInDetails;
                 return false;
             }
 
@@ -114,7 +89,7 @@ namespace GmailMobile.Services
         internal static void Reject(MailAccount account)
         {
             if (Current != account) return;
-            LastError = "Gmail rejected the app password. Create a new one and sign in again.";
+            LastError = AppStrings.Current.SignInRejected;
             RemoveAccount();
         }
 
