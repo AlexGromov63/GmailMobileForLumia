@@ -25,7 +25,14 @@ set_target_properties(GmailCore PROPERTIES
 # All exported functions use explicit extern "C" __declspec(dllexport),
 # so WINDOWS_EXPORT_ALL_SYMBOLS is intentionally not used.
 
-target_link_libraries(GmailCore PRIVATE WinHttp)
+# WinHttp: HTTP stack. Ole32: CoTaskMemAlloc/CoTaskMemFree used for the
+# string buffers returned across P/Invoke.
+target_link_libraries(GmailCore PRIVATE WinHttp Ole32)
+
+if(MSVC)
+    # std::string/mutex etc. use C++ exceptions; enable unwind semantics (C4530).
+    target_compile_options(GmailCore PRIVATE /EHsc)
+endif()
 
 # Copy the built DLL next to the UWP project layout so GmailMobile.csproj can
 # pick the binary matching $(Platform): src/core/bin/<Platform>/<Config>/GmailCore.dll
