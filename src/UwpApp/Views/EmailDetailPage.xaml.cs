@@ -8,6 +8,8 @@ namespace GmailMobile.Views
     {
         private readonly EmailDetailViewModel _vm;
 
+        internal bool IsDeleting => _vm.IsDeleting;
+
         public EmailDetailPage()
         {
             this.InitializeComponent();
@@ -16,11 +18,11 @@ namespace GmailMobile.Views
             this.DataContext = _vm;
         }
 
-        protected override void OnNavigatedTo(NavigationEventArgs e)
+        protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
             if (e.Parameter is GmailMobile.Models.Email email)
-                _vm.SelectedEmail = email;
+                await _vm.OpenAsync(email);
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)

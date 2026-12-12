@@ -29,7 +29,8 @@
                     <RichEditBox x:Name="BodyEditor" Height="220" Margin="0,4,0,8" />
                 </StackPanel>
 
-                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                <TextBlock x:Name="DraftStatus" TextWrapping="Wrap" Foreground="Red" />
+                <StackPanel Margin="0,0,0,8">
                     <ProgressRing IsActive="{Binding IsSending}" Width="24" Height="24" />
                     <TextBlock Text="{Binding LastError}"
                                Foreground="Red"
@@ -39,7 +40,7 @@
 
                 <!-- Single wiring path: SendCommand only. The body is captured in
                      code-behind before the command runs (BodyEditor_TextChanged). -->
-                <Button Content="Send"
+                <Button x:Name="SendButton" Content="Send"
                         Command="{Binding SendCommand}"
                         Width="100"
                         HorizontalAlignment="Right" />

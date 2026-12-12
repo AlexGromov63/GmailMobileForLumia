@@ -22,6 +22,32 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        private bool _isLoading;
+        public bool IsLoading
+        {
+            get => _isLoading;
+            private set
+            {
+                _isLoading = value;
+                OnPropertyChanged();
+                DeleteEmailCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        public async Task OpenAsync(Email preview)
+        {
+            SelectedEmail = preview;
+            if (preview.IsPartial)
+            {
+                IsLoading = true;
+                try { SelectedEmail = await EmailService.GetEmailAsync(preview.Id); }
+                catch (Exception ex) { LastError = "Showing preview. " + ex.Message; return; }
+                finally { IsLoading = false; }
+            }
+            if (SelectedEmail.IsPartial) LastError = "Showing only the first 4 MB of this message.";
+            else if (string.IsNullOrEmpty(SelectedEmail.Body)) LastError = "No readable text in this message.";
+        }
+
         private bool _isDeleting;
         public bool IsDeleting
         {
@@ -49,12 +75,12 @@ namespace GmailMobile.ViewModels
         public EmailDetailViewModel()
         {
             DeleteEmailCommand = new RelayCommand(async () => await DeleteSelectedEmailAsync(),
-                () => !IsDeleting && SelectedEmail != null && !string.IsNullOrEmpty(SelectedEmail.Id));
+                () => !IsLoading && !IsDeleting && SelectedEmail != null && !SelectedEmail.IsInTrash && !string.IsNullOrEmpty(SelectedEmail.Id));
         }
 
         public async Task<bool> DeleteSelectedEmailAsync()
         {
-            if (SelectedEmail == null || IsDeleting) return false;
+            if (!DeleteEmailCommand.CanExecute(null)) return false;
 
             IsDeleting = true;
             LastError = null;

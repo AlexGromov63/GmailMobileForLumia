@@ -7,36 +7,36 @@
 
     <Grid Padding="12">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0">
-            <TextBlock Text="{Binding SelectedEmail.Subject}" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
-            <!-- Inline text breaks {Binding}; use Run elements instead -->
-            <TextBlock FontStyle="Italic" Margin="0,4,0,0" TextWrapping="Wrap">
-                <Run Text="From: " /><Run Text="{Binding SelectedEmail.From}" />
-            </TextBlock>
-            <TextBlock Margin="0,2,0,0" TextWrapping="Wrap" FontSize="13">
-                <Run Text="To: " /><Run Text="{Binding SelectedEmail.To}" />
-            </TextBlock>
-            <TextBlock Margin="0,2,0,8" FontSize="12" Foreground="Gray">
-                <Run Text="{Binding SelectedEmail.DisplayDate}" />
-            </TextBlock>
-        </StackPanel>
+        <ScrollViewer Grid.Row="0">
+            <StackPanel>
+                <TextBlock Text="{Binding SelectedEmail.Subject}" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" />
+                <!-- Inline text breaks {Binding}; use Run elements instead -->
+                <TextBlock FontStyle="Italic" Margin="0,4,0,0" TextWrapping="Wrap">
+                    <Run Text="From: " /><Run Text="{Binding SelectedEmail.From}" />
+                </TextBlock>
+                <TextBlock Margin="0,2,0,0" TextWrapping="Wrap" FontSize="13">
+                    <Run Text="To: " /><Run Text="{Binding SelectedEmail.To}" />
+                </TextBlock>
+                <TextBlock Margin="0,2,0,8" FontSize="12" Foreground="Gray">
+                    <Run Text="{Binding SelectedEmail.DisplayDate}" />
+                </TextBlock>
 
-        <ScrollViewer Grid.Row="1">
-            <TextBlock Text="{Binding SelectedEmail.Body}" TextWrapping="Wrap" />
+                <ProgressRing IsActive="{Binding IsLoading}" Width="24" Height="24" />
+                <TextBlock Text="{Binding SelectedEmail.Body}" TextWrapping="Wrap" />
+            </StackPanel>
         </ScrollViewer>
 
-        <StackPanel Grid.Row="2" Margin="0,12,0,0">
-            <StackPanel Orientation="Horizontal">
+        <StackPanel Grid.Row="1" Margin="0,12,0,0">
+            <StackPanel>
                 <ProgressRing IsActive="{Binding IsDeleting}" Width="24" Height="24" />
                 <TextBlock Text="{Binding LastError}" Foreground="Red" TextWrapping="Wrap" Margin="8,0,0,0" />
             </StackPanel>
             <!-- Button disables itself via DeleteEmailCommand.CanExecute while deleting -->
-            <Button Content="Delete"
+            <Button Content="Move to Trash"
                     Command="{Binding DeleteEmailCommand}"
                     Margin="0,8,0,0" />
         </StackPanel>

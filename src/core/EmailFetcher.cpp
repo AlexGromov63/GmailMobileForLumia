@@ -208,7 +208,8 @@ static std::string Base64UrlDecode(const std::string& in)
 {
     std::string out;
     out.reserve(in.size() * 3 / 4);
-    int val = 0, valb = -8;
+    unsigned int val = 0;
+    int valb = -8;
     for (char c : in)
     {
         if (c == '=') break;
@@ -290,7 +291,7 @@ static int HttpsGet(HINTERNET hConnect, const std::string& token,
 
     bool ok = ReadResponse(hRequest, outResponse);
     WinHttpCloseHandle(hRequest);
-    if (!ok) return -14;
+    if (!ok || !statusCode) return -14;
     if (statusCode == 401) return -401;
     return (statusCode >= 200 && statusCode < 300) ? 0 : -static_cast<int>(statusCode);
 }
@@ -323,7 +324,8 @@ static std::string MessageToJson(const std::string& id, const std::string& msg)
     std::string date = ParseHeader(msg, "Date");
     std::string snippet = JsonGetString(msg, "snippet");
     std::string threadId = JsonGetString(msg, "threadId");
-    std::string internalDate = JsonGetRaw(msg, "internalDate");
+    std::string internalDate = JsonGetString(msg, "internalDate");
+    if (internalDate.empty()) internalDate = JsonGetRaw(msg, "internalDate");
     bool isRead = msg.find("UNREAD") == std::string::npos;
 
     std::string html;
@@ -372,7 +374,11 @@ extern "C" __declspec(dllexport) int EmailFetcher_Fetch(const char* accountId, c
     std::wstring listPath = L"/gmail/v1/users/" + Utf8ToWide(account) + L"/messages?maxResults=" +
                             std::to_wstring(maxResults);
     if (labelId && *labelId)
-        listPath += L"&labelIds=" + Utf8ToWide(labelId);
+    {
+        const std::string label(labelId);
+        listPath += L"&labelIds=" + Utf8ToWide(label == "DRAFTS" ? "DRAFT" : label);
+        if (label == "TRASH") listPath += L"&includeSpamTrash=true";
+    }
 
     std::string listResp;
     DWORD status = 0;
@@ -397,13 +403,13 @@ extern "C" __declspec(dllexport) int EmailFetcher_Fetch(const char* accountId, c
         std::string msg;
         DWORD st = 0;
         int mrc = HttpsGet(hConnect, token, path, msg, st);
-        if (mrc == -401)
+        if (mrc == -404) continue; // Removed between list and fetch.
+        if (mrc != 0)
         {
             WinHttpCloseHandle(hConnect);
             WinHttpCloseHandle(hSession);
-            return -401;
+            return mrc;
         }
-        if (mrc != 0) continue; // skip individual failures, keep the rest
 
         if (!first) oss << ',';
         first = false;
@@ -450,7 +456,7 @@ extern "C" __declspec(dllexport) int EmailFetcher_GetMessage(const char* account
     return rc;
 }
 
-extern "C" __declspec(dllexport) int EmailFetcher_Delete(const char* emailId)
+extern "C" __declspec(dllexport) int EmailFetcher_MoveToTrash(const char* emailId)
 {
     if (!emailId) return -1;
 
@@ -463,9 +469,9 @@ extern "C" __declspec(dllexport) int EmailFetcher_Delete(const char* emailId)
     HINTERNET hConnect = WinHttpConnect(hSession, L"gmail.googleapis.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConnect) { WinHttpCloseHandle(hSession); return -4; }
 
-    std::wstring path = L"/gmail/v1/users/me/messages/" + Utf8ToWide(emailId);
+    std::wstring path = L"/gmail/v1/users/me/messages/" + Utf8ToWide(emailId) + L"/trash";
 
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"DELETE", path.c_str(), NULL, WINHTTP_NO_REFERER,
+    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", path.c_str(), NULL, WINHTTP_NO_REFERER,
                                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!hRequest) { WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession); return -5; }
 
@@ -493,7 +499,8 @@ extern "C" __declspec(dllexport) int EmailFetcher_Delete(const char* emailId)
     WinHttpCloseHandle(hSession);
 
     if (statusCode == 401) return -401;
-    if (statusCode != 204 && (statusCode < 200 || statusCode >= 300))
+    if (!statusCode) return -8;
+    if (statusCode < 200 || statusCode >= 300)
         return -static_cast<int>(statusCode);
     return 0;
 }

@@ -25,7 +25,6 @@
   </Dependencies>
   <Capabilities>
     <Capability Name="internetClient" />
-    <Capability Name="privateNetworkClientServer" />
   </Capabilities>
   <Applications>
     <Application Id="GmailMobileApp"
@@ -40,12 +39,6 @@
         <uap:DefaultTile Wide310x150Logo="Assets\WideLogo.png" />
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
-      <Extensions>
-        <!-- OAuth 2.0 redirect: gmailmobile://oauth2callback -->
-        <uap:Extension Category="windows.protocol">
-          <uap:Protocol Name="gmailmobile" />
-        </uap:Extension>
-      </Extensions>
     </Application>
   </Applications>
 </Package>

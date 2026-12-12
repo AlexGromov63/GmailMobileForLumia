@@ -1,4 +1,3 @@
-using System.Threading.Tasks;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -30,12 +29,6 @@ namespace GmailMobile.Views
             _vm.Deactivate(); // unsubscribes events and stops the timer (no leaks)
         }
 
-        /// <summary>Called by App after a protocol-activated OAuth callback.</summary>
-        public async Task RefreshAfterSignInAsync()
-        {
-            await _vm.LoadEmailsAsync();
-        }
-
         private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (EmailList.SelectedItem is GmailMobile.Models.Email email)
@@ -48,12 +41,6 @@ namespace GmailMobile.Views
         private void ComposeButton_Click(object sender, RoutedEventArgs e)
         {
             Frame.Navigate(typeof(Views.ComposeEmailPage));
-        }
-
-        private void SignInOutButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_vm.SignInOutCommand.CanExecute(null))
-                _vm.SignInOutCommand.Execute(null);
         }
     }
 }

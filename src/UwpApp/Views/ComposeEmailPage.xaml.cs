@@ -1,3 +1,6 @@
+using System;
+using System.Threading.Tasks;
+using Windows.Data.Json;
 using Windows.Storage;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -12,6 +15,7 @@ namespace GmailMobile.Views
         private const string DraftBodyKey = "draft_body";
 
         private readonly ComposeEmailViewModel _vm;
+        private readonly string _draftFile = Services.AuthService.DraftFileName;
 
         public ComposeEmailPage()
         {
@@ -26,10 +30,23 @@ namespace GmailMobile.Views
             BodyEditor.TextChanged += BodyEditor_TextChanged;
         }
 
-        protected override void OnNavigatedTo(NavigationEventArgs e)
+        protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            RestoreDraft();
+            try
+            {
+                ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = false;
+                await RestoreDraftAsync();
+            }
+            catch (Exception)
+            {
+                DraftStatus.Text = "Could not restore your saved draft.";
+            }
+            finally
+            {
+                _restoring = false;
+                ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = true;
+            }
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -51,53 +68,73 @@ namespace GmailMobile.Views
             // (StackPanel has no IsEnabled in UWP; set it on the controls.)
             if (e.PropertyName == nameof(ComposeEmailViewModel.IsSending))
             {
-                bool enabled = !_vm.IsSending;
+                bool enabled = !_vm.IsSending && !_sent;
                 ToTextBox.IsEnabled = enabled;
                 SubjectTextBox.IsEnabled = enabled;
                 BodyEditor.IsEnabled = enabled;
             }
         }
 
-        private void OnSendSucceeded()
+        private async void OnSendSucceeded()
         {
-            ClearDraft();
+            _sent = true;
+            SendButton.IsEnabled = false;
+            try { await ClearDraftAsync(); }
+            catch (Exception) { DraftStatus.Text = "Sent, but the saved draft could not be removed."; }
             // Navigate back only when SendEmailAsync actually returned true.
-            if (Frame.CanGoBack) Frame.GoBack();
+            if (Frame?.Content == this && Frame.CanGoBack) Frame.GoBack();
         }
 
         // -------------------------------------------------------------------
         // Draft persistence (used by App.OnSuspending and on page load)
         // -------------------------------------------------------------------
 
-        public void SaveDraft()
-        {
-            BodyEditor.Document.GetText(Windows.UI.Text.TextGetOptions.None, out string body);
-            var settings = ApplicationData.Current.LocalSettings.Values;
-            settings[DraftToKey] = _vm.To ?? string.Empty;
-            settings[DraftSubjectKey] = _vm.Subject ?? string.Empty;
-            settings[DraftBodyKey] = body ?? string.Empty;
-        }
+        internal bool IsSending => _vm.IsSending;
+        private bool _restoring = true;
+        private bool _sent;
 
-        private void RestoreDraft()
+        public async Task SaveDraftAsync()
         {
-            var settings = ApplicationData.Current.LocalSettings.Values;
-            if (settings.TryGetValue(DraftToKey, out var to) && to is string toText)
-                _vm.To = toText;
-            if (settings.TryGetValue(DraftSubjectKey, out var subject) && subject is string subjectText)
-                _vm.Subject = subjectText;
-            if (settings.TryGetValue(DraftBodyKey, out var body) && body is string bodyText && !string.IsNullOrEmpty(bodyText))
+            if (_restoring || _sent) return;
+            try
             {
-                BodyEditor.Document.SetText(Windows.UI.Text.TextSetOptions.None, bodyText);
-                _vm.Body = bodyText;
+                var draft = new JsonObject();
+                draft.SetNamedValue(DraftToKey, JsonValue.CreateStringValue(_vm.To ?? ""));
+                draft.SetNamedValue(DraftSubjectKey, JsonValue.CreateStringValue(_vm.Subject ?? ""));
+                draft.SetNamedValue(DraftBodyKey, JsonValue.CreateStringValue(_vm.Body ?? ""));
+                var folder = ApplicationData.Current.LocalFolder;
+                var file = await folder.CreateFileAsync(_draftFile + ".tmp", CreationCollisionOption.ReplaceExisting);
+                await FileIO.WriteTextAsync(file, draft.Stringify());
+                if (!_sent)
+                {
+                    await file.RenameAsync(_draftFile, NameCollisionOption.ReplaceExisting);
+                    if (_sent) await file.DeleteAsync();
+                }
+                else await file.DeleteAsync();
+            }
+            catch (Exception)
+            {
+                DraftStatus.Text = "Could not save your draft. Check free space.";
             }
         }
 
-        private static void ClearDraft()
+        private async Task RestoreDraftAsync()
         {
-            var settings = ApplicationData.Current.LocalSettings.Values;
-            settings.Remove(DraftToKey);
-            settings.Remove(DraftSubjectKey);
-            settings.Remove(DraftBodyKey);
+            var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile) as StorageFile;
+            if (file != null)
+            {
+                var draft = JsonObject.Parse(await FileIO.ReadTextAsync(file));
+                _vm.To = draft.GetNamedString(DraftToKey);
+                _vm.Subject = draft.GetNamedString(DraftSubjectKey);
+                _vm.Body = draft.GetNamedString(DraftBodyKey);
+                BodyEditor.Document.SetText(Windows.UI.Text.TextSetOptions.None, _vm.Body);
+            }
+        }
+
+        private async Task ClearDraftAsync()
+        {
+            var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile);
+            if (file != null) await file.DeleteAsync();
         }
     }
 }

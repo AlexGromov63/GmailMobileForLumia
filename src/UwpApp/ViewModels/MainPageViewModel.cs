@@ -4,7 +4,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using System.Threading.Tasks;
 using Windows.UI.Xaml;
 using GmailMobile.Helpers;
@@ -33,7 +32,13 @@ namespace GmailMobile.ViewModels
         public bool IsLoading
         {
             get => _isLoading;
-            private set { _isLoading = value; OnPropertyChanged(); }
+            private set
+            {
+                _isLoading = value;
+                OnPropertyChanged();
+                RefreshCommand.RaiseCanExecuteChanged();
+                SignInOutCommand.RaiseCanExecuteChanged();
+            }
         }
 
         public List<string> Folders { get; } = new List<string> { "INBOX", "SENT", "DRAFTS", "TRASH" };
@@ -47,28 +52,33 @@ namespace GmailMobile.ViewModels
                 if (_selectedFolder != value && Folders.Contains(value))
                 {
                     _selectedFolder = value;
+                    Emails.Clear();
+                    LastError = null;
                     OnPropertyChanged();
                     _ = LoadEmailsAsync();
                 }
             }
         }
 
+        public bool CanCompose => AuthService.IsAuthenticated;
         public string SignInOutText => AuthService.IsAuthenticated ? "Sign Out" : "Sign In";
 
         public RelayCommand RefreshCommand { get; }
         public RelayCommand SignInOutCommand { get; }
 
         private readonly DispatcherTimer _refreshTimer = new DispatcherTimer();
-        private int _fetchInFlight; // Interlocked guard against overlapping refreshes
         private bool _subscribed;
 
         public MainPageViewModel()
         {
             RefreshCommand = new RelayCommand(async () => await LoadEmailsAsync(), () => !IsLoading);
-            SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync());
+            SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync(), () => !IsLoading);
 
             _refreshTimer.Interval = TimeSpan.FromSeconds(60);
-            _refreshTimer.Tick += async (s, e) => await LoadEmailsAsync();
+            _refreshTimer.Tick += async (s, e) =>
+            {
+                if (AuthService.IsAuthenticated) await LoadEmailsAsync();
+            };
         }
 
         /// <summary>Called from MainPage.OnNavigatedTo.</summary>
@@ -103,38 +113,49 @@ namespace GmailMobile.ViewModels
 
         private async Task SignInOrOutAsync()
         {
-            if (AuthService.IsAuthenticated)
+            if (IsLoading) return;
+            IsLoading = true;
+            try
             {
-                AuthService.SignOut();
-                Emails.Clear();
-                LastError = null;
-            }
-            else
-            {
-                IsLoading = true;
-                var ok = await AuthService.SignInAsync();
-                IsLoading = false;
-                if (!ok)
+                if (AuthService.IsAuthenticated)
+                {
+                    await AuthService.SignOutAsync();
+                    Emails.Clear();
+                    LastError = null;
+                    return;
+                }
+
+                if (!await AuthService.SignInAsync())
                 {
                     LastError = AuthService.LastError ?? "Sign-in was cancelled.";
+                    return;
                 }
+                Emails.Clear();
             }
-            OnPropertyChanged(nameof(SignInOutText));
-            if (AuthService.IsAuthenticated) await LoadEmailsAsync();
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                return;
+            }
+            finally
+            {
+                if (!AuthService.IsAuthenticated) Emails.Clear();
+                OnPropertyChanged(nameof(SignInOutText));
+                OnPropertyChanged(nameof(CanCompose));
+                IsLoading = false;
+            }
+            await LoadEmailsAsync();
         }
 
         public async Task LoadEmailsAsync()
         {
-            // Prevent overlapping timer/manual refreshes.
-            if (Interlocked.CompareExchange(ref _fetchInFlight, 1, 0) != 0) return;
+            // Commands, folder bindings and DispatcherTimer all run on the UI thread.
+            if (IsLoading) return;
             IsLoading = true;
             try
             {
                 if (!AuthService.IsAuthenticated)
-                {
                     await AuthService.InitializeAsync();
-                    OnPropertyChanged(nameof(SignInOutText));
-                }
 
                 if (!AuthService.IsAuthenticated)
                 {
@@ -142,13 +163,26 @@ namespace GmailMobile.ViewModels
                     return;
                 }
 
-                var emails = await EmailService.GetEmailsAsync(SelectedFolder);
+                OnPropertyChanged(nameof(CanCompose));
+                // Coalesce folder changes while an IMAP request is in flight.
+                while (true)
+                {
+                    var folder = SelectedFolder;
+                    Email[] emails;
+                    try
+                    {
+                        emails = await EmailService.GetEmailsAsync(folder);
+                    }
+                    catch (Exception) when (folder != SelectedFolder && AuthService.IsAuthenticated)
+                    {
+                        continue;
+                    }
+                    if (folder != SelectedFolder) continue;
 
-                // Only replace the list after a successful fetch so transient
-                // network errors never wipe the currently displayed emails.
-                var replacement = new ObservableCollection<Email>(emails);
-                Emails = replacement;
-                LastError = null;
+                    Emails = new ObservableCollection<Email>(emails);
+                    LastError = null;
+                    return;
+                }
             }
             catch (Exception ex)
             {
@@ -156,9 +190,10 @@ namespace GmailMobile.ViewModels
             }
             finally
             {
+                if (!AuthService.IsAuthenticated) Emails.Clear();
+                OnPropertyChanged(nameof(SignInOutText));
+                OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;
-                Interlocked.Exchange(ref _fetchInFlight, 0);
-                RefreshCommand.RaiseCanExecuteChanged();
             }
         }
 

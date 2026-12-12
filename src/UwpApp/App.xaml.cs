@@ -16,12 +16,11 @@ namespace GmailMobile
             this.Suspending += OnSuspending;
         }
 
-        protected override async void OnLaunched(LaunchActivatedEventArgs e)
+        protected override void OnLaunched(LaunchActivatedEventArgs e)
         {
             Frame rootFrame = EnsureRootFrame();
 
-            // Restore persisted credentials (refreshes the token if needed).
-            await Services.AuthService.InitializeAsync();
+            // MainPage restores credentials while the loading indicator is visible.
 
             if (rootFrame.Content == null)
             {
@@ -30,31 +29,6 @@ namespace GmailMobile
             }
 
             Window.Current.Activate();
-        }
-
-        protected override async void OnActivated(IActivatedEventArgs args)
-        {
-            // OAuth callback via the custom protocol declared in Package.appxmanifest:
-            // gmailmobile://oauth2callback?code=... (or ?error=...)
-            if (args.Kind == ActivationKind.Protocol && args is ProtocolActivatedEventArgs protocolArgs)
-            {
-                Frame rootFrame = EnsureRootFrame();
-
-                if (protocolArgs.Uri.Scheme.Equals("gmailmobile", StringComparison.OrdinalIgnoreCase))
-                {
-                    await Services.AuthService.CompleteOAuthAsync(protocolArgs.Uri);
-                }
-
-                if (rootFrame.Content == null)
-                    rootFrame.Navigate(typeof(Views.MainPage));
-                else if (rootFrame.Content is Views.MainPage mainPage)
-                    await mainPage.RefreshAfterSignInAsync();
-
-                Window.Current.Activate();
-                return;
-            }
-
-            base.OnActivated(args);
         }
 
         private Frame EnsureRootFrame()
@@ -77,8 +51,11 @@ namespace GmailMobile
         {
             if (Window.Current.Content is Frame rootFrame && rootFrame.CanGoBack)
             {
-                rootFrame.GoBack();
                 e.Handled = true;
+                // Do not detach the success handler during a mail mutation.
+                if (rootFrame.Content is Views.ComposeEmailPage compose && compose.IsSending) return;
+                if (rootFrame.Content is Views.EmailDetailPage detail && detail.IsDeleting) return;
+                rootFrame.GoBack();
             }
         }
 
@@ -95,7 +72,7 @@ namespace GmailMobile
             throw new InvalidOperationException("Failed to load page " + e.SourcePageType.FullName);
         }
 
-        private void OnSuspending(object sender, SuspendingEventArgs e)
+        private async void OnSuspending(object sender, SuspendingEventArgs e)
         {
             var deferral = e.SuspendingOperation.GetDeferral();
             try
@@ -104,7 +81,7 @@ namespace GmailMobile
                 if (Window.Current.Content is Frame rootFrame &&
                     rootFrame.Content is Views.ComposeEmailPage composePage)
                 {
-                    composePage.SaveDraft();
+                    await composePage.SaveDraftAsync();
                 }
             }
             finally

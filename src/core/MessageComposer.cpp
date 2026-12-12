@@ -16,7 +16,8 @@ static const char* kBase64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 static std::string Base64Encode(const std::string& input)
 {
     std::string ret;
-    int val = 0, valb = -6;
+    unsigned int val = 0;
+    int valb = -6;
     for (unsigned char c : input)
     {
         val = (val << 8) + c;
@@ -196,5 +197,5 @@ extern "C" __declspec(dllexport) int MessageComposer_Send(const char* to, const 
         ? ("Gmail API returned HTTP " + std::to_string(statusCode))
         : response);
     if (statusCode == 401) return -401;
-    return -static_cast<int>(statusCode);
+    return statusCode ? -static_cast<int>(statusCode) : -8;
 }

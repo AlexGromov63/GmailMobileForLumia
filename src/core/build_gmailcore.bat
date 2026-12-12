@@ -76,9 +76,10 @@ if exist "build-%ARCH%\%CONFIG%\GmailCore.dll" (
 )
 rem CMake writes to bin\$(Platform)\... which is "Win32" for x86 with VS 2017;
 rem normalize it to bin\x86\... so GmailMobile.csproj finds the DLL.
-if not exist "bin\%ARCH%\%CONFIG%\GmailCore.dll" (
+if /i "%ARCH%"=="x86" (
     if exist "bin\%CMAKE_ARCH%\%CONFIG%\GmailCore.dll" (
         copy /y "bin\%CMAKE_ARCH%\%CONFIG%\GmailCore.dll" "bin\%ARCH%\%CONFIG%\GmailCore.dll" >nul
+        if errorlevel 1 exit /b 1
     )
 )
 if not exist "bin\%ARCH%\%CONFIG%\GmailCore.dll" (

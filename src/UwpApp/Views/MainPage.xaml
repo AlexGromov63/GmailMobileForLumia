@@ -9,7 +9,6 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -28,16 +27,20 @@
                       VerticalAlignment="Center" />
         </Grid>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
+        <Grid Grid.Row="1" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
             <ProgressRing IsActive="{Binding IsLoading}" Width="28" Height="28" />
-            <TextBlock Text="{Binding LastError}"
+            <TextBlock Grid.Column="1" Text="{Binding LastError}"
                        Foreground="Red"
                        TextWrapping="Wrap"
                        Margin="8,0,0,0"
                        VerticalAlignment="Center" />
-        </StackPanel>
+        </Grid>
 
-        <ListView Grid.Row="3"
+        <ListView Grid.Row="2"
                   x:Name="EmailList"
                   ItemsSource="{Binding Emails}"
                   SelectionMode="Single"
@@ -45,12 +48,10 @@
             <ListView.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Padding="4,8">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding Subject}"
-                                       FontWeight="Bold"
-                                       TextWrapping="Wrap"
-                                       TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
+                        <TextBlock Text="{Binding Subject}"
+                                   FontWeight="Bold"
+                                   TextWrapping="Wrap"
+                                   TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding From}" FontStyle="Italic" FontSize="13" TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding Snippet}" TextWrapping="Wrap" MaxLines="2" FontSize="13" Foreground="Gray" />
                         <TextBlock Text="{Binding DisplayDate}" FontSize="11" Foreground="Gray" />
@@ -63,8 +64,8 @@
     <Page.BottomAppBar>
         <CommandBar>
             <AppBarButton Icon="Refresh" Label="Refresh" Command="{Binding RefreshCommand}" />
-            <AppBarButton Icon="Mail" Label="Compose" Click="ComposeButton_Click" />
-            <AppBarButton Icon="Contact" Label="{Binding SignInOutText}" Click="SignInOutButton_Click" />
+            <AppBarButton Icon="Mail" Label="Compose" IsEnabled="{Binding CanCompose}" Click="ComposeButton_Click" />
+            <AppBarButton Icon="Contact" Label="{Binding SignInOutText}" Command="{Binding SignInOutCommand}" />
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

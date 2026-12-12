@@ -12,6 +12,8 @@ namespace GmailMobile.Models
         public string Snippet { get; set; } = string.Empty;
         public string Body { get; set; } = string.Empty;
         public DateTime Timestamp { get; set; }
+        public bool IsPartial { get; set; }
+        public bool IsInTrash { get; set; }
         public bool IsRead { get; set; }
 
         /// <summary>Short display form of the timestamp for list items.</summary>

@@ -55,3 +55,7 @@ src/UwpApp/Services/OAuthCredentials.cs
 
 # Per-architecture native build directories
 src/core/build-*/
+
+# Temporary OAuth handoff files
+GmailRequest*.json
+GmailResponse*.json
