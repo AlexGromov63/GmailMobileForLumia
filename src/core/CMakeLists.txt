@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.20)
+# 3.10 keeps compatibility with the CMake bundled with Visual Studio 2017.
+cmake_minimum_required(VERSION 3.10)
 project(GmailCore LANGUAGES CXX)
 
 # Target the Windows 10 SDK that matches the Lumia / UWP minimum version.
