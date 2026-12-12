@@ -44,4 +44,4 @@
 
 ## Remaining
 - [ ] Phase 5 (TASK.md): on-device verification — build the ARM Release `.appxbundle`, sideload to a Lumia, and run the end-to-end flow (Sign-in → token persistence across restart → Inbox → open email → compose/send → delete → Back navigation).
-- [x] OAuth Desktop-app client configured in `AuthService.cs` (client ID + secret included in token exchange/refresh); `gmailmobile://oauth2callback` redirect, `https://mail.google.com/` scope, Gmail address added to test users.
+- [x] OAuth Desktop-app client configured in `Services/OAuthCredentials.cs` (git-ignored; template in `OAuthCredentials.sample.cs`, consumed by `AuthService.cs`; secret included in token exchange/refresh). Redirect `gmailmobile://oauth2callback`, scope `https://mail.google.com/`, Gmail address added to test users.
