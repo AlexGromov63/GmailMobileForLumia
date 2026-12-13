@@ -6,12 +6,12 @@
     IgnorableNamespaces="uap mp">
   <Identity
       Name="GmailMobile"
-      Publisher="CN=MyPublisher"
+      Publisher="CN=GmailMobile Lumia"
       Version="1.0.0.0" />
   <mp:PhoneIdentity PhoneProductId="65d429fe-a8f3-4d06-9ac9-8b85b612fe4d" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
     <DisplayName>Gmail Mobile</DisplayName>
-    <PublisherDisplayName>My Publisher</PublisherDisplayName>
+    <PublisherDisplayName>Gmail Mobile Lumia</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Resources>
@@ -21,7 +21,7 @@
     <TargetDeviceFamily
         Name="Windows.Universal"
         MinVersion="10.0.15063.0"
-        MaxVersionTested="10.0.17763.0" />
+        MaxVersionTested="10.0.16299.0" />
   </Dependencies>
   <Applications>
     <Application Id="GmailMobileApp"

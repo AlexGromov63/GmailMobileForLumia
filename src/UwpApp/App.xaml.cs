@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
 using Windows.ApplicationModel;
@@ -14,9 +15,16 @@ namespace GmailMobile
     {
         public App()
         {
+            Debug.WriteLine("GmailMobile startup: App constructor entered");
+#if DEBUG
+            this.UnhandledException += OnUnhandledExceptionForDiagnostics;
+#endif
+            Debug.WriteLine("GmailMobile startup: registering code-page provider");
             // Enable windows-1251/koi8-r/iso-8859-x decoding on UWP.
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            Debug.WriteLine("GmailMobile startup: loading application XAML");
             this.InitializeComponent();
+            Debug.WriteLine("GmailMobile startup: application XAML loaded");
             this.Suspending += OnSuspending;
             this.Resuming += OnResuming;
         }
@@ -25,16 +33,20 @@ namespace GmailMobile
 
         protected override async void OnLaunched(LaunchActivatedEventArgs e)
         {
+            Debug.WriteLine("GmailMobile startup: OnLaunched entered");
             Frame rootFrame = EnsureRootFrame();
+            Debug.WriteLine("GmailMobile startup: root frame ready");
 
             Window.Current.Activate();
             // Finish cleanup before navigation can create a reader. Repeated
             // launch activation must never delete the current reader's files.
             if (startupCleanup == null) startupCleanup = Services.MessageDocument.CleanupTemporaryFilesAsync();
             await startupCleanup;
+            Debug.WriteLine("GmailMobile startup: temporary file cleanup complete");
 
             if (rootFrame.Content == null)
             {
+                Debug.WriteLine("GmailMobile startup: navigating to MainPage");
                 if (!rootFrame.Navigate(typeof(Views.MainPage), e.Arguments))
                     throw new InvalidOperationException("Failed to create initial page.");
             }
@@ -80,8 +92,18 @@ namespace GmailMobile
 
         private void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
         {
-            throw new InvalidOperationException("Failed to load page " + e.SourcePageType.FullName);
+            // Preserve the XAML/page-construction error instead of replacing
+            // it with a generic navigation message and losing its call stack.
+            throw new InvalidOperationException("Failed to load page " + e.SourcePageType.FullName, e.Exception);
         }
+
+#if DEBUG
+        private void OnUnhandledExceptionForDiagnostics(object sender, Windows.UI.Xaml.UnhandledExceptionEventArgs e)
+        {
+            Debug.WriteLine("GmailMobile unhandled managed exception: " + e.Exception);
+            // Leave Handled unchanged so the debugger can stop at the failure.
+        }
+#endif
 
         private void OnResuming(object sender, object e)
         {

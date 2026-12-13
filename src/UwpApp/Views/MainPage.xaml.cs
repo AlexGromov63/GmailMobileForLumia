@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -11,13 +12,17 @@ namespace GmailMobile.Views
 
         public MainPage()
         {
+            Debug.WriteLine("GmailMobile startup: MainPage loading XAML");
             this.InitializeComponent();
+            Debug.WriteLine("GmailMobile startup: MainPage XAML loaded");
             // Keep the selected folder/category and scroll position when the
             // user returns from a message, the composer or Settings.
             NavigationCacheMode = NavigationCacheMode.Required;
+            Debug.WriteLine("GmailMobile startup: constructing mailbox view model");
             _vm = new MainPageViewModel();
             this.DataContext = _vm;
             EmailList.SelectionChanged += OnSelectionChanged;
+            Debug.WriteLine("GmailMobile startup: MainPage constructed");
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)

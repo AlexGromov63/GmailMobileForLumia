@@ -1,8 +1,10 @@
 # Gmail Mobile for Lumia
 
+**First source release:** 1.0.0 (package version 1.0.0.0).
+
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Release status** — source fixes and final functionality checks are complete (14 check groups passed). A signed Windows ARM build and the Lumia acceptance checks are still required; no release package has been produced in this workspace.
+**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 14 portable/source check groups pass. The remaining application task is **HTML email rendering and link display**, documented below. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
 
 ## Sign in on the phone
 
@@ -16,13 +18,19 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 - The latest 25 messages per folder with 8 KiB previews. Opening a message shows text as soon as it arrives and pages the full decoded message; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums tabs backed by real Gmail category search.
-- Plain-text reading and sending, reliable HTML-to-text conversion and Move to Trash. Plain/HTML alternatives are not shown twice.
+- Plain-text reading and sending, current HTML-to-text conversion and Move to Trash. Plain/HTML alternatives are not shown twice. HTML presentation and link display have a known issue; see the remaining task below.
 - Attachments can be opened with an installed app or saved. The complete original message can also be exported.
 - Opening a message asks Gmail to mark it as read; a network failure does not block reading.
 - An English or Russian interface, switched in Settings without a restart. Message content is never translated.
 - Colors follow the phone's Light or Dark theme and accent color automatically; High Contrast is supported.
 - Account-specific local compose drafts, saved on Back and suspension. They stay in the app and are separate from Gmail's Drafts folder.
 - Refresh only on demand or when data is stale — no background polling, no idle data use.
+
+## Remaining application task: HTML email and links
+
+The user reports that HTML emails appear as plain text and some links appear literally inside angle brackets, such as `<https://example.com>`. Improved HTML presentation and readable, usable links are the last requested application fix. The exact source of the bracketed links (HTML conversion or a plain-text MIME alternative) still needs diagnosis.
+
+The work is **scheduled only, not implemented**. The task and acceptance criteria are in [TASK.md](TASK.md#html-email-rendering-and-link-display). It should preserve ordinary plain-text messages, MIME body selection, paging, attachments and low-memory phone behavior. The existing converter checks do not establish correct presentation of the affected real emails.
 
 ## Project structure
 
@@ -50,32 +58,87 @@ The [native core](src/core/) and OAuth sample remain for reference only; the app
 
 ## Building the package
 
-Use Windows and **Visual Studio 2017 15.9** with the UWP workload, Windows SDK **10.0.17763.0**, C# 7.3 and the ARM .NET Native tools. This is the phone development toolchain listed in [Microsoft's compatibility guidance](https://learn.microsoft.com/en-us/visualstudio/releases/2017/vs2017-compatibility-vs). VS Code can edit the sources and invoke MSBuild, but does not supply these Windows build tools. The project defaults to SDK 17763 and keeps its phone minimum at build 15063.
+Use Windows and **Visual Studio 2017 15.9** with the UWP workload, Windows SDK **10.0.16299.0**, C# 7.3 and the ARM .NET Native tools. This is the phone development toolchain listed in [Microsoft's compatibility guidance](https://learn.microsoft.com/en-us/visualstudio/releases/2017/vs2017-compatibility-vs). VS Code can edit the sources and invoke MSBuild, but does not supply these Windows build tools. The project defaults to SDK 16299 and keeps its phone minimum at build 15063.
 
-Before packaging, replace `CN=MyPublisher` and `My Publisher` in `src/UwpApp/Package.appxmanifest` with your actual signing identity and display name. The Publisher must exactly match the subject of a valid code-signing certificate with a private key installed in `Cert:\CurrentUser\My`. Keep the identity and certificate consistent for app updates; increase the manifest version for subsequent releases. Never commit private keys or app passwords.
+The sideload publisher is `CN=GmailMobile Lumia`, with display name `Gmail Mobile Lumia`. Keep the manifest **Name and Publisher** unchanged for updates and increase its four-part Version. If you already installed a package with a different Publisher, this identity is a separate app and will not update that installation in place. A self-signed certificate works for sideloading when the receiving device trusts it; the complete certificate Subject must match the manifest Publisher. See [Microsoft's signing requirements](https://learn.microsoft.com/en-us/windows/win32/appxpkg/how-to-sign-a-package-using-signtool).
 
-From PowerShell in a VS 2017 Developer Command Prompt (or a VS Code terminal with that environment), run:
+For minimum OS 15063, let `Microsoft.NETCore.UniversalWindowsPlatform` **6.2.14** supply its own code-page provider (**4.0.1**). The project intentionally has no separate CodePages package reference. An explicit 8.0.0 override causes NU1202; 4.3.0 passes framework compatibility but pulls newer runtime packages into the legacy UWP dependency graph and causes NU1605 downgrades. Keep startup provider registration in `App.xaml.cs`. See the [UWP package dependency groups](https://www.nuget.org/packages/Microsoft.NETCore.UniversalWindowsPlatform/6.2.14) and [provider dependency baseline](https://www.nuget.org/packages/System.Text.Encoding.CodePages/4.0.1).
 
-```powershell
-.\scripts\Build-Release.ps1 -CertificateThumbprint YOUR_CERTIFICATE_THUMBPRINT
-```
+`Properties\Default.rd.xml` must be included as **Content**, so .NET Native can discover it in the app payload. Changing it to None or merely adding the XML file produces ILT0027.
 
-The script checks the signing identity and certificate, restores packages, and rebuilds a signed Release ARM sideload bundle with dependencies under `src/UwpApp/AppPackages`. Its packaging properties follow [Microsoft's MSBuild packaging guidance](https://learn.microsoft.com/en-us/windows/uwp/packaging/auto-build-package-uwp-apps). It stops on restore or build errors. For a source-only build, use:
+### Build in Visual Studio 2017
+
+1. In **Visual Studio Installer**, install/update **VS 2017 15.9**, select **Universal Windows Platform development**, and include **Windows 10 SDK 10.0.16299.0** plus the UWP **C++/ARM tools** used by .NET Native. Leave C# language version 7.3 and the project's minimum OS at 15063.
+2. In VS choose **File → Open → Project/Solution** and open `src\UwpApp\GmailMobile.csproj`. Restore NuGet packages when prompted (or right-click the project/solution and choose **Restore NuGet Packages**). The legacy native core and the .NET 8 check program are separate; do not add them to the UWP build.
+3. Select **Release** and **ARM** in the toolbar. If ARM is missing from the toolbar, select it in **Build → Configuration Manager**. Use ARM, not ARM64, for the Lumia.
+4. Open **Package.appxmanifest → Packaging → Choose Certificate**. Reuse your existing certificate with Subject `CN=GmailMobile Lumia`, or choose **Create test certificate** and enter `GmailMobile Lumia` in **Publisher common name** (the dialog supplies `CN=`). Use a password when saving a PFX and keep it private. Confirm the manifest Publisher remains `CN=GmailMobile Lumia`; VS may change it when you select another certificate. Do this explicitly for this checkout rather than relying on an automatically generated certificate.
+5. Right-click the UWP project → **Store → Create App Packages**. Choose **No** when asked about building for the Microsoft Store (sideloading). Select only **ARM / Release**, choose **Generate app bundle: Always**, set the desired version, then **Create**. Keep .NET Native enabled.
+6. Open the output folder shown by the wizard, normally under `src\UwpApp\AppPackages`. Keep the **`.appxbundle`**, its public **`.cer`**, and the **ARM dependencies** together. A normal Build creates binaries; **Create App Packages** produces the distributable bundle.
+
+The certificate selection and package wizard are described in [Microsoft's packaging guide](https://learn.microsoft.com/en-us/windows/msix/package/packaging-uwp-apps); the pre-2019 menu is named **Store**. No Store account is needed for this sideload workflow.
+
+### Build from the command line
+
+Alternatively, open **Developer Command Prompt for VS 2017**, change to the repository root, and run:
 
 ```bat
-msbuild src\UwpApp\GmailMobile.csproj /t:Restore /p:Configuration=Release /p:Platform=ARM
-msbuild src\UwpApp\GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM /p:AppxPackageSigningEnabled=false
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Release.ps1
 ```
 
-Install the signed bundle and its ARM dependencies on a phone with Windows 10 Mobile build **15063 or newer**, trusting the publisher certificate as required by your sideload setup. Complete every item in [the Lumia checklist](TASK.md) before distributing the package. Verify the phone's actual OS build before installation; the device model alone does not establish compatibility. The packaging script has not been executed here because this workspace is on macOS.
+`Bypass` applies only to this PowerShell process. From a Windows PowerShell session already using the VS 2017 developer environment, the equivalent command is `.\scripts\Build-Release.ps1`.
+
+The script selects a valid certificate with the **complete matching Subject**, a private key, and compatible signing usage from `Cert:\CurrentUser\My`. It creates a self-signed RSA/SHA256 certificate with code-signing usage and non-CA constraints only when no certificate with that Subject exists. If matching certificates exist but none is usable, it stops with an error rather than silently replacing your signing key. If several are valid, it chooses the one with the latest expiry (thumbprint breaks ties).
+
+To choose a specific certificate, pass its thumbprint:
+
+```bat
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Release.ps1 -CertificateThumbprint YOUR_40_HEX_CHARACTER_THUMBPRINT
+```
+
+The script restores packages and rebuilds a signed Release ARM sideload bundle. It exports the **public certificate only** as `src\UwpApp\AppPackages\GmailMobile-<thumbprint>.cer`, prints the chosen thumbprint and expiry, and stops on restore/build failure. It clears any project PFX path for that invocation so the selected certificate store entry is used; the project file is not modified. Packaging properties follow [Microsoft's MSBuild guidance](https://learn.microsoft.com/en-us/windows/uwp/packaging/auto-build-package-uwp-apps).
+
+Back up the private key as a password-protected PFX outside the repository using Windows Certificate Manager (`certmgr.msc`, **Personal → Certificates → All Tasks → Export**, including the private key). Reuse it for future builds and on another build PC. The automatically created certificate lasts one year; renew before expiry and deploy the renewed public certificate to receiving devices. Never distribute the PFX or commit it, its password, or app passwords. `.pfx`, `.cer` and package output are already git-ignored.
+
+### Install on the Lumia
+
+The phone needs **Windows 10 Mobile build 15063 or newer**; check the actual OS build. Enable **Settings → Update & security → For developers → Developer mode**. Install/trust the package's public `.cer` on the phone, then install the ARM dependencies and `.appxbundle`. For deployment from the PC, enable and pair **Device Portal**, open its **Apps/App Manager** page and upload the bundle with its ARM dependencies; see [Microsoft's Mobile Device Portal instructions](https://learn.microsoft.com/en-us/previous-versions/windows/uwp/debug-test-perf/device-portal-mobile). The generated `Add-AppDevPackage.ps1` is a Windows PC installer, not a script to run on the phone. A certificate installed only on your build PC does not establish trust on the phone.
+
+The PowerShell certificate/store operations and Windows packaging have not been executed in this macOS workspace.
 
 ## Troubleshooting
+
+- **NU1202 / NU1605:** remove any separate `System.Text.Encoding.CodePages` reference (8.0.0 or 4.3.0) and use the checked-in project, which references only `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14. Its legacy dependency group supplies CodePages 4.0.1. Do not suppress downgrade warnings or upgrade individual framework packages to silence them. Close VS, delete only `src\UwpApp\bin` and `src\UwpApp\obj`, reopen, restore NuGet packages, and rebuild Release ARM. Keep minimum OS 15063 and startup provider registration.
+- **ILT0027:** confirm `Properties\Default.rd.xml` exists and its **Build Action is Content**. In the project XML it must be `<Content Include="Properties\Default.rd.xml" />`, not None. Include this file when copying the source to Windows. The directives preserve application metadata for runtime XAML bindings.
+- **Missing `Microsoft.UI.Xaml.Markup`:** this checkout uses `Windows.UI.Xaml` and contains no WinUI package or explicit reference to the missing component. After a clean restore, check that the selected **10.0.16299.0 SDK** is installed. Repair/install that SDK and the UWP workload using the VS 2017 installer if needed; restart VS and rebuild. Do not add modern WinUI packages or a random DLL to this Windows Mobile project. If it persists, run `msbuild src\UwpApp\GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM /v:diag /fl /flp:logfile=uwp-build.log` in the VS 2017 Developer Command Prompt to identify which SDK/target injects the unresolved reference. Its origin has not been reproduced on this macOS host.
 
 - Sign-in rejected: create a fresh app password and check organizational IMAP restrictions.
 - Connection fails: check the clock, network and access to imap.gmail.com:993 and smtp.gmail.com:465.
 - Sending times out: check Sent before retrying to avoid duplicate delivery.
 - A folder is missing: enable "Show in IMAP" for it in Gmail settings.
 - Large message stops loading: use Retry, or Save original and inspect it in another reader.
+
+### Native crash diagnosis in VS 2017
+
+`0xC0000005` in `ntdll.dll` identifies an access violation, not the app method that caused it. The reported **Release x86** crash remains undiagnosed without a call stack. The user confirmed **minimum OS 15063, target SDK 16299**, with **Debug x86 starting successfully**. This narrows the failure to differences in Release; it does not yet distinguish .NET Native from optimization, deployment or other build differences. Keep that known Debug configuration for comparison. The checked-in SDK default now matches the confirmed local target, 16299; the minimum remains 15063.
+
+1. The reported local settings are **Target version 16299 / Min version 15063**. Also record the PC's OS build (`winver`); an SDK version is separate from the installed OS build. Keep the same SDK/minimum for both Debug and Release while collecting the comparison.
+2. After applying the dependency/directives fixes above, close VS, remove only this project's `bin` and `obj`, reopen and restore. Try **Debug | x86** on **Local Machine**. In **Debug → Windows → Output**, select **Debug** output and look for `GmailMobile startup:` messages. Breakpoints in the App constructor, OnLaunched and MainPage constructor distinguish activation failure from app initialization. If no App-constructor breakpoint is reached, say so.
+3. In **Debug → Windows → Exception Settings**, enable breaking on thrown CLR exceptions and Win32 access violation **0xC0000005**. In project **Debug** settings enable the native debugger (or mixed managed/native debugging, as offered by the installed VS version). Reproduce with **Release | x86** and leave the process paused at the failure.
+4. Open **Debug → Windows → Call Stack**, right-click and enable **Show External Code**. Copy the frames, the module containing the first relevant frame, and the exception details. Debug x86 is already confirmed to start. Report whether Release x86 still crashes after the current dependency/directives fixes and a clean restore, when it crashes, and whether the earlier missing-XAML/downgrade/directive warnings are gone. Load matching symbols through the Modules window if needed.
+
+Release configurations now generate PDB symbols while keeping optimization and .NET Native enabled. Keep those symbols with the exact build being debugged. Debug-only startup messages and managed-exception logging do not handle or suppress a native access violation. The navigation error handler retains the underlying page/XAML exception as InnerException. These are diagnostic changes, not a confirmed fix for the native crash. [Microsoft's .NET Native diagnostic guidance](https://learn.microsoft.com/en-us/windows/uwp/dotnet-native/getting-started-with-net-native).
+
+### Release x86 on Windows on ARM
+
+The user confirmed **VMware Fusion on an Apple M4 Mac** and an empty Call Stack window. The reported Output log loads `C:\Windows\SyChpe32\ntdll.dll`. This path is associated with Windows on ARM's x86 compatibility components, making the host's architecture/emulation relevant to this investigation. It does not prove the emulator caused the access violation. The log contains module loads and exception notifications, **not a call stack**; exit code 0 after debugging also does not clear the earlier access violations.
+
+The `.NET Native` executable is a launcher for the compiled app DLL, so a missing-PDB notice on `GmailMobile.exe` alone does not establish that application symbols are missing. At the first failure, use **Debug → Windows → Call Stack** (`Ctrl+Alt+C`), enable **Show External Code**, and copy the frames **before continuing or stopping**. In **Modules**, check whether `GmailMobile.dll` loaded and whether its matching symbols loaded. Note whether the App-constructor breakpoint was reached. [Microsoft's native output description](https://learn.microsoft.com/en-us/windows/uwp/dotnet-native/net-native-and-compilation).
+
+For a focused PC comparison, the project includes **DesktopDiagnostic | x86**. Select it in **Build → Configuration Manager**, keep the same SDK 16299/minimum 15063 as your current Windows checkout, select **Local Machine**, then rebuild/deploy using VS. If it is not shown after reloading the project, add the configuration name **DesktopDiagnostic**, copy settings from Release, and select x86. This configuration keeps the Release constants and optimization but sets `UseDotNetNativeToolchain=false`, generates symbols, and writes to its own `bin\x86\DesktopDiagnostic` folder. It intentionally does not define DEBUG, so the debug-only startup messages are absent; use breakpoints to observe entry.
+
+**Confirmed result:** Debug x86 and DesktopDiagnostic x86 both work in the user's VMware Fusion/M4 environment; native Release x86 still fails there. The failure is associated with the native build/launcher/runtime path, but this does not identify its exact cause. Use DesktopDiagnostic x86 for the current desktop workflow; it does not replace native Release ARM validation on the phone.
+
+This is a **desktop diagnosis configuration**, not the Lumia release artifact. All Release architectures, including **Release ARM**, still use .NET Native. The Lumia is a separate ARM32 target; an emulated x86 failure on an ARM64 Windows PC does not establish whether the phone package works. Do not change the minimum to 16299 just to select another native runtime, since that excludes the supported 15063 phone target. Record the host architecture and OS version; [Microsoft documents Windows on ARM's x86/x64 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation). No emulator setting or system DLL was changed by this update.
 
 ## Reading large messages
 
@@ -84,3 +147,5 @@ The reader downloads 64 KiB chunks and shows decoded text as it arrives, in page
 ## Credits
 
 Made with support from GPT-OSS-20B, Mistral Large 4, DeepSeek 4.1 Flash and Kimi k3.1 pro, and polished with GPT 6.3 Astra.
+
+The sign-in password link uses a nonnegative margin and wrapped text within the dialog's viewport. The earlier negative left margin could clip the beginning of the label, particularly with the older XAML control templates.

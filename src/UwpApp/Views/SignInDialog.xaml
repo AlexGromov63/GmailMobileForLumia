@@ -8,7 +8,8 @@
     CloseButtonText="{Binding Cancel, Source={StaticResource Strings}}"
     DefaultButton="Primary">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
             <Border Padding="12,10"
                     Background="{ThemeResource AppWarningBackgroundBrush}"
@@ -20,6 +21,7 @@
                     <TextBlock Text="{Binding AppPasswordTitle, Source={StaticResource Strings}}"
                                FontSize="13"
                                FontWeight="SemiBold"
+                               TextWrapping="Wrap"
                                Foreground="{ThemeResource AppWarningTextBrush}" />
                     <TextBlock Text="{Binding AppPasswordInstructions, Source={StaticResource Strings}}"
                                FontSize="13"
@@ -29,10 +31,15 @@
                 </StackPanel>
             </Border>
 
-            <HyperlinkButton Content="{Binding CreateAppPassword, Source={StaticResource Strings}}"
-                             NavigateUri="https://myaccount.google.com/apppasswords"
-                             HorizontalAlignment="Left"
-                             Margin="-8,0,0,14" />
+            <HyperlinkButton NavigateUri="https://myaccount.google.com/apppasswords"
+                             HorizontalAlignment="Stretch"
+                             HorizontalContentAlignment="Left"
+                             MinHeight="44"
+                             Padding="8,6"
+                             Margin="0,0,0,14">
+                <TextBlock Text="{Binding CreateAppPassword, Source={StaticResource Strings}}"
+                           TextWrapping="Wrap" />
+            </HyperlinkButton>
 
             <TextBox x:Name="AddressTextBox"
                      Header="{Binding GmailAddress, Source={StaticResource Strings}}"

@@ -73,6 +73,8 @@ internal static class Program
         }
         XNamespace ms = "http://schemas.microsoft.com/developer/msbuild/2003";
         var project = XDocument.Load(Path.Combine(root, "GmailMobile.csproj"));
+        Assert(project.Descendants(ms + "Content").Any(e => (string)e.Attribute("Include") == @"Properties\Default.rd.xml"),
+            ".NET Native directives must be Content so they enter the package payload");
         foreach (var item in project.Descendants().Where(e => new[] { "Compile", "Page", "ApplicationDefinition", "AppxManifest", "None" }.Contains(e.Name.LocalName)))
             Assert(File.Exists(Path.Combine(root, item.Attribute("Include").Value.Replace('\\', '/'))), "Missing project file: " + item);
         var xamls = Directory.GetFiles(root, "*.xaml", SearchOption.AllDirectories);
