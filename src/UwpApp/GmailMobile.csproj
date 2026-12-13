@@ -102,6 +102,10 @@
     <Compile Include="Services\GmailSmtp.cs" />
     <Compile Include="Services\MailConnection.cs" />
     <Compile Include="Services\MailMime.cs" />
+    <Compile Include="Services\MessageDocument.cs" />
+    <Compile Include="Services\MimeStreamReader.cs" />
+    <Compile Include="Services\MimeTransferDecoder.cs" />
+    <Compile Include="Services\HtmlTextDecoder.cs" />
     <Compile Include="Services\EmailService.cs" />
     <Compile Include="ViewModels\ComposeEmailViewModel.cs" />
     <Compile Include="ViewModels\EmailDetailViewModel.cs" />

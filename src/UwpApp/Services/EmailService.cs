@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Threading;
 using GmailMobile.Localization;
 using GmailMobile.Models;
 
@@ -9,21 +10,27 @@ namespace GmailMobile.Services
 {
     public static class EmailService
     {
+        private static long _revision;
+        internal static long Revision => Interlocked.Read(ref _revision);
         public static event Action<string> EmailDeleted;
         public static string LastSendError { get; private set; }
 
         // Capture the account on the UI thread. Run protocol and MIME work off it.
-        private static async Task<T> RunAsync<T>(Func<MailAccount, Task<T>> operation)
+        private static async Task<T> RunAsync<T>(Func<MailAccount, Task<T>> operation, CancellationToken cancellation = default(CancellationToken))
         {
             var account = AuthService.Current;
             if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
             try
             {
-                return await Task.Run(() => operation(account));
+                return await Task.Run(() => operation(account), cancellation);
             }
             catch (MailLoginException)
             {
                 AuthService.Reject(account);
+                throw;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
                 throw;
             }
             catch (OperationCanceledException)
@@ -32,23 +39,47 @@ namespace GmailMobile.Services
             }
         }
 
-        public static Task<Email[]> GetEmailsAsync(string labelId = "INBOX", int maxResults = 25, string category = null) =>
+        public static Task<Email[]> GetEmailsAsync(string labelId = "INBOX", int maxResults = 25, string category = null,
+            CancellationToken cancellation = default(CancellationToken)) =>
             RunAsync(async account =>
             {
-                using (var imap = new GmailImap())
+                using (var imap = new GmailImap(cancellation))
                     return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)), null, category);
-            });
+            }, cancellation);
 
-        public static Task<Email> GetEmailAsync(string messageId) =>
-            RunAsync(async account =>
+        internal static async Task LoadDocumentAsync(string id, MessageDocument document, CancellationToken cancellation)
+        {
+            var account = AuthService.Current;
+            if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
+            try
             {
-                using (var imap = new GmailImap())
+                await Task.Run(async () =>
                 {
-                    var results = await imap.FetchAsync(account, messageId.Split(':')[0], 1, messageId);
-                    return results.FirstOrDefault(m => m.Id == messageId) ??
-                        throw new IOException(AppStrings.Current.MessageMoved);
-                }
-            });
+                    using (var imap = new GmailImap(cancellation))
+                        await imap.DownloadAsync(account, id, cancellation, document.AppendAsync);
+                    document.Finish();
+                }, cancellation);
+            }
+            catch (MailLoginException) { AuthService.Reject(account); throw; }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            { throw new IOException(AppStrings.Current.MailTimedOut); }
+        }
+
+        internal static async Task MarkReadAsync(string id, CancellationToken cancellation)
+        {
+            var account = AuthService.Current;
+            if (account == null) return;
+            try
+            {
+                await Task.Run(async () =>
+                {
+                    using (var imap = new GmailImap(cancellation)) await imap.MarkReadAsync(account, id);
+                }, cancellation);
+            }
+            catch (MailLoginException) { AuthService.Reject(account); throw; }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            { throw new IOException(AppStrings.Current.MailTimedOut); }
+        }
 
         public static async Task<bool> DeleteEmailAsync(string emailId)
         {
@@ -58,6 +89,7 @@ namespace GmailMobile.Services
                     await imap.TrashAsync(account, emailId);
                 return true;
             });
+            Interlocked.Increment(ref _revision);
             EmailDeleted?.Invoke(emailId);
             return true;
         }
@@ -70,6 +102,7 @@ namespace GmailMobile.Services
                 return await RunAsync(async account =>
                 {
                     await GmailSmtp.SendAsync(account, to, subject ?? "", body ?? "");
+                    Interlocked.Increment(ref _revision);
                     return true;
                 });
             }

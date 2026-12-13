@@ -1,9 +1,10 @@
 using System;
+using System.ComponentModel;
 using GmailMobile.Localization;
 
 namespace GmailMobile.Models
 {
-    public class Email
+    public class Email : INotifyPropertyChanged
     {
         public string Id { get; set; } = string.Empty;
         public string ThreadId { get; set; } = string.Empty;
@@ -14,9 +15,19 @@ namespace GmailMobile.Models
         public string Body { get; set; } = string.Empty;
         public DateTime Timestamp { get; set; }
         public bool IsPartial { get; set; }
-        public bool IsBodyTruncated { get; set; }
         public bool IsInTrash { get; set; }
-        public bool IsRead { get; set; }
+        private bool isRead;
+        public bool IsRead
+        {
+            get => isRead;
+            set
+            {
+                if (isRead == value) return;
+                isRead = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsRead)));
+            }
+        }
+        public event PropertyChangedEventHandler PropertyChanged;
 
         public string DisplaySubject =>
             string.IsNullOrWhiteSpace(Subject) ? AppStrings.Current.NoSubject : Subject;

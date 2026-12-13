@@ -21,6 +21,27 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> EnglishStrings = new Dictionary<string, string>
         {
+            ["ReaderPrevious"] = "Previous",
+            ["ReaderNext"] = "Next",
+            ["ReaderSaveOriginal"] = "Save original",
+            ["ReaderRetry"] = "Retry",
+            ["ReaderAttachments"] = "Attachments",
+            ["ReaderOpen"] = "Open attachment",
+            ["ReaderSave"] = "Save attachment",
+            ["ReaderLoading"] = "Loading message",
+            ["ReaderCancelled"] = "Loading stopped. Tap Retry to continue.",
+            ["ReaderRetryHint"] = "Could not finish loading. Tap Retry.",
+            ["ReaderMarkReadFailed"] = "Could not mark as read.",
+            ["ReaderFile"] = "Email file",
+            ["ReaderNoHandler"] = "No installed app can open this attachment. Use Save attachment.",
+            ["ReaderDecodeWarning"] = "Some content could not be decoded. Save original preserves the complete message.",
+            ["ReaderPartDecodeWarning"] = "A message part could not be decoded. Save original preserves it.",
+            ["ReaderUnknownCharset"] = "An unknown character set was read as UTF-8. Save original preserves the source.",
+            ["ReaderMoreAttachments"] = "Additional attachments are available in Save original.",
+            ["ReaderIncompleteMime"] = "The message structure is incomplete. Partial content is shown; Save original preserves the source.",
+            ["ReaderNoReadableText"] = "No readable text. Check the attachments or save the original message.",
+            ["ReaderMessageTooLarge"] = "This message is larger than 64 MiB and cannot be opened on the phone.",
+            ["ReaderKiB"] = "KiB",
             ["AppSubtitle"] = "Mobile mailbox",
             ["Back"] = "Back",
             ["Refresh"] = "Refresh",
@@ -101,6 +122,27 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> RussianStrings = new Dictionary<string, string>
         {
+            ["ReaderPrevious"] = "Назад",
+            ["ReaderNext"] = "Далее",
+            ["ReaderSaveOriginal"] = "Сохранить оригинал",
+            ["ReaderRetry"] = "Повторить",
+            ["ReaderAttachments"] = "Вложения",
+            ["ReaderOpen"] = "Открыть вложение",
+            ["ReaderSave"] = "Сохранить вложение",
+            ["ReaderLoading"] = "Загрузка письма",
+            ["ReaderCancelled"] = "Загрузка остановлена. Нажмите «Повторить».",
+            ["ReaderRetryHint"] = "Не удалось загрузить письмо. Нажмите «Повторить».",
+            ["ReaderMarkReadFailed"] = "Не удалось отметить как прочитанное.",
+            ["ReaderFile"] = "Файл письма",
+            ["ReaderNoHandler"] = "Нет приложения для открытия этого вложения. Сохраните его.",
+            ["ReaderDecodeWarning"] = "Не удалось декодировать часть содержимого. Полное письмо сохранено в оригинале.",
+            ["ReaderPartDecodeWarning"] = "Не удалось декодировать часть письма. Она сохранена в оригинале.",
+            ["ReaderUnknownCharset"] = "Неизвестная кодировка прочитана как UTF-8. Исходник сохранён в оригинале.",
+            ["ReaderMoreAttachments"] = "Остальные вложения доступны в сохранённом оригинале.",
+            ["ReaderIncompleteMime"] = "Структура письма повреждена. Показана доступная часть; исходник сохранён в оригинале.",
+            ["ReaderNoReadableText"] = "Нет читаемого текста. Проверьте вложения или сохраните оригинал письма.",
+            ["ReaderMessageTooLarge"] = "Письмо больше 64 МиБ и не может быть открыто на телефоне.",
+            ["ReaderKiB"] = "КиБ",
             ["AppSubtitle"] = "Мобильная почта",
             ["Back"] = "Назад",
             ["Refresh"] = "Обновить",
@@ -303,6 +345,28 @@ namespace GmailMobile.Localization
             }
         }
 
+        public string ReaderPrevious => T(nameof(ReaderPrevious));
+        public string ReaderNext => T(nameof(ReaderNext));
+        public string ReaderSaveOriginal => T(nameof(ReaderSaveOriginal));
+        public string ReaderRetry => T(nameof(ReaderRetry));
+        public string ReaderAttachments => T(nameof(ReaderAttachments));
+        public string ReaderOpen => T(nameof(ReaderOpen));
+        public string ReaderSave => T(nameof(ReaderSave));
+        public string ReaderLoading => T(nameof(ReaderLoading));
+        public string ReaderCancelled => T(nameof(ReaderCancelled));
+        public string ReaderRetryHint => T(nameof(ReaderRetryHint));
+        public string ReaderMarkReadFailed => T(nameof(ReaderMarkReadFailed));
+        public string ReaderFile => T(nameof(ReaderFile));
+        public string ReaderNoHandler => T(nameof(ReaderNoHandler));
+        public string ReaderDecodeWarning => T(nameof(ReaderDecodeWarning));
+        public string ReaderPartDecodeWarning => T(nameof(ReaderPartDecodeWarning));
+        public string ReaderUnknownCharset => T(nameof(ReaderUnknownCharset));
+        public string ReaderMoreAttachments => T(nameof(ReaderMoreAttachments));
+        public string ReaderIncompleteMime => T(nameof(ReaderIncompleteMime));
+        public string ReaderNoReadableText => T(nameof(ReaderNoReadableText));
+        public string ReaderMessageTooLarge => T(nameof(ReaderMessageTooLarge));
+        public string ReaderKiB => T(nameof(ReaderKiB));
+
         private string T(string key)
         {
             var table = IsRussian ? RussianStrings : EnglishStrings;
@@ -329,6 +393,27 @@ namespace GmailMobile.Localization
 
         private void RaiseAll()
         {
+            Raise(nameof(ReaderPrevious));
+            Raise(nameof(ReaderNext));
+            Raise(nameof(ReaderSaveOriginal));
+            Raise(nameof(ReaderRetry));
+            Raise(nameof(ReaderAttachments));
+            Raise(nameof(ReaderOpen));
+            Raise(nameof(ReaderSave));
+            Raise(nameof(ReaderLoading));
+            Raise(nameof(ReaderCancelled));
+            Raise(nameof(ReaderRetryHint));
+            Raise(nameof(ReaderMarkReadFailed));
+            Raise(nameof(ReaderFile));
+            Raise(nameof(ReaderNoHandler));
+            Raise(nameof(ReaderDecodeWarning));
+            Raise(nameof(ReaderPartDecodeWarning));
+            Raise(nameof(ReaderUnknownCharset));
+            Raise(nameof(ReaderMoreAttachments));
+            Raise(nameof(ReaderIncompleteMime));
+            Raise(nameof(ReaderNoReadableText));
+            Raise(nameof(ReaderMessageTooLarge));
+            Raise(nameof(ReaderKiB));
             Raise(nameof(AppSubtitle));
             Raise(nameof(Back));
             Raise(nameof(Refresh));

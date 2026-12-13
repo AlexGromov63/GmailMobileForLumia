@@ -16,6 +16,7 @@ namespace GmailMobile.Views
             this.InitializeComponent();
             _vm = new EmailDetailViewModel();
             _vm.DeleteSucceeded += OnDeleteSucceeded;
+            _vm.PageChanged += OnPageChanged;
             this.DataContext = _vm;
         }
 
@@ -30,7 +31,11 @@ namespace GmailMobile.Views
         {
             base.OnNavigatedFrom(e);
             _vm.DeleteSucceeded -= OnDeleteSucceeded;
+            _vm.PageChanged -= OnPageChanged;
+            _ = _vm.CloseAsync();
         }
+
+        private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);
 
         private void OnDeleteSucceeded()
         {

@@ -14,9 +14,11 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 ## What the app handles
 
-- The latest 25 messages per folder with 8 KiB previews. Opening a message downloads the full text (up to 4 MiB); longer messages are cut with a notice.
+- The latest 25 messages per folder with 8 KiB previews. Opening a message shows text as soon as it arrives and pages the full decoded message; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums tabs backed by real Gmail category search.
-- Plain-text reading and sending, basic HTML-to-text conversion and Move to Trash. Attachments are skipped.
+- Plain-text reading and sending, reliable HTML-to-text conversion and Move to Trash. Plain/HTML alternatives are not shown twice.
+- Attachments can be opened with an installed app or saved. The complete original message can also be exported.
+- Opening a message asks Gmail to mark it as read; a network failure does not block reading.
 - An English or Russian interface, switched in Settings without a restart. Message content is never translated.
 - Colors follow the phone's Light or Dark theme and accent color automatically; High Contrast is supported.
 - Account-specific local compose drafts, saved on Back and suspension. They stay in the app and are separate from Gmail's Drafts folder.
@@ -64,6 +66,11 @@ Then create a signed ARM sideload package in Visual Studio and install it with i
 - Connection fails: check the clock, network and access to imap.gmail.com:993 and smtp.gmail.com:465.
 - Sending times out: check Sent before retrying to avoid duplicate delivery.
 - A folder is missing: enable "Show in IMAP" for it in Gmail settings.
+- Large message stops loading: use Retry, or Save original and inspect it in another reader.
+
+## Reading large messages
+
+The reader downloads 64 KiB chunks and shows decoded text as it arrives, in pages of 16,000 characters. Attachments are decoded to temporary files. Leaving the reader cancels loading and removes its working files; stale temporary files are cleaned at the next launch. Network speed and available storage still constrain very large messages.
 
 ## Credits
 

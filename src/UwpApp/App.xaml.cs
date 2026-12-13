@@ -30,6 +30,7 @@ namespace GmailMobile
             }
 
             Window.Current.Activate();
+            _ = Services.MessageDocument.CleanupTemporaryFilesAsync();
         }
 
         private Frame EnsureRootFrame()

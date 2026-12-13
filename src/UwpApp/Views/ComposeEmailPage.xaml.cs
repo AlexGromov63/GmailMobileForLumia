@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using System.Threading;
 using Windows.Data.Json;
 using Windows.Storage;
 using Windows.UI.Xaml.Controls;
@@ -11,6 +12,7 @@ namespace GmailMobile.Views
 {
     public sealed partial class ComposeEmailPage : Page
     {
+        private static readonly SemaphoreSlim DraftLock = new SemaphoreSlim(1, 1);
         private const string DraftToKey = "draft_to";
         private const string DraftSubjectKey = "draft_subject";
         private const string DraftBodyKey = "draft_body";
@@ -90,8 +92,10 @@ namespace GmailMobile.Views
         public async Task SaveDraftAsync()
         {
             if (_restoring || _sent) return;
+            await DraftLock.WaitAsync();
             try
             {
+                if (_sent) return;
                 var draft = new JsonObject();
                 draft.SetNamedValue(DraftToKey, JsonValue.CreateStringValue(_vm.To ?? ""));
                 draft.SetNamedValue(DraftSubjectKey, JsonValue.CreateStringValue(_vm.Subject ?? ""));
@@ -110,29 +114,40 @@ namespace GmailMobile.Views
             {
                 DraftStatus.Text = AppStrings.Current.DraftSaveError;
             }
+            finally { DraftLock.Release(); }
         }
 
         private async Task RestoreDraftAsync()
         {
-            var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile) as StorageFile;
-            if (file != null)
+            await DraftLock.WaitAsync();
+            try
             {
-                var draft = JsonObject.Parse(await FileIO.ReadTextAsync(file));
-                _vm.To = draft.GetNamedString(DraftToKey);
-                _vm.Subject = draft.GetNamedString(DraftSubjectKey);
-                _vm.Body = draft.GetNamedString(DraftBodyKey);
-                // Drafts written before the composer had a length cap could exceed
-                // the TextBox limit; trim so restoring never overflows the control.
-                if (_vm.Body.Length > BodyEditor.MaxLength)
-                    _vm.Body = _vm.Body.Substring(0, BodyEditor.MaxLength);
-                BodyEditor.Text = _vm.Body;
+                var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile) as StorageFile;
+                if (file != null)
+                {
+                    var draft = JsonObject.Parse(await FileIO.ReadTextAsync(file));
+                    _vm.To = draft.GetNamedString(DraftToKey);
+                    _vm.Subject = draft.GetNamedString(DraftSubjectKey);
+                    _vm.Body = draft.GetNamedString(DraftBodyKey);
+                    // Drafts written before the composer had a length cap could exceed
+                    // the TextBox limit; trim so restoring never overflows the control.
+                    if (_vm.Body.Length > BodyEditor.MaxLength)
+                        _vm.Body = _vm.Body.Substring(0, BodyEditor.MaxLength);
+                    BodyEditor.Text = _vm.Body;
+                }
             }
+            finally { DraftLock.Release(); }
         }
 
         private async Task ClearDraftAsync()
         {
-            var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile);
-            if (file != null) await file.DeleteAsync();
+            await DraftLock.WaitAsync();
+            try
+            {
+                var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile);
+                if (file != null) await file.DeleteAsync();
+            }
+            finally { DraftLock.Release(); }
         }
     }
 }

@@ -2,21 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using GmailMobile.Models;
 
 namespace GmailMobile.Services
 {
+    internal sealed class MessageTooLargeException : Exception
+    {
+    }
+
     internal sealed class GmailImap : IDisposable
     {
-        private readonly MailConnection wire = new MailConnection();
+        private readonly MailConnection wire;
+
+        internal GmailImap(CancellationToken cancellation = default(CancellationToken))
+        {
+            wire = new MailConnection(cancellation);
+        }
         private readonly Dictionary<string, string> folders = new Dictionary<string, string>
         {
             ["INBOX"] = "\"INBOX\""
         };
         private const int ListPreviewBytes = 8192;
-        private const int FullMessageBytes = 4194304;
+        private const long MaxMessageBytes = 64L * 1024 * 1024;
 
         private int sequence;
         private string validity;
@@ -58,7 +68,7 @@ namespace GmailMobile.Services
             }
         }
 
-        private async Task OpenAsync(MailAccount account, string folder, bool moving)
+        private async Task OpenAsync(MailAccount account, string folder, bool moving, bool writable = false)
         {
             await wire.ConnectAsync(false);
             if (!(await wire.LineAsync()).StartsWith("* OK")) throw new IOException("Gmail IMAP unavailable.");
@@ -86,7 +96,7 @@ namespace GmailMobile.Services
             }
             if (!folders.ContainsKey(folder) || (moving && !folders.ContainsKey("TRASH")))
                 throw new IOException("Gmail did not list this folder. Check Show in IMAP in Gmail settings.");
-            await CommandAsync((moving ? "SELECT " : "EXAMINE ") + folders[folder], (line, data) =>
+            await CommandAsync(((moving || writable) ? "SELECT " : "EXAMINE ") + folders[folder], (line, data) =>
             {
                 var exists = Regex.Match(line, @"^\* (\d+) EXISTS");
                 if (exists.Success) count = int.Parse(exists.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -96,12 +106,10 @@ namespace GmailMobile.Services
             if (validity == null) throw new IOException("Gmail did not identify the mailbox.");
         }
 
-        internal async Task<Email[]> FetchAsync(MailAccount account, string folder, int limit, string id = null, string category = null)
+        internal async Task<Email[]> FetchAsync(MailAccount account, string folder, int limit, string category = null)
         {
             await OpenAsync(account, folder, false);
             if (count == 0) return new Email[0];
-            if (id != null)
-                return await FetchMessagesAsync(folder, "UID FETCH " + CheckId(id), FullMessageBytes);
 
             if (!string.IsNullOrEmpty(category))
             {
@@ -167,6 +175,61 @@ namespace GmailMobile.Services
             });
             messages.Sort((a, b) => Uid(b.Id).CompareTo(Uid(a.Id)));
             return messages.ToArray();
+        }
+
+        internal async Task DownloadAsync(MailAccount account, string id, CancellationToken cancellation,
+            Func<byte[], long, Task> receive)
+        {
+            await OpenAsync(account, id.Split(':')[0], false);
+            string uid = CheckId(id);
+            long offset = 0, messageSize = -1;
+            while (true)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                byte[] chunk = null;
+                long responseOffset = -1;
+                await CommandAsync("UID FETCH " + uid + " (UID RFC822.SIZE BODY.PEEK[]<" +
+                    offset.ToString(CultureInfo.InvariantCulture) + ".65536>)", (line, data) =>
+                {
+                    if (data == null || !Regex.IsMatch(line, @"\bUID " + uid + @"\b")) return;
+                    var origin = Regex.Match(line, @"BODY\[\]<(\d+)>", RegexOptions.IgnoreCase);
+                    var size = Regex.Match(line, @"RFC822\.SIZE (\d+)", RegexOptions.IgnoreCase);
+                    if (origin.Success) responseOffset = long.Parse(origin.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (size.Success)
+                    {
+                        long currentSize = long.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture);
+                        if (currentSize > MaxMessageBytes) throw new MessageTooLargeException();
+                        if (messageSize >= 0 && currentSize != messageSize) throw new IOException("Message changed during download.");
+                        messageSize = currentSize;
+                    }
+                    chunk = data;
+                });
+                if (chunk == null || responseOffset != offset || messageSize < 0)
+                    throw new IOException("Message download was interrupted. Retry to load it again.");
+                // A zero-byte message is valid and has no following chunk.
+                if (chunk.Length == 0)
+                {
+                    if (offset == messageSize) break;
+                    throw new IOException("Message download was interrupted. Retry to load it again.");
+                }
+                if (offset + chunk.Length > messageSize) throw new IOException("Unexpected message length.");
+                await receive(chunk, messageSize);
+                offset += chunk.Length;
+                if (offset == messageSize) break;
+            }
+        }
+
+        internal async Task MarkReadAsync(MailAccount account, string id)
+        {
+            await OpenAsync(account, id.Split(':')[0], false, true);
+            string uid = CheckId(id);
+            bool exists = false;
+            await CommandAsync("UID FETCH " + uid + " (UID)", (line, bytes) =>
+            {
+                if (Regex.IsMatch(line, @"\bUID " + uid + @"\b")) exists = true;
+            });
+            if (!exists) throw new IOException("Message moved or removed. Refresh the mailbox.");
+            await CommandAsync("UID STORE " + uid + @" +FLAGS.SILENT (\Seen)");
         }
 
         private static string CategoryQuery(string category)

@@ -11,8 +11,9 @@ namespace GmailMobile.Services
     internal static class MailMime
     {
         private const int MaxHeaderChars = 65536;
-        private const int MaxHtmlChars = 262144;
-        private const int MaxBodyChars = 100000;
+
+        // Parse only sees the 8 KiB preview bytes fetched by GmailImap, so the
+        // decoded body is bounded by the fetch and needs no separate cap.
 
         // Preserve the original octets until each MIME part declares its charset.
         private static string Octets(byte[] bytes)
@@ -162,13 +163,8 @@ namespace GmailMobile.Services
             ReadPart(text, 0, text.Length, 0, ref budget, ref plain, ref html, message);
             if (plain == null && html != null)
             {
-                // Bound regex work and output size before converting to inert text.
+                // Bound regex work before converting to inert text.
                 // Never load scripts, links, or remote images.
-                if (html.Length > MaxHtmlChars)
-                {
-                    html = html.Substring(0, MaxHtmlChars);
-                    message.IsBodyTruncated = true;
-                }
                 try
                 {
                     html = Regex.Replace(html, @"(?is)<(script|style|head)\b[^>]*>.*?</\1>", "", RegexOptions.None, TimeSpan.FromSeconds(1));
@@ -181,11 +177,6 @@ namespace GmailMobile.Services
                 }
             }
             string body = (plain ?? "").Trim();
-            if (body.Length > MaxBodyChars)
-            {
-                body = body.Substring(0, MaxBodyChars);
-                message.IsBodyTruncated = true;
-            }
             message.Body = body;
             message.Snippet = body.Length == 0
                 ? AppStrings.Current.NoPreview

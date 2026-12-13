@@ -20,7 +20,12 @@ namespace GmailMobile.Services
     internal sealed class MailConnection : IDisposable
     {
         private readonly StreamSocket socket = new StreamSocket();
-        private readonly CancellationTokenSource timeout = new CancellationTokenSource();
+        private readonly CancellationTokenSource timeout;
+
+        internal MailConnection(CancellationToken cancellation = default(CancellationToken))
+        {
+            timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        }
         private readonly byte[] buffer = new byte[16384];
         private DataReader input;
         private Stream output;
@@ -41,6 +46,7 @@ namespace GmailMobile.Services
 
         internal async Task WriteAsync(string line)
         {
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
             byte[] data = Encoding.UTF8.GetBytes(line + "\r\n");
             await output.WriteAsync(data, 0, data.Length, timeout.Token);
             await output.FlushAsync(timeout.Token);
@@ -48,6 +54,7 @@ namespace GmailMobile.Services
 
         private async Task FillAsync()
         {
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
             position = 0;
             end = (int)await input.LoadAsync((uint)buffer.Length).AsTask(timeout.Token);
             if (end == buffer.Length) input.ReadBytes(buffer);

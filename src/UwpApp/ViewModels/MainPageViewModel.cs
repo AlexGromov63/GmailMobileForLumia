@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.UI;
 using Windows.UI.Xaml.Controls;
@@ -152,6 +153,9 @@ namespace GmailMobile.ViewModels
         private bool _isActive;
         private string _appliedLanguage;
         private DateTime? _lastLoadedUtc;
+        private long _revision;
+        private CancellationTokenSource _loadCancellation;
+        private bool _reloadWhenIdle;
 
         public MainPageViewModel()
         {
@@ -197,6 +201,7 @@ namespace GmailMobile.ViewModels
         {
             _isActive = false;
             AppStrings.Current.LanguageChanged -= OnLanguageChanged;
+            CancelLoad();
             if (_subscribed)
             {
                 EmailService.EmailDeleted -= OnEmailDeleted;
@@ -204,11 +209,25 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        private void CancelLoad()
+        {
+            var cancellation = _loadCancellation;
+            _loadCancellation = null;
+            if (cancellation == null) return;
+            cancellation.Cancel();
+        }
+
         /// <summary>Refreshes after resume or navigation only when the data is stale.</summary>
         public void RefreshIfStale()
         {
-            if (!_isActive || IsLoading) return;
-            if (!_lastLoadedUtc.HasValue || !string.IsNullOrEmpty(LastError) ||
+            if (!_isActive) return;
+            if (IsLoading)
+            {
+                // A refresh cancelled while navigating away may still be unwinding.
+                _reloadWhenIdle = true;
+                return;
+            }
+            if (_revision != EmailService.Revision || !_lastLoadedUtc.HasValue || !string.IsNullOrEmpty(LastError) ||
                 DateTime.UtcNow - _lastLoadedUtc.Value > StaleAfter)
                 _ = LoadEmailsAsync();
         }
@@ -247,6 +266,7 @@ namespace GmailMobile.ViewModels
             // EmailService marshals this event onto the UI thread.
             var toRemove = Emails.FirstOrDefault(e => e.Id == emailId);
             if (toRemove != null) Emails.Remove(toRemove);
+            NotifyEmptyState();
         }
 
         private async Task SignInOrOutAsync()
@@ -293,7 +313,13 @@ namespace GmailMobile.ViewModels
         public async Task LoadEmailsAsync()
         {
             // Commands and folder/category bindings run on the UI thread.
-            if (IsLoading) return;
+            if (IsLoading)
+            {
+                _reloadWhenIdle = true;
+                return;
+            }
+            var cancellation = new CancellationTokenSource();
+            _loadCancellation = cancellation;
             IsLoading = true;
             try
             {
@@ -311,13 +337,15 @@ namespace GmailMobile.ViewModels
                 // Coalesce folder or category changes while an IMAP request is in flight.
                 while (true)
                 {
+                    cancellation.Token.ThrowIfCancellationRequested();
                     var folder = SelectedFolder?.Id;
                     var category = CurrentCategoryId;
                     if (string.IsNullOrEmpty(folder)) return;
+                    long revision = EmailService.Revision;
                     Email[] emails;
                     try
                     {
-                        emails = await EmailService.GetEmailsAsync(folder, 25, category);
+                        emails = await EmailService.GetEmailsAsync(folder, 25, category, cancellation.Token);
                     }
                     catch (Exception) when ((folder != SelectedFolder?.Id || category != CurrentCategoryId) && AuthService.IsAuthenticated)
                     {
@@ -328,8 +356,14 @@ namespace GmailMobile.ViewModels
                     Emails = new ObservableCollection<Email>(emails);
                     LastError = null;
                     _lastLoadedUtc = DateTime.UtcNow;
+                    _revision = revision;
+                    _reloadWhenIdle = false;
                     return;
                 }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                // Navigation cancelled an obsolete request; this is not an error.
             }
             catch (Exception ex)
             {
@@ -337,10 +371,17 @@ namespace GmailMobile.ViewModels
             }
             finally
             {
+                if (ReferenceEquals(_loadCancellation, cancellation)) _loadCancellation = null;
+                cancellation.Dispose();
                 if (!AuthService.IsAuthenticated) Emails.Clear();
                 OnPropertyChanged(nameof(SignInOutText));
                 OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;
+                if (_reloadWhenIdle && _isActive)
+                {
+                    _reloadWhenIdle = false;
+                    _ = LoadEmailsAsync();
+                }
             }
         }
 
