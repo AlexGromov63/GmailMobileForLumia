@@ -50,7 +50,7 @@ namespace GmailMobile.Services
         private readonly List<MessageAttachment> attachments;
         private readonly CancellationToken cancellation;
         private readonly int depth;
-        private bool readingHeaders = true, lineStart = true, disposed;
+        private bool readingHeaders = true, lineStart = true, boundaryLineStart = true, lastByteWasNewline = true, disposed;
         private Body body;
         private bool failedPart;
 
@@ -65,14 +65,16 @@ namespace GmailMobile.Services
             cancellation.ThrowIfCancellationRequested();
             for (int i = 0; i < count; i++)
             {
+                if (line.Length == 0) boundaryLineStart = lastByteWasNewline;
                 line.Append((char)bytes[i]);
+                lastByteWasNewline = bytes[i] == 10 || bytes[i] == 13;
                 if (bytes[i] == 10 || line.Length == 8192) ProcessLine();
             }
         }
-        private void FinishBody()
+        private void FinishBody(bool atBoundary = false)
         {
             if (body == null) return;
-            try { body.Finish(); }
+            try { body.Finish(atBoundary); }
             catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is InvalidDataException)
             { warn(AppStrings.Current.ReaderPartDecodeWarning); }
             finally { body.Dispose(); body = null; }
@@ -84,14 +86,14 @@ namespace GmailMobile.Services
             // quoted-printable trailing spaces must remain untouched.
             string boundaryText = piece.TrimEnd('\r', '\n', ' ', '\t');
             int boundary = -1;
-            if (lineStart && boundaryText.StartsWith("--", StringComparison.Ordinal))
+            if (boundaryLineStart && boundaryText.StartsWith("--", StringComparison.Ordinal))
                 for (int i = frames.Count - 1; i >= 0; i--)
                     if (boundaryText == "--" + frames[i].Boundary || boundaryText == "--" + frames[i].Boundary + "--") { boundary = i; break; }
             bool wasStart = lineStart;
             lineStart = piece.EndsWith("\n", StringComparison.Ordinal);
             if (boundary >= 0)
             {
-                FinishBody(); failedPart = false;
+                FinishBody(true); failedPart = false;
                 bool closing = boundaryText == "--" + frames[boundary].Boundary + "--";
                 int remove = boundary + (closing ? 0 : 1);
                 frames.RemoveRange(remove, frames.Count - remove);
@@ -243,20 +245,26 @@ namespace GmailMobile.Services
                 { encoding = Encoding.UTF8; warn(AppStrings.Current.ReaderUnknownCharset); }
                 // Select the first readable alternative and stream it immediately.
                 // Later alternatives are suppressed, so plain/HTML never duplicate.
-                SelectBranch();
-                foreach (var frame in frames)
-                    if (!frame.Alternative && frame.TextChild < 0)
-                    {
-                        frame.TextChild = frame.Child;
-                        frame.TextHtml = media == "text/html";
-                    }
-                body = Body.Text(transfer, encoding, media == "text/html", write);
+                body = Body.Text(transfer, encoding, media == "text/html", value =>
+                {
+                    // An empty or undecodable part must not reserve the
+                    // alternative branch before it produces any visible text.
+                    if (string.IsNullOrWhiteSpace(value)) { write(value); return; }
+                    SelectBranch();
+                    foreach (var frame in frames)
+                        if (!frame.Alternative && frame.TextChild < 0)
+                        {
+                            frame.TextChild = frame.Child;
+                            frame.TextHtml = media == "text/html";
+                        }
+                    write(value);
+                });
             }
             else if (!attachment && filename.Length == 0 && media == "message/rfc822" && depth + frames.Count < 64)
             {
+                body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1));
                 SelectBranch();
                 write("\r\n──────── Forwarded message ────────\r\n");
-                body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1));
             }
             else
             {
@@ -288,22 +296,44 @@ namespace GmailMobile.Services
             private Action finish;
             private Action dispose;
             private bool completed;
-            internal void Write(string piece) => transfer.Write(piece);
-            internal void Finish() { transfer.Finish(); finish(); completed = true; }
+            private string tail = "";
+            internal void Write(string piece)
+            {
+                // The CRLF immediately before a MIME boundary belongs to the
+                // delimiter, not the payload (including binary attachments).
+                string pending = tail + piece;
+                int length = Math.Max(0, pending.Length - 2);
+                if (length > 0) transfer.Write(pending.Substring(0, length));
+                tail = pending.Substring(length);
+            }
+            internal void Finish(bool atBoundary)
+            {
+                if (atBoundary && tail.EndsWith("\r\n", StringComparison.Ordinal)) tail = tail.Substring(0, tail.Length - 2);
+                else if (atBoundary && tail.EndsWith("\n", StringComparison.Ordinal)) tail = tail.Substring(0, tail.Length - 1);
+                transfer.Write(tail);
+                transfer.Finish(); finish(); completed = true;
+            }
             internal static Body Text(string encoding, Encoding charset, bool html, Action<string> write)
             {
                 var body = new Body();
                 var decoder = charset.GetDecoder();
                 var chars = new char[charset.GetMaxCharCount(8192)];
-                var converter = html ? new HtmlTextDecoder(write) : null;
+                bool emitted = false;
+                Action<string> emit = value =>
+                {
+                    if (value.Length == 0) return;
+                    emitted = true;
+                    write(value);
+                };
+                var converter = html ? new HtmlTextDecoder(emit) : null;
                 Action<byte[], int, bool> convert = (bytes, count, flush) =>
                 {
                     int n = decoder.GetChars(bytes, 0, count, chars, 0, flush);
                     if (converter != null) converter.Write(chars, n);
-                    else if (n > 0) write(new string(chars, 0, n));
+                    else if (n > 0) emit(new string(chars, 0, n));
                 };
                 body.transfer = new MimeTransferDecoder(encoding, (bytes, count) => convert(bytes, count, false));
-                body.finish = () => { convert(new byte[0], 0, true); converter?.Finish(); write("\r\n\r\n"); };
+                body.finish = () => { convert(new byte[0], 0, true); converter?.Finish(); if (emitted) write("\r\n\r\n"); };
                 return body;
             }
             internal static Body Nested(string encoding, MimeStreamReader nested)

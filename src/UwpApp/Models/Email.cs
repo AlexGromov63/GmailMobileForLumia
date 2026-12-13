@@ -29,6 +29,13 @@ namespace GmailMobile.Models
         }
         public event PropertyChangedEventHandler PropertyChanged;
 
+        public void RefreshLanguage()
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplaySubject)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplaySender)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayDate)));
+        }
+
         public string DisplaySubject =>
             string.IsNullOrWhiteSpace(Subject) ? AppStrings.Current.NoSubject : Subject;
 

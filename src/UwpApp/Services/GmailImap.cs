@@ -85,12 +85,24 @@ namespace GmailMobile.Services
                 await CommandAsync("LIST \"\" \"*\"", (line, bytes) =>
                 {
                     var list = Regex.Match(line, "^\\* LIST \\(([^)]*)\\) \"[^\\\"]*\" (.+)$", RegexOptions.IgnoreCase);
-                    if (!list.Success || bytes != null) return;
+                    if (!list.Success) return;
+                    string mailbox = list.Groups[2].Value;
+                    if (bytes != null)
+                    {
+                        // Mailbox names may be returned as literals, including
+                        // modified UTF-7 names. Preserve their octets in quotes.
+                        var name = new char[bytes.Length];
+                        for (int i = 0; i < bytes.Length; i++) name[i] = (char)bytes[i];
+                        string literalName = new string(name);
+                        if (literalName.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                            throw new IOException("Invalid Gmail folder name.");
+                        mailbox = "\"" + literalName.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+                    }
                     foreach (string attr in list.Groups[1].Value.Split(' '))
                     {
                         string key = attr.TrimStart('\\').ToUpperInvariant();
                         if (key == "TRASH" || key == "SENT" || key == "DRAFTS")
-                            folders[key] = list.Groups[2].Value;
+                            folders[key] = mailbox;
                     }
                 });
             }

@@ -52,6 +52,18 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        private bool _isReady;
+        public bool IsReady
+        {
+            get => _isReady;
+            set
+            {
+                _isReady = value;
+                OnPropertyChanged();
+                SendCommand.RaiseCanExecuteChanged();
+            }
+        }
+
         private bool _isSending;
         public bool IsSending
         {
@@ -79,12 +91,12 @@ namespace GmailMobile.ViewModels
         public ComposeEmailViewModel()
         {
             SendCommand = new RelayCommand(async () => await SendAsync(),
-                () => !IsSending && !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
+                () => IsReady && !IsSending && !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
         }
 
         public async Task<bool> SendAsync()
         {
-            if (IsSending) return false;
+            if (!IsReady || IsSending) return false;
             if (string.IsNullOrWhiteSpace(To) || string.IsNullOrWhiteSpace(Subject))
             {
                 LastError = AppStrings.Current.ComposeNeedsFields;

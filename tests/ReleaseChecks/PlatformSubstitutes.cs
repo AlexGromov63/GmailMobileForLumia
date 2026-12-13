@@ -1,0 +1,177 @@
+// Local substitutes only. This file is never included in the UWP application.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace System
+{
+    internal static class AsyncSubstitutes
+    {
+        public static Task AsTask(this Task task, CancellationToken token) => task.WaitAsync(token);
+        public static Task<T> AsTask<T>(this Task<T> task, CancellationToken token) => task.WaitAsync(token);
+    }
+}
+namespace System.IO
+{
+    internal static class StreamSubstitutes
+    {
+        public static Stream AsStreamForWrite(this Stream stream) => stream;
+    }
+}
+namespace Windows.Networking
+{
+    public sealed class HostName { public HostName(string value) { } }
+}
+namespace Windows.Networking.Sockets
+{
+    public enum SocketProtectionLevel { Tls12 }
+    public sealed class StreamSocket : IDisposable
+    {
+        public static readonly Queue<byte[]> Replies = new Queue<byte[]>();
+        public static readonly List<StreamSocket> Connections = new List<StreamSocket>();
+        public static int DelayMilliseconds;
+        public Stream InputStream { get; private set; }
+        public Stream OutputStream { get; } = new MemoryStream();
+        public string Written { get; private set; }
+        private bool disposed;
+        public async Task ConnectAsync(Windows.Networking.HostName name, string port, SocketProtectionLevel protection)
+        {
+            if (DelayMilliseconds > 0) await Task.Delay(DelayMilliseconds);
+            if (disposed) throw new ObjectDisposedException(nameof(StreamSocket));
+            InputStream = new MemoryStream(Replies.Dequeue());
+            Connections.Add(this);
+        }
+        public void Dispose()
+        {
+            disposed = true;
+            Written = global::System.Text.Encoding.UTF8.GetString(((MemoryStream)OutputStream).ToArray());
+            InputStream?.Dispose(); OutputStream.Dispose();
+        }
+    }
+}
+namespace Windows.Storage.Streams
+{
+    public enum InputStreamOptions { Partial }
+    public sealed class DataReader : IDisposable
+    {
+        private readonly Stream source;
+        private byte[] pending;
+        public DataReader(Stream source) { this.source = source; }
+        public InputStreamOptions InputStreamOptions { get; set; }
+        public async Task<uint> LoadAsync(uint count)
+        {
+            pending = new byte[count];
+            return (uint)await source.ReadAsync(pending, 0, pending.Length);
+        }
+        public void ReadBytes(byte[] bytes) => Buffer.BlockCopy(pending, 0, bytes, 0, bytes.Length);
+        public void Dispose() { }
+    }
+}
+namespace Windows.Security.Credentials
+{
+    public sealed class PasswordCredential
+    {
+        public string Resource, UserName, Password;
+        public PasswordCredential(string resource, string userName, string password)
+        { Resource = resource; UserName = userName; Password = password; }
+        public void RetrievePassword() { }
+    }
+    public sealed class PasswordVault
+    {
+        public static readonly List<PasswordCredential> Entries = new List<PasswordCredential>();
+        public IReadOnlyList<PasswordCredential> RetrieveAll()
+        {
+            if (Entries.Count == 0) throw new global::System.Runtime.InteropServices.COMException("Empty vault", unchecked((int)0x80070490));
+            return Entries.ToArray();
+        }
+        public void Add(PasswordCredential value) => Entries.Add(value);
+        public void Remove(PasswordCredential value) => Entries.Remove(value);
+    }
+}
+namespace Windows.UI.Xaml.Controls
+{
+    public enum ContentDialogResult { None, Primary }
+    public enum Symbol { Mail, Send, Edit, Delete, People, Tag, Important, Message }
+}
+namespace GmailMobile.Views
+{
+    public sealed class SignInDialog
+    {
+        public static string NextAddress = "me@example.com", NextSecret = "abcdefghijklmnop";
+        public static Windows.UI.Xaml.Controls.ContentDialogResult NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+        public string Address => NextAddress;
+        public string Secret => NextSecret;
+        public void ClearSecret() { }
+        public Task<Windows.UI.Xaml.Controls.ContentDialogResult> ShowAsync() => Task.FromResult(NextResult);
+    }
+}
+namespace Windows.UI
+{
+    public struct Color { public static Color FromArgb(byte a, byte r, byte g, byte b) => new Color(); }
+}
+namespace Windows.UI.Xaml.Media
+{
+    public class Brush { }
+    public class SolidColorBrush : Brush { public SolidColorBrush(Windows.UI.Color color) { } }
+}
+namespace Windows.System.UserProfile
+{
+    public static class GlobalizationPreferences { public static IReadOnlyList<string> Languages => new[] { "en-US" }; }
+}
+namespace Windows.Storage
+{
+    public enum NameCollisionOption { ReplaceExisting, GenerateUniqueName }
+    public enum CreationCollisionOption { ReplaceExisting }
+    public interface IStorageItem { string Path { get; } Task DeleteAsync(); }
+    public sealed class ApplicationData
+    {
+        public static ApplicationData Current { get; } = new ApplicationData();
+        public StorageFolder TemporaryFolder { get; } = new StorageFolder(global::System.IO.Path.Combine(global::System.IO.Path.GetTempPath(), "gmail-release-checks-" + Guid.NewGuid().ToString("N")));
+        public StorageFolder LocalFolder => TemporaryFolder;
+        public ApplicationDataContainer LocalSettings { get; } = new ApplicationDataContainer();
+    }
+    public sealed class ApplicationDataContainer { public Dictionary<string, object> Values { get; } = new Dictionary<string, object>(); }
+    public sealed class BasicProperties { public DateTimeOffset DateModified { get; set; } }
+    public sealed class StorageFolder : IStorageItem
+    {
+        public string Path { get; }
+        public string Name => global::System.IO.Path.GetFileName(Path);
+        public StorageFolder(string path) { Path = path; Directory.CreateDirectory(path); }
+        public Task<StorageFolder> CreateFolderAsync(string name) => Task.FromResult(new StorageFolder(global::System.IO.Path.Combine(Path, name)));
+        public Task<IReadOnlyList<StorageFolder>> GetFoldersAsync() => Task.FromResult<IReadOnlyList<StorageFolder>>(Directory.GetDirectories(Path).Select(p => new StorageFolder(p)).ToArray());
+        public Task<BasicProperties> GetBasicPropertiesAsync() => Task.FromResult(new BasicProperties { DateModified = Directory.GetLastWriteTimeUtc(Path) });
+        public Task DeleteAsync() { Directory.Delete(Path, true); return Task.CompletedTask; }
+    }
+    public sealed class StorageFile : IStorageItem
+    {
+        public string Path { get; }
+        public StorageFile(string path) { Path = path; }
+        public static Task<StorageFile> GetFileFromPathAsync(string path) => Task.FromResult(new StorageFile(path));
+        public Task CopyAndReplaceAsync(StorageFile target) { File.Copy(Path, target.Path, true); return Task.CompletedTask; }
+        public Task<StorageFile> CopyAsync(StorageFolder folder, string name, NameCollisionOption option)
+        {
+            string target = global::System.IO.Path.Combine(folder.Path, name); File.Copy(Path, target); return Task.FromResult(new StorageFile(target));
+        }
+        public Task DeleteAsync() { File.Delete(Path); return Task.CompletedTask; }
+    }
+}
+namespace Windows.Storage.Pickers
+{
+    public sealed class FileSavePicker
+    {
+        public string SuggestedFileName { get; set; }
+        public Dictionary<string, IEnumerable<string>> FileTypeChoices { get; } = new Dictionary<string, IEnumerable<string>>();
+        public Task<Windows.Storage.StorageFile> PickSaveFileAsync() => Task.FromResult<Windows.Storage.StorageFile>(null);
+    }
+}
+namespace Windows.System
+{
+    public sealed class LauncherOptions { public bool TreatAsUntrusted { get; set; } }
+    public static class Launcher
+    {
+        public static Task<bool> LaunchFileAsync(Windows.Storage.StorageFile file, LauncherOptions options) => Task.FromResult(false);
+    }
+}

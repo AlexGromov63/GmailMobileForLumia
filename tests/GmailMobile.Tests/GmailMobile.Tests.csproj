@@ -14,7 +14,6 @@
 
   <!-- Compile the platform-independent sources directly so tests run without UWP/Windows refs -->
   <ItemGroup>
-    <Compile Include="..\..\src\UwpApp\Models\Email.cs" Link="Models\Email.cs" />
     <Compile Include="..\..\src\UwpApp\Helpers\EmailParser.cs" Link="Helpers\EmailParser.cs" />
     <Compile Include="..\..\src\UwpApp\Helpers\SimpleJson.cs" Link="Helpers\SimpleJson.cs" />
   </ItemGroup>

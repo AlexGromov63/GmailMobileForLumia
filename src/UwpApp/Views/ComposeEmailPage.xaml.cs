@@ -44,6 +44,7 @@ namespace GmailMobile.Views
             finally
             {
                 _restoring = false;
+                _vm.IsReady = true;
                 ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = true;
             }
         }

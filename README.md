@@ -2,7 +2,7 @@
 
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Build status** — source checks are complete. The Windows ARM build and live Gmail access on a Lumia are still pending.
+**Release status** — source fixes and final functionality checks are complete (14 check groups passed). A signed Windows ARM build and the Lumia acceptance checks are still required; no release package has been produced in this workspace.
 
 ## Sign in on the phone
 
@@ -46,19 +46,28 @@ The entry point is [App.xaml.cs](src/UwpApp/App.xaml.cs); the [UWP project file]
 
 ### Legacy components
 
-The [native core](src/core/) and OAuth sample remain for reference only; the app builds without them. The [test project](tests/GmailMobile.Tests/) covers the earlier helper parsers, not the current mail transport.
+The [native core](src/core/) and OAuth sample remain for reference only; the app builds without them. The [legacy test project](tests/GmailMobile.Tests/) covers the earlier helper parsers. The standalone [final checks](tests/ReleaseChecks/README.md) exercise the shipping managed services and view models with local platform substitutes and scripted mail-server replies; they add no dependencies to the UWP app.
 
 ## Building the package
 
-Build on Windows with the UWP workload (SDK 10.0.19041.0; VS 2017 needs SDK 17763 instead). From a Developer Command Prompt:
+Use Windows and **Visual Studio 2017 15.9** with the UWP workload, Windows SDK **10.0.17763.0**, C# 7.3 and the ARM .NET Native tools. This is the phone development toolchain listed in [Microsoft's compatibility guidance](https://learn.microsoft.com/en-us/visualstudio/releases/2017/vs2017-compatibility-vs). VS Code can edit the sources and invoke MSBuild, but does not supply these Windows build tools. The project defaults to SDK 17763 and keeps its phone minimum at build 15063.
 
-```bat
-cd src\UwpApp
-msbuild GmailMobile.csproj /t:Restore /p:Configuration=Release /p:Platform=ARM
-msbuild GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM
+Before packaging, replace `CN=MyPublisher` and `My Publisher` in `src/UwpApp/Package.appxmanifest` with your actual signing identity and display name. The Publisher must exactly match the subject of a valid code-signing certificate with a private key installed in `Cert:\CurrentUser\My`. Keep the identity and certificate consistent for app updates; increase the manifest version for subsequent releases. Never commit private keys or app passwords.
+
+From PowerShell in a VS 2017 Developer Command Prompt (or a VS Code terminal with that environment), run:
+
+```powershell
+.\scripts\Build-Release.ps1 -CertificateThumbprint YOUR_CERTIFICATE_THUMBPRINT
 ```
 
-Then create a signed ARM sideload package in Visual Studio and install it with its dependencies on the phone. The phone needs Windows 10 Mobile build 15063 or newer.
+The script checks the signing identity and certificate, restores packages, and rebuilds a signed Release ARM sideload bundle with dependencies under `src/UwpApp/AppPackages`. Its packaging properties follow [Microsoft's MSBuild packaging guidance](https://learn.microsoft.com/en-us/windows/uwp/packaging/auto-build-package-uwp-apps). It stops on restore or build errors. For a source-only build, use:
+
+```bat
+msbuild src\UwpApp\GmailMobile.csproj /t:Restore /p:Configuration=Release /p:Platform=ARM
+msbuild src\UwpApp\GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM /p:AppxPackageSigningEnabled=false
+```
+
+Install the signed bundle and its ARM dependencies on a phone with Windows 10 Mobile build **15063 or newer**, trusting the publisher certificate as required by your sideload setup. Complete every item in [the Lumia checklist](TASK.md) before distributing the package. Verify the phone's actual OS build before installation; the device model alone does not establish compatibility. The packaging script has not been executed here because this workspace is on macOS.
 
 ## Troubleshooting
 

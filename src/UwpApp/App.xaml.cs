@@ -1,4 +1,6 @@
 using System;
+using System.Text;
+using System.Threading.Tasks;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
 using Windows.UI.Core;
@@ -12,16 +14,24 @@ namespace GmailMobile
     {
         public App()
         {
+            // Enable windows-1251/koi8-r/iso-8859-x decoding on UWP.
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             this.InitializeComponent();
             this.Suspending += OnSuspending;
             this.Resuming += OnResuming;
         }
 
-        protected override void OnLaunched(LaunchActivatedEventArgs e)
+        private Task startupCleanup;
+
+        protected override async void OnLaunched(LaunchActivatedEventArgs e)
         {
             Frame rootFrame = EnsureRootFrame();
 
-            // MainPage restores credentials while the loading indicator is visible.
+            Window.Current.Activate();
+            // Finish cleanup before navigation can create a reader. Repeated
+            // launch activation must never delete the current reader's files.
+            if (startupCleanup == null) startupCleanup = Services.MessageDocument.CleanupTemporaryFilesAsync();
+            await startupCleanup;
 
             if (rootFrame.Content == null)
             {
@@ -30,7 +40,6 @@ namespace GmailMobile
             }
 
             Window.Current.Activate();
-            _ = Services.MessageDocument.CleanupTemporaryFilesAsync();
         }
 
         private Frame EnsureRootFrame()

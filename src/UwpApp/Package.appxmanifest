@@ -21,11 +21,8 @@
     <TargetDeviceFamily
         Name="Windows.Universal"
         MinVersion="10.0.15063.0"
-        MaxVersionTested="10.0.19041.0" />
+        MaxVersionTested="10.0.17763.0" />
   </Dependencies>
-  <Capabilities>
-    <Capability Name="internetClient" />
-  </Capabilities>
   <Applications>
     <Application Id="GmailMobileApp"
         Executable="GmailMobile.exe"
@@ -41,4 +38,7 @@
       </uap:VisualElements>
     </Application>
   </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+  </Capabilities>
 </Package>

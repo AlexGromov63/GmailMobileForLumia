@@ -102,10 +102,18 @@ namespace GmailMobile.Services
 
         private static void RemoveAccount()
         {
-            var vault = new PasswordVault();
-            foreach (var entry in vault.RetrieveAll())
-                if (entry.Resource == Resource || entry.Resource == "GmailMobile") vault.Remove(entry);
+            // Forget the active credential even if the locker cannot be accessed.
             Current = null;
+            var vault = new PasswordVault();
+            try
+            {
+                foreach (var entry in vault.RetrieveAll())
+                    if (entry.Resource == Resource || entry.Resource == "GmailMobile") vault.Remove(entry);
+            }
+            catch (Exception ex) when (ex.HResult == unchecked((int)0x80070490))
+            {
+                // RetrieveAll also throws ERROR_NOT_FOUND for an empty locker.
+            }
         }
     }
 }

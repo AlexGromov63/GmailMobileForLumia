@@ -44,7 +44,7 @@ namespace GmailMobile.Services
             RunAsync(async account =>
             {
                 using (var imap = new GmailImap(cancellation))
-                    return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)), null, category);
+                    return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)), category);
             }, cancellation);
 
         internal static async Task LoadDocumentAsync(string id, MessageDocument document, CancellationToken cancellation)
@@ -68,7 +68,7 @@ namespace GmailMobile.Services
         internal static async Task MarkReadAsync(string id, CancellationToken cancellation)
         {
             var account = AuthService.Current;
-            if (account == null) return;
+            if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
             try
             {
                 await Task.Run(async () =>

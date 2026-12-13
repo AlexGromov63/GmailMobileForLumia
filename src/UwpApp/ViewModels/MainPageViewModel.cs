@@ -181,19 +181,16 @@ namespace GmailMobile.ViewModels
         {
             _isActive = true;
             AppStrings.Current.LanguageChanged += OnLanguageChanged;
-            bool languageChanged = ApplyLanguageIfNeeded();
+            ApplyLanguageIfNeeded();
             if (!_subscribed)
             {
                 EmailService.EmailDeleted += OnEmailDeleted;
                 _subscribed = true;
             }
 
-            // Returning from a message must not re-download the mailbox or reset
-            // the scroll position. Reload only for a language change or stale data.
-            if (languageChanged && AuthService.IsAuthenticated)
-                _ = LoadEmailsAsync();
-            else
-                RefreshIfStale();
+            // Language changes update cached rows locally, including offline.
+            // Returning from a page refreshes only stale or changed mailboxes.
+            RefreshIfStale();
         }
 
         /// <summary>Called from MainPage.OnNavigatedFrom: unhooks events (no leaks).</summary>
@@ -227,7 +224,7 @@ namespace GmailMobile.ViewModels
                 _reloadWhenIdle = true;
                 return;
             }
-            if (_revision != EmailService.Revision || !_lastLoadedUtc.HasValue || !string.IsNullOrEmpty(LastError) ||
+            if (!AuthService.IsAuthenticated || _revision != EmailService.Revision || !_lastLoadedUtc.HasValue || !string.IsNullOrEmpty(LastError) ||
                 DateTime.UtcNow - _lastLoadedUtc.Value > StaleAfter)
                 _ = LoadEmailsAsync();
         }
@@ -236,8 +233,6 @@ namespace GmailMobile.ViewModels
         {
             _appliedLanguage = AppStrings.Current.LanguageCode;
             ApplyLanguage();
-            if (_isActive && AuthService.IsAuthenticated)
-                _ = LoadEmailsAsync(); // rebuild the list so dates use the new culture.
         }
 
         private bool ApplyLanguageIfNeeded()
@@ -255,6 +250,8 @@ namespace GmailMobile.ViewModels
                 folder.RefreshLanguage();
             foreach (var category in Categories)
                 category.RefreshLanguage();
+            foreach (var email in Emails)
+                email.RefreshLanguage();
 
             OnPropertyChanged(nameof(SignInOutText));
             OnPropertyChanged(nameof(CanCompose));
@@ -328,6 +325,7 @@ namespace GmailMobile.ViewModels
 
                 if (!AuthService.IsAuthenticated)
                 {
+                    _lastLoadedUtc = null;
                     // The empty state is the sign-in prompt; only surface a real error.
                     LastError = AuthService.LastError;
                     return;

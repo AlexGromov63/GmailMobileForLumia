@@ -124,33 +124,22 @@ namespace GmailMobile.Services
             using (var input = new FileStream(TextPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 8192))
             {
                 input.Position = checked(page * PageChars * 2);
-                if (page > 0)
-                {
-                    // UTF-16 decoders replace a leading low surrogate with U+FFFD.
-                    // Skip that code unit before constructing the StreamReader; the
-                    // preceding page already includes it with its high surrogate.
-                    var first = new byte[2];
-                    int read = await input.ReadAsync(first, 0, 2);
-                    if (read == 2)
-                    {
-                        char current = (char)(first[0] | (first[1] << 8));
-                        if (!char.IsLowSurrogate(current)) input.Position -= 2;
-                    }
-                }
-                using (var reader = new StreamReader(input, Encoding.Unicode, false))
-                {
-                    var chars = new char[PageChars];
-                    int totalRead = 0, read;
-                    while (totalRead < chars.Length && (read = await reader.ReadAsync(chars, totalRead, chars.Length - totalRead)) > 0) totalRead += read;
-                    string value = new string(chars, 0, totalRead);
-                    if (totalRead > 0 && char.IsHighSurrogate(chars[totalRead - 1]))
-                    {
-                        var extra = new char[1];
-                        if (await reader.ReadAsync(extra, 0, 1) == 1) value += extra[0];
-                    }
-                    if (page > 0 && value.Length > 0 && char.IsLowSurrogate(value[0])) value = value.Substring(1);
-                    return value;
-                }
+                // Read fixed UTF-16 code-unit ranges. A decoder could consume a
+                // character from the next page after skipping a leading surrogate.
+                var bytes = new byte[(PageChars + 1) * 2];
+                int count = 0, read;
+                while (count < bytes.Length &&
+                    (read = await input.ReadAsync(bytes, count, bytes.Length - count)) > 0)
+                    count += read;
+                int units = count / 2;
+                var chars = new char[units];
+                for (int i = 0; i < units; i++)
+                    chars[i] = (char)(bytes[2 * i] | (bytes[2 * i + 1] << 8));
+                int start = page > 0 && units > 0 && char.IsLowSurrogate(chars[0]) ? 1 : 0;
+                int end = Math.Min(PageChars, units);
+                if (end > 0 && end < units && char.IsHighSurrogate(chars[end - 1]) && char.IsLowSurrogate(chars[end]))
+                    end++;
+                return new string(chars, start, Math.Max(0, end - start));
             }
         }
         // Called only during process launch, before a new reader can be active.

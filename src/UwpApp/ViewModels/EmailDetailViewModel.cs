@@ -137,6 +137,7 @@ namespace GmailMobile.ViewModels
         }
         private void OnLanguageChanged(object sender, EventArgs e)
         {
+            SelectedEmail?.RefreshLanguage();
             // Attachment rows format their size with the active culture.
             foreach (var attachment in Attachments) attachment.NotifyDisplayNameChanged();
         }

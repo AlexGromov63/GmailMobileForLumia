@@ -23,7 +23,7 @@ namespace GmailMobile.Views
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            _vm.Activate(); // subscribes to EmailDeleted + starts the refresh timer
+            _vm.Activate(); // subscribes to changes and refreshes stale data
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -45,7 +45,7 @@ namespace GmailMobile.Views
 
         private void ComposeButton_Click(object sender, RoutedEventArgs e)
         {
-            Frame.Navigate(typeof(Views.ComposeEmailPage));
+            if (_vm.CanCompose) Frame.Navigate(typeof(Views.ComposeEmailPage));
         }
 
         private void SettingsButton_Click(object sender, RoutedEventArgs e)
