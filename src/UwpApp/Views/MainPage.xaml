@@ -5,148 +5,9 @@
     xmlns:local="using:GmailMobile.Views"
     Background="{ThemeResource AppPageBackgroundBrush}">
 
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <!-- Compact Windows 10 Mobile header: identity, mailbox state and folder. -->
-        <Grid Grid.Row="0" Padding="20,18,20,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="Gmail" Style="{StaticResource AppPageTitleStyle}" />
-                    <ProgressRing IsActive="{Binding IsLoading}"
-                                  Width="20"
-                                  Height="20"
-                                  Margin="10,4,0,0"
-                                  Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
-                </StackPanel>
-                <TextBlock Text="{Binding AppSubtitle, Source={StaticResource Strings}}"
-                           Style="{StaticResource AppSecondaryTextStyle}"
-                           Margin="0,1,0,0" />
-            </StackPanel>
-
-            <ComboBox x:Name="FolderPicker"
-                      Grid.Column="1"
-                      ItemsSource="{Binding Folders}"
-                      SelectedItem="{Binding SelectedFolder, Mode=TwoWay}"
-                      MinWidth="112"
-                      MinHeight="40"
-                      Margin="12,0,0,0"
-                      VerticalAlignment="Center"
-                      AutomationProperties.Name="{Binding Inbox, Source={StaticResource Strings}}">
-                <ComboBox.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Orientation="Horizontal">
-                            <!-- SymbolIcon has no FontSize and never scales its
-                                 glyph: a fixed Width/Height crops it. Let it
-                                 size to the glyph and center it in the row. -->
-                            <SymbolIcon Symbol="{Binding Symbol}"
-                                        Foreground="{ThemeResource AppSecondaryTextBrush}"
-                                        VerticalAlignment="Center"
-                                        Margin="0,0,8,0" />
-                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </DataTemplate>
-                </ComboBox.ItemTemplate>
-            </ComboBox>
-        </Grid>
-
-        <!-- Gmail split-inbox categories. Only the Inbox has these categories. -->
-        <Border Grid.Row="1"
-                BorderBrush="{ThemeResource AppDividerBrush}"
-                BorderThickness="0,1,0,1"
-                Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
-            <ListView x:Name="CategoryList"
-                      ItemsSource="{Binding Categories}"
-                      SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
-                      SelectionMode="Single"
-                      IsItemClickEnabled="False"
-                      Height="70"
-                      SizeChanged="CategoryList_SizeChanged"
-                      Loaded="CategoryList_Loaded"
-                      IsSwipeEnabled="False"
-                      Padding="0"
-                      Background="Transparent"
-                      ScrollViewer.HorizontalScrollMode="Disabled"
-                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                      ScrollViewer.VerticalScrollMode="Disabled"
-                      ScrollViewer.VerticalScrollBarVisibility="Disabled">
-                <ListView.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ItemsWrapGrid Orientation="Vertical" MaximumRowsOrColumns="1" ItemHeight="68" />
-                    </ItemsPanelTemplate>
-                </ListView.ItemsPanel>
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem">
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="VerticalContentAlignment" Value="Center" />
-                        <Setter Property="MinWidth" Value="0" />
-                        <Setter Property="MinHeight" Value="60" />
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="Margin" Value="0" />
-                    </Style>
-                </ListView.ItemContainerStyle>
-                <ListView.ItemTemplate>
-                    <DataTemplate>
-                        <StackPanel Padding="2,5">
-                            <SymbolIcon Symbol="{Binding Symbol}"
-                                        Foreground="{Binding AccentBrush}"
-                                        HorizontalAlignment="Center" />
-                            <TextBlock Text="{Binding Name}"
-                                       FontSize="11"
-                                       Foreground="{ThemeResource AppPrimaryTextBrush}"
-                                       TextAlignment="Center"
-                                       TextTrimming="CharacterEllipsis"
-                                       MaxLines="1"
-                                       Margin="0,4,0,0" />
-                        </StackPanel>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
-        </Border>
-
-        <!-- Errors stay out of the message list so a refresh failure is easy to scan. -->
-        <Border Grid.Row="2"
-                Margin="20,8,20,8"
-                Padding="12,9"
-                Background="{ThemeResource AppWarningBackgroundBrush}"
-                BorderBrush="{ThemeResource AppWarningBorderBrush}"
-                BorderThickness="1"
-                CornerRadius="2"
-                Visibility="{Binding LastError, Converter={StaticResource StringVisibilityConverter}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <FontIcon Glyph="&#xE7BA;"
-                          FontSize="14"
-                          Foreground="{ThemeResource AppWarningTextBrush}"
-                          VerticalAlignment="Top"
-                          Margin="0,1,8,0" />
-                <TextBlock Grid.Column="1"
-                           Text="{Binding LastError}"
-                           Foreground="{ThemeResource AppWarningTextBrush}"
-                           FontSize="13"
-                           TextWrapping="Wrap" />
-            </Grid>
-        </Border>
-
-        <Grid Grid.Row="3" Background="Transparent"
-              ManipulationMode="TranslateX,System"
-              ManipulationStarted="Mailbox_ManipulationStarted"
-              ManipulationDelta="Mailbox_ManipulationDelta"
-              ManipulationCompleted="Mailbox_ManipulationCompleted">
-            <ListView x:Name="EmailList"
+    <Page.Resources>
+        <DataTemplate x:Key="MailboxListTemplate">
+            <ListView
                       ItemsSource="{Binding Emails}"
                       SelectionMode="None"
                       IsItemClickEnabled="True"
@@ -228,6 +89,127 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
+        </DataTemplate>
+        <DataTemplate x:Key="CategoryHeaderTemplate">
+            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6" AutomationProperties.Name="{Binding Name}">
+                <SymbolIcon Symbol="{Binding Symbol}" Foreground="{Binding AccentBrush}" HorizontalAlignment="Center" />
+                <TextBlock Text="{Binding Name}" FontSize="11" TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                           MaxLines="1" Margin="0,4,0,0" />
+            </StackPanel>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Compact Windows 10 Mobile header: identity, mailbox state and folder. -->
+        <Grid Grid.Row="0" Padding="20,18,20,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Gmail" Style="{StaticResource AppPageTitleStyle}" />
+                    <ProgressRing IsActive="{Binding IsLoading}"
+                                  Width="20"
+                                  Height="20"
+                                  Margin="10,4,0,0"
+                                  Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </StackPanel>
+                <TextBlock Text="{Binding AppSubtitle, Source={StaticResource Strings}}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Margin="0,1,0,0" />
+            </StackPanel>
+
+            <ComboBox x:Name="FolderPicker"
+                      Grid.Column="1"
+                      ItemsSource="{Binding Folders}"
+                      SelectedItem="{Binding SelectedFolder, Mode=TwoWay}"
+                      MinWidth="112"
+                      MinHeight="40"
+                      Margin="12,0,0,0"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="{Binding Inbox, Source={StaticResource Strings}}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <!-- SymbolIcon has no FontSize and never scales its
+                                 glyph: a fixed Width/Height crops it. Let it
+                                 size to the glyph and center it in the row. -->
+                            <SymbolIcon Symbol="{Binding Symbol}"
+                                        Foreground="{ThemeResource AppSecondaryTextBrush}"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,8,0" />
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+        </Grid>
+
+        <!-- Errors stay out of the message list so a refresh failure is easy to scan. -->
+        <Border Grid.Row="2"
+                Margin="20,8,20,8"
+                Padding="12,9"
+                Background="{ThemeResource AppWarningBackgroundBrush}"
+                BorderBrush="{ThemeResource AppWarningBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="2"
+                Visibility="{Binding LastError, Converter={StaticResource StringVisibilityConverter}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE7BA;"
+                          FontSize="14"
+                          Foreground="{ThemeResource AppWarningTextBrush}"
+                          VerticalAlignment="Top"
+                          Margin="0,1,8,0" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding LastError}"
+                           Foreground="{ThemeResource AppWarningTextBrush}"
+                           FontSize="13"
+                           TextWrapping="Wrap" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="3" Background="Transparent">
+            <Pivot x:Name="MailboxPivot" ItemsSource="{Binding Categories}"
+                   SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
+                   IsHeaderItemsCarouselEnabled="True"
+                   HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
+                   ItemTemplate="{StaticResource MailboxListTemplate}"
+                   SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
+                   Padding="0" Margin="0"
+                   Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
+                <Pivot.ItemContainerStyle>
+                    <Style TargetType="PivotItem">
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                    </Style>
+                </Pivot.ItemContainerStyle>
+                <Pivot.Resources>
+                    <Style TargetType="PivotHeaderItem">
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="MinWidth" Value="0" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    </Style>
+                </Pivot.Resources>
+            </Pivot>
+            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MailboxListTemplate}"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                            Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />
 
             <StackPanel HorizontalAlignment="Center"
                         VerticalAlignment="Center"

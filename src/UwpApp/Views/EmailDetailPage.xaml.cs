@@ -52,7 +52,7 @@ namespace GmailMobile.Views
                 htmlPresenter?.Dispose();
                 htmlPresenter = null;
                 HtmlHost.Content = null;
-                if (_vm.UseHtml)
+                if (_vm.HasHtmlSource)
                 {
                     try
                     {
@@ -62,16 +62,19 @@ namespace GmailMobile.Views
                         {
                             if (ReferenceEquals(htmlPresenter, presenter)) _vm.UseTextFallback();
                         };
+                        presenter.Ready += () =>
+                        {
+                            if (ReferenceEquals(htmlPresenter, presenter)) { _vm.MarkHtmlReady(); BodyHost.Content = null; }
+                        };
                         HtmlHost.Content = presenter.View;
-                        BodyHost.Content = null;
                         presenter.Load();
                     }
                     catch (Exception) { _vm.UseTextFallback(); }
                 }
-                else BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
+                else BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
             }
             if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines) && !_vm.UseHtml)
-                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
+                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
         }
 
         private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);
@@ -81,6 +84,8 @@ namespace GmailMobile.Views
             // Navigate back only after a successful deletion.
             if (Frame.CanGoBack) Frame.GoBack();
         }
+
+        private void ReadableView_Click(object sender, RoutedEventArgs e) => _vm.UseTextFallback();
 
         private void AttachmentToggle_Click(object sender, RoutedEventArgs e)
         {

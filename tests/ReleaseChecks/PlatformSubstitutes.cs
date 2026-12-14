@@ -208,6 +208,9 @@ namespace Windows.UI.Xaml
         public double MaxHeight { get; set; }
 #pragma warning disable 67
         public event RoutedEventHandler Unloaded;
+        public event RoutedEventHandler Loaded;
+        public bool IsLoaded { get; set; } = true;
+        internal void RaiseLoaded() { IsLoaded = true; Loaded?.Invoke(this, new RoutedEventArgs()); }
 #pragma warning restore 67
         public Thickness Margin { get; set; }
         public double Width { get; set; }
@@ -375,7 +378,8 @@ namespace Windows.UI.Xaml.Controls
         public global::System.Uri Uri { get; set; }
         public bool Cancel { get; set; }
     }
-    public sealed class WebViewNavigationCompletedEventArgs : EventArgs { public bool IsSuccess { get; set; } }
+    public sealed class WebViewDOMContentLoadedEventArgs : EventArgs { public global::System.Uri Uri { get; set; } }
+    public sealed class WebViewNavigationCompletedEventArgs : EventArgs { public bool IsSuccess { get; set; } public global::System.Uri Uri { get; set; } }
     public sealed class WebViewNewWindowRequestedEventArgs : EventArgs
     {
         public global::System.Uri Uri { get; set; }
@@ -399,6 +403,8 @@ namespace Windows.UI.Xaml.Controls
         public event Action<WebView, WebViewNavigationStartingEventArgs> NavigationStarting;
 #pragma warning disable 67
         public event Action<WebView, WebViewNavigationCompletedEventArgs> NavigationCompleted;
+        public event Action<WebView, WebViewDOMContentLoadedEventArgs> DOMContentLoaded;
+        internal void RaiseDomLoaded(global::System.Uri uri = null) => DOMContentLoaded?.Invoke(this, new WebViewDOMContentLoadedEventArgs { Uri = uri ?? DocumentUri });
         public event Action<WebView, WebViewNavigationStartingEventArgs> FrameNavigationStarting;
         public event Action<WebView, WebViewNewWindowRequestedEventArgs> NewWindowRequested;
         public event Action<WebView, WebViewUnsupportedUriSchemeIdentifiedEventArgs> UnsupportedUriSchemeIdentified;
@@ -414,5 +420,18 @@ namespace Windows.UI.Xaml.Controls
             NavigationStarting?.Invoke(this, args);
             return !args.Cancel;
         }
+    }
+}
+
+namespace Windows.UI.Xaml
+{
+    public sealed class DispatcherTimer
+    {
+        public global::System.TimeSpan Interval { get; set; }
+#pragma warning disable 67
+        public event global::System.EventHandler<object> Tick;
+#pragma warning restore 67
+        public void Start() { }
+        public void Stop() { }
     }
 }

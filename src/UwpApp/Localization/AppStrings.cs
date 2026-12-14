@@ -22,6 +22,7 @@ namespace GmailMobile.Localization
         private static readonly Dictionary<string, string> EnglishStrings = new Dictionary<string, string>
         {
             ["MailboxLoadMore"] = "Load more messages",
+            ["ReaderReadableView"] = "Readable view",
             ["ReaderPrevious"] = "Previous",
             ["ReaderNext"] = "Next",
             ["ReaderSaveOriginal"] = "Save original",
@@ -29,6 +30,7 @@ namespace GmailMobile.Localization
             ["ReaderAttachments"] = "Attachments",
             ["ReaderOpen"] = "Open attachment",
             ["ReaderSave"] = "Save attachment",
+            ["ReaderRendering"] = "Rendering email…",
             ["ReaderLoading"] = "Loading message",
             ["ReaderCancelled"] = "Loading stopped. Tap Retry to continue.",
             ["ReaderRetryHint"] = "Could not finish loading. Tap Retry.",
@@ -126,6 +128,7 @@ namespace GmailMobile.Localization
         private static readonly Dictionary<string, string> RussianStrings = new Dictionary<string, string>
         {
             ["MailboxLoadMore"] = "Загрузить ещё письма",
+            ["ReaderReadableView"] = "Режим чтения",
             ["ReaderPrevious"] = "Назад",
             ["ReaderNext"] = "Далее",
             ["ReaderSaveOriginal"] = "Сохранить оригинал",
@@ -133,6 +136,7 @@ namespace GmailMobile.Localization
             ["ReaderAttachments"] = "Вложения",
             ["ReaderOpen"] = "Открыть вложение",
             ["ReaderSave"] = "Сохранить вложение",
+            ["ReaderRendering"] = "Отображение письма…",
             ["ReaderLoading"] = "Загрузка письма",
             ["ReaderCancelled"] = "Загрузка остановлена. Нажмите «Повторить».",
             ["ReaderRetryHint"] = "Не удалось загрузить письмо. Нажмите «Повторить».",
@@ -352,6 +356,7 @@ namespace GmailMobile.Localization
             }
         }
 
+        public string ReaderReadableView => T(nameof(ReaderReadableView));
         public string ReaderPrevious => T(nameof(ReaderPrevious));
         public string ReaderNext => T(nameof(ReaderNext));
         public string ReaderSaveOriginal => T(nameof(ReaderSaveOriginal));
@@ -359,6 +364,7 @@ namespace GmailMobile.Localization
         public string ReaderAttachments => T(nameof(ReaderAttachments));
         public string ReaderOpen => T(nameof(ReaderOpen));
         public string ReaderSave => T(nameof(ReaderSave));
+        public string ReaderRendering => T(nameof(ReaderRendering));
         public string ReaderLoading => T(nameof(ReaderLoading));
         public string ReaderCancelled => T(nameof(ReaderCancelled));
         public string ReaderRetryHint => T(nameof(ReaderRetryHint));
@@ -402,6 +408,7 @@ namespace GmailMobile.Localization
 
         private void RaiseAll()
         {
+            Raise(nameof(ReaderReadableView));
             Raise(nameof(ReaderPrevious));
             Raise(nameof(ReaderNext));
             Raise(nameof(ReaderSaveOriginal));
@@ -409,6 +416,7 @@ namespace GmailMobile.Localization
             Raise(nameof(ReaderAttachments));
             Raise(nameof(ReaderOpen));
             Raise(nameof(ReaderSave));
+            Raise(nameof(ReaderRendering));
             Raise(nameof(ReaderLoading));
             Raise(nameof(ReaderCancelled));
             Raise(nameof(ReaderRetryHint));

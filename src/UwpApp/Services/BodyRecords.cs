@@ -57,6 +57,7 @@ namespace GmailMobile.Services
         internal int QuoteDepth;
         internal bool IsImage;           // an image placeholder, localized when rendered
         internal string ImageSource;
+        internal int ImageWidth, ImageHeight;
         internal string ImageAlt;        // "" for an image without alt text
     }
 

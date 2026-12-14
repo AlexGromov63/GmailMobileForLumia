@@ -221,6 +221,8 @@ namespace GmailMobile.Services
                         else f = flags.Length;
                         break;
                     }
+                    case 'W': span.ImageWidth = Math.Min(4096, TakeDigits(flags, ref f)); break;
+                    case 'Z': span.ImageHeight = Math.Min(4096, TakeDigits(flags, ref f)); break;
                     case 'H':
                         if (f + 1 < flags.Length && flags[f + 1] == ':') link = flags.Substring(f + 2);
                         f = flags.Length;
@@ -256,6 +258,7 @@ namespace GmailMobile.Services
             QuoteDepth = style.QuoteDepth,
             IsImage = style.IsImage,
             ImageSource = style.ImageSource,
+            ImageWidth = style.ImageWidth, ImageHeight = style.ImageHeight,
             ImageAlt = style.ImageAlt
         };
     }

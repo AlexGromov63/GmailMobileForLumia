@@ -43,6 +43,7 @@ internal static class Program
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
         await Check("Body records, links and inert HTML", BodyCases);
         await Check("HTML layout markup, progressive CID resources and download batches", HtmlLayoutCases);
+        await Check("Native Pivot markup and qualified package asset families", AssetAndPivotCases);
         await ApplicationData.Current.TemporaryFolder.DeleteAsync();
         Console.WriteLine("Checks: " + passed + " groups passed; " + failed + " failed.");
         if (failed > 0) Environment.ExitCode = 1;
@@ -438,6 +439,8 @@ internal static class Program
         vm.SwitchCategory(1); await WaitForIdle(vm);
         Equal("social", vm.SelectedCategory.Id, "Swipe forward");
         Equal(1, vm.Emails.Count, "Category result");
+        Assert(vm.Categories[0].Emails.Count == 25 && vm.Categories[1].Emails.Count == 1 &&
+            !ReferenceEquals(vm.Categories[0].Emails, vm.Categories[1].Emails), "Pivot category lists show the same active collection");
         int connections = StreamSocket.Connections.Count;
         vm.SwitchCategory(-1); await WaitForIdle(vm);
         Assert(vm.Emails.Count == 25 && vm.HasMore && connections == StreamSocket.Connections.Count, "Cached category used network or lost cursor");
@@ -712,6 +715,8 @@ internal static class Program
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Text == "bold" && s.Bold), "Reader HTML bold missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Link == "https://example.com/link"), "Reader HTML link missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).All(s => !s.Text.Contains("<html")), "Reader HTML markup leaked");
+        Assert(vm.HasHtmlSource && !vm.UseHtml && vm.ShowTextPager, "Native body must remain visible until HTML DOM is ready");
+        vm.MarkHtmlReady();
         Assert(vm.UseHtml && !vm.ShowTextPager, "Reader did not select full HTML layout");
         vm.UseTextFallback();
         Assert(!vm.UseHtml && vm.ShowTextPager && vm.BodyLines.Count > 0, "Failed WebView lost readable fallback");
@@ -726,10 +731,22 @@ internal static class Program
             "<a href='https://example.com/open'><img class='logo' src='cid:logo%40mail' width='32' height='16' style='display:inline-block' alt='Logo'></a>" +
             "<img src='https://example.com/banner.png' width='280' height='70'></td></tr></table></body></html>";
         string safe = HtmlEmailDocument.Build(authored);
+        Equal(1, Regex.Matches(safe, "<html(?:>| )").Count, "Nested HTML documents");
+        Equal(1, Regex.Matches(safe, "<head>").Count, "Nested heads");
+        Equal(1, Regex.Matches(safe, "<body(?:>| )").Count, "Nested bodies");
+        Assert(safe.IndexOf("@media", StringComparison.Ordinal) < safe.IndexOf("</head>", StringComparison.Ordinal), "Sender CSS escaped head");
         Assert(safe.Contains("<table width=\"600\" cellpadding=\"0\">") && safe.Contains("width=\"32\" height=\"16\"") &&
             safe.Contains("display:inline-block") && safe.Contains("@media(max-width:400px)") && safe.Contains("float:right"), "Sender layout or image dimensions lost");
         Assert(safe.Contains("/cid/logo%40mail") && safe.Contains("https://example.com/banner.png"), "Image sources changed");
         Assert(!safe.Contains("max-width:100%") && !safe.Contains("display:block") && !safe.Contains("width:720"), "Reader forced all images to one size or position");
+        var fallbackLines = Paged(Parse(Part("<img src='https://example.com/logo.png' width='32' height='16'>", "text/html"), 7), 7);
+        var imageSpan = fallbackLines.SelectMany(line => line.Spans).Single(span => span.IsImage);
+        Assert(imageSpan.ImageWidth == 32 && imageSpan.ImageHeight == 16, "Fallback image dimensions lost");
+        var fallbackRoot = (Windows.UI.Xaml.Controls.StackPanel)EmailBodyPresenter.Build(fallbackLines,
+            (source, token) => Task.FromResult(new Uri(source)));
+        var imageHost = (Windows.UI.Xaml.Controls.StackPanel)fallbackRoot.Children[0];
+        var picture = (Windows.UI.Xaml.Controls.Image)imageHost.Children[1];
+        Assert(picture.Source != null && picture.Width == 32 && picture.Height == 16, "Readable fallback only displayed an image label or enlarged its logo");
         string hostile = HtmlEmailDocument.Build("<base href='https://attacker.test/'><meta http-equiv=refresh content='0;url=https://attacker.test'>" +
             "<script>alert(1)</script><iframe src='https://attacker.test'></iframe><object data='https://attacker.test'></object>" +
             "<a href='jav&#x61;script:alert(1)' onclick='alert(2)'>safe</a><img src='file:///secret' onerror='alert(3)'>" +
@@ -737,6 +754,8 @@ internal static class Program
         Assert(!hostile.Contains("attacker.test") && !hostile.Contains("alert(") && !hostile.Contains("<form") &&
             !hostile.Contains("<iframe") && !hostile.Contains("file:///"), "Active email markup escaped the filter");
         Assert(hostile.Contains("script-src 'none'") && hostile.Contains("object-src 'none'"), "Missing content policy");
+        string print = HtmlEmailDocument.Build("<link rel='stylesheet' href='https://example.com/print.css' media='print'><template><style>body{display:none}</style></template><noscript><img src='https://example.com/photo.png'></noscript>");
+        Assert(print.Contains("media=\"print\"") && !print.Contains("body{display:none}") && print.Contains("photo.png"), "Print/template/noscript handling hides email content");
         string responsive = HtmlEmailDocument.Build("<picture><source media='(max-width:400px)' srcset='https://example.com/small.png 1x, https://example.com/large.png 2x'><img src='cid:logo'></picture><style media='print'>img{display:none}</style>");
         Assert(responsive.Contains("srcset=\"https://example.com/small.png 1x, https://example.com/large.png 2x\"") && responsive.Contains("<style media=\"print\">"), "Responsive image or print stylesheet lost");
         string cssCid = HtmlEmailDocument.Build("<td background='cid:bg'><div style=\"background-image:url('cid:bg')\">body</div></td>");
@@ -755,8 +774,17 @@ internal static class Program
             using (var presenter = new EmailHtmlPresenter(document.HtmlSourcePath, document.FindImageAsync))
             {
                 Assert(!presenter.View.Settings.IsJavaScriptEnabled, "Email scripts were enabled");
+                int ready = 0;
+                presenter.Ready += () => ready++;
+                presenter.View.IsLoaded = false;
                 presenter.Load();
+                Assert(presenter.View.DocumentUri == null, "Navigation started before the WebView entered the visual tree");
+                presenter.View.RaiseLoaded();
                 Uri uri = presenter.View.DocumentUri;
+                presenter.View.RaiseDomLoaded(new Uri("about:blank"));
+                Equal(0, ready, "The WebView's initial blank document replaced the readable body");
+                presenter.View.RaiseDomLoaded(); presenter.View.RaiseDomLoaded();
+                Equal(1, ready, "DOM readiness should switch representation once");
                 using (var stream = (await presenter.UriToStreamAsync(uri).Task).Stream)
                 using (var reader = new StreamReader(stream)) Equal(safe, reader.ReadToEnd(), "HTML stream resolver document");
                 await Throws<UnauthorizedAccessException>(() => presenter.UriToStreamAsync(new Uri("https://other.test/index.html")).Task);
@@ -822,6 +850,54 @@ internal static class Program
         using (var imap = new GmailImap())
             await imap.DownloadAsync(Account, "INBOX:7:9", CancellationToken.None, (bytes, total) => Task.CompletedTask);
         Assert(StreamSocket.Connections.Last().Written.Contains("BODY.PEEK[]<65536.262144>"), "Download still uses small serial requests for all image bytes");
+    }
+
+    private static Task AssetAndPivotCases()
+    {
+        string app = Path.Combine(Root(), "src/UwpApp");
+        var manifest = XDocument.Load(Path.Combine(app, "Package.appxmanifest"));
+        var families = new Dictionary<string, int[]>
+        {
+            ["Square44x44Logo"] = new[] { 44, 44 }, ["Square150x150Logo"] = new[] { 150, 150 },
+            ["SmallTile"] = new[] { 71, 71 }, ["LargeTile"] = new[] { 310, 310 },
+            ["WideLogo"] = new[] { 310, 150 }, ["SplashScreen"] = new[] { 620, 300 }, ["StoreLogo"] = new[] { 50, 50 }
+        };
+        var images = Directory.GetFiles(Path.Combine(app, "Assets"), "*.png", SearchOption.AllDirectories);
+        foreach (string reference in manifest.Descendants().Attributes().Select(a => a.Value)
+            .Concat(manifest.Descendants().Where(e => e.Name.LocalName == "Logo").Select(e => e.Value))
+            .Where(value => value.StartsWith("Assets\\", StringComparison.Ordinal)))
+        {
+            string family = Path.GetFileNameWithoutExtension(reference.Replace('\\', '/'));
+            Assert(images.Any(path => Path.GetFileName(path).StartsWith(family + ".", StringComparison.Ordinal)), "Missing asset family: " + reference);
+        }
+        Assert(manifest.Descendants().Attributes().Any(a => a.Name.LocalName == "Square71x71Logo") &&
+            manifest.Descendants().Attributes().Any(a => a.Name.LocalName == "Square310x310Logo"), "New tile families are unused");
+        foreach (string image in images)
+        {
+            string name = Path.GetFileName(image);
+            int[] size = families[name.Split('.')[0]];
+            Match scale = Regex.Match(name, @"\.scale-(\d+)\.png\z");
+            Match target = Regex.Match(name, @"[._]targetsize-(\d+)\.png\z");
+            int width, height;
+            if (scale.Success)
+            {
+                double factor = int.Parse(scale.Groups[1].Value) / 100.0;
+                width = (int)Math.Round(size[0] * factor, MidpointRounding.AwayFromZero);
+                height = (int)Math.Round(size[1] * factor, MidpointRounding.AwayFromZero);
+            }
+            else { Assert(target.Success, "Unknown asset qualifier: " + name); width = height = int.Parse(target.Groups[1].Value); }
+            byte[] bytes = File.ReadAllBytes(image);
+            int actualWidth = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+            int actualHeight = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+            Assert(width == actualWidth && height == actualHeight, "Asset qualifier dimensions: " + name);
+        }
+        XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var xaml = XDocument.Load(Path.Combine(app, "Views/MainPage.xaml"));
+        var pivot = xaml.Descendants(ns + "Pivot").Single();
+        Assert((string)pivot.Attribute("ItemsSource") == "{Binding Categories}" &&
+            ((string)pivot.Attribute("SelectedItem")).Contains("TwoWay"), "Native Pivot selection is disconnected");
+        Assert(!xaml.Descendants().Attributes().Any(a => a.Name.LocalName.StartsWith("Manipulation", StringComparison.Ordinal)), "Custom swipe gestures still intercept Pivot");
+        return Task.CompletedTask;
     }
 
     private static string JoinedToText(List<BodySpan> spans) => string.Concat(spans.Select(s => s.Text));

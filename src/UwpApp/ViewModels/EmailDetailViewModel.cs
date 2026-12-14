@@ -32,15 +32,45 @@ namespace GmailMobile.ViewModels
         public IReadOnlyList<BodyLine> BodyLines { get; private set; } = NoLines;
         internal string HtmlSourcePath { get; private set; }
         private string failedHtmlPath;
-        public bool UseHtml => !string.IsNullOrEmpty(HtmlSourcePath);
+        private bool htmlReady;
+        public bool UseHtml => htmlReady && !string.IsNullOrEmpty(HtmlSourcePath);
+        public bool HasHtmlSource => !string.IsNullOrEmpty(HtmlSourcePath);
+        public bool IsHtmlLoading => HasHtmlSource && !htmlReady;
+        public bool IsReaderBusy => IsLoading || IsHtmlLoading;
+        public string ReaderStatus => IsLoading ? LoadStatus : IsHtmlLoading ? AppStrings.Current.ReaderRendering : "";
         public bool ShowTextPager => !UseHtml;
         private void SetHtmlSource(string path)
         {
             if (path == failedHtmlPath) path = null;
             if (HtmlSourcePath == path) return;
             HtmlSourcePath = path;
-            Notify(nameof(HtmlSourcePath)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager));
+            htmlReady = false;
+            Notify(nameof(HtmlSourcePath)); Notify(nameof(HasHtmlSource)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus));
             UpdateCommands();
+        }
+        internal void MarkHtmlReady()
+        {
+            if (closed || !HasHtmlSource) return;
+            htmlReady = true;
+            Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); UpdateCommands();
+            if (document?.Complete == true) PopulateAttachments();
+        }
+        internal async Task<Uri> ResolveFallbackImageAsync(string source, CancellationToken token)
+        {
+            if (closed || string.IsNullOrEmpty(source)) return null;
+            if (Uri.TryCreate(source, UriKind.Absolute, out Uri remote) &&
+                (remote.Scheme == "https" || remote.Scheme == "http") && remote.UserInfo.Length == 0) return remote;
+            bool cid = source.StartsWith("cid:", StringComparison.OrdinalIgnoreCase);
+            string reference = cid ? Uri.UnescapeDataString(source.Substring(4)).Trim('<', '>') : source;
+            var current = document;
+            if (current == null) return null;
+            string path = await current.FindImageAsync(reference, cid, token);
+            if (closed || current != document || path == null) return null;
+            string root = ApplicationData.Current.TemporaryFolder.Path + System.IO.Path.DirectorySeparatorChar;
+            if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+            var pieces = path.Substring(root.Length).Replace('\\', '/').Split('/');
+            for (int i = 0; i < pieces.Length; i++) pieces[i] = Uri.EscapeDataString(pieces[i]);
+            return new Uri("ms-appdata:///temp/" + string.Join("/", pieces));
         }
         internal void UseTextFallback()
         {
@@ -172,7 +202,7 @@ namespace GmailMobile.ViewModels
                         BeginMarkRead();
                     }
                     LoadStatus = AppStrings.Current.ReaderLoading + " " + (p.Downloaded / 1024) + " / " + (p.Total / 1024) + " " + AppStrings.Current.ReaderKiB;
-                    Notify(nameof(LoadStatus)); Notify(nameof(PageInfo)); UpdateCommands();
+                    Notify(nameof(LoadStatus)); Notify(nameof(ReaderStatus)); Notify(nameof(PageInfo)); UpdateCommands();
                 });
                 document = await MessageDocument.CreateAsync(token, progress);
                 await EmailService.LoadDocumentAsync(SelectedEmail.Id, document, token);
@@ -211,6 +241,7 @@ namespace GmailMobile.ViewModels
             foreach (var attachment in Attachments) attachment.NotifyDisplayNameChanged();
             // The avatar and image placeholders are localized at render time.
             Notify(nameof(AvatarInitial));
+            Notify(nameof(ReaderStatus));
             Notify(nameof(BodyLines));
         }
         private void BeginMarkRead()
@@ -346,7 +377,7 @@ namespace GmailMobile.ViewModels
         }
         private void Update()
         {
-            Notify(nameof(IsLoading)); Notify(nameof(IsDeleting)); Notify(nameof(CanRetry));
+            Notify(nameof(IsLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); Notify(nameof(IsDeleting)); Notify(nameof(CanRetry));
             Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus));
             Notify(nameof(LastError)); Notify(nameof(PageInfo)); UpdateCommands();
         }

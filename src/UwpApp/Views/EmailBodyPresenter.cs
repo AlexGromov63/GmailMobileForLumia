@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Windows.System;
 using Windows.UI.Text;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Documents;
 using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Media.Imaging;
 using GmailMobile.Localization;
 using GmailMobile.Services;
 
@@ -21,7 +24,7 @@ namespace GmailMobile.Views
         // page falls back to a single selectable plain-text block.
         private const int MaxElements = 3000;
 
-        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines)
+        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines, Func<string, CancellationToken, Task<Uri>> resolveImage = null)
         {
             if (lines == null || lines.Count == 0) return new StackPanel();
             int estimate = lines.Count;
@@ -30,6 +33,7 @@ namespace GmailMobile.Views
             if (estimate > MaxElements) return PlainText(lines);
 
             var panel = new StackPanel();
+            int images = 0;
             for (int i = 0; i < lines.Count; i++)
             {
                 var line = lines[i];
@@ -48,9 +52,53 @@ namespace GmailMobile.Views
                     if (i < lines.Count - 1) panel.Children.Add(new Border { Height = 10 });
                     continue;
                 }
-                panel.Children.Add(LineElement(line));
+                var fragment = new BodyLine { QuoteDepth = line.QuoteDepth, MarkerLevel = line.MarkerLevel };
+                foreach (var span in line.Spans)
+                {
+                    if (!span.IsImage || resolveImage == null || images >= 24)
+                    { fragment.Spans.Add(span); continue; }
+                    if (fragment.Spans.Count > 0)
+                    {
+                        panel.Children.Add(LineElement(fragment));
+                        fragment = new BodyLine { QuoteDepth = line.QuoteDepth };
+                    }
+                    images++;
+                    panel.Children.Add(ImageElement(span, resolveImage));
+                }
+                if (fragment.Spans.Count > 0) panel.Children.Add(LineElement(fragment));
             }
             return panel;
+        }
+
+        private static FrameworkElement ImageElement(BodySpan span, Func<string, CancellationToken, Task<Uri>> resolve)
+        {
+            var host = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
+            var label = new TextBlock { Text = DisplayText(span), TextWrapping = TextWrapping.Wrap,
+                Foreground = Brush("AppSecondaryTextBrush") };
+            // Readable view uses bounded previews rather than expanding every
+            // logo to the phone width. Authored dimensions survive the records.
+            double width = span.ImageWidth > 0 ? Math.Min(span.ImageWidth, 300) : 120;
+            var picture = new Image { Width = width, MaxHeight = 300, Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Left };
+            if (span.ImageWidth > 0 && span.ImageHeight > 0) picture.Height = width * span.ImageHeight / span.ImageWidth;
+            host.Children.Add(label); host.Children.Add(picture);
+            var cancellation = new CancellationTokenSource();
+            picture.ImageOpened += (sender, args) => label.Visibility = Visibility.Collapsed;
+            picture.ImageFailed += (sender, args) => { picture.Source = null; label.Visibility = Visibility.Visible; };
+            host.Unloaded += (sender, args) => { cancellation.Cancel(); picture.Source = null; };
+            _ = LoadImageAsync(picture, span.ImageSource, resolve, cancellation.Token);
+            return host;
+        }
+        private static async Task LoadImageAsync(Image image, string source,
+            Func<string, CancellationToken, Task<Uri>> resolve, CancellationToken token)
+        {
+            try
+            {
+                Uri uri = await resolve(source, token);
+                if (uri != null && !token.IsCancellationRequested)
+                    image.Source = new BitmapImage { DecodePixelWidth = 320, UriSource = uri };
+            }
+            catch (Exception) { /* Keep the image's alt label when unavailable. */ }
         }
 
         private static FrameworkElement LineElement(BodyLine line)

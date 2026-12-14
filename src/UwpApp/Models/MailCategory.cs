@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
+using GmailMobile.Helpers;
 using Windows.UI;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Media;
@@ -11,6 +13,28 @@ namespace GmailMobile.Models
         public string Id { get; }
         public Symbol Symbol { get; }
         public Brush AccentBrush { get; }
+
+        private ObservableCollection<Email> emails = new ObservableCollection<Email>();
+        public ObservableCollection<Email> Emails => emails;
+        public RelayCommand LoadMoreCommand { get; internal set; }
+        private bool hasMore;
+        public bool HasMore
+        {
+            get => hasMore;
+            internal set { hasMore = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMore))); }
+        }
+        private double headerWidth = 54;
+        public double HeaderWidth
+        {
+            get => headerWidth;
+            internal set { headerWidth = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderWidth))); }
+        }
+        internal void SetEmails(ObservableCollection<Email> value)
+        {
+            if (ReferenceEquals(emails, value)) return;
+            emails = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Emails)));
+        }
 
         public MailCategory(string id, Symbol symbol, Color color)
         {

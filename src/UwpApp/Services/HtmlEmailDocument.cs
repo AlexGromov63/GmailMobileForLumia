@@ -20,7 +20,7 @@ namespace GmailMobile.Services
             ("style class id dir lang title alt width height align valign border cellpadding cellspacing " +
              "colspan rowspan bgcolor color size face nowrap start type value span role aria-label sizes media").Split(' '));
         private static readonly HashSet<string> Hidden = new HashSet<string>(
-            "script iframe object applet svg math textarea title xmp plaintext noscript".Split(' '));
+            "script iframe object applet svg math textarea title xmp plaintext template".Split(' '));
         private static readonly Regex Attribute = new Regex(
             @"([a-zA-Z_:][a-zA-Z0-9_.:\-]*)(?:\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'=<>`]+)))?",
             RegexOptions.CultureInvariant);
@@ -32,24 +32,31 @@ namespace GmailMobile.Services
             using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.Read), Encoding.UTF8))
             {
-                var chars = new char[MaxSourceChars + 1];
-                int total = 0, count;
-                while (total < chars.Length && (count = reader.Read(chars, total, chars.Length - total)) > 0) total += count;
-                if (total > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
-                return Build(new string(chars, 0, total));
+                var chars = new char[8192];
+                var text = new StringBuilder();
+                int count;
+                while ((count = reader.Read(chars, 0, chars.Length)) > 0)
+                {
+                    if (text.Length + count > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
+                    text.Append(chars, 0, count);
+                }
+                return Build(text.ToString());
             }
         }
 
         internal static string Build(string source)
         {
             if (source.Length > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
-            var output = new StringBuilder(source.Length + 1024);
-            output.Append("<!doctype html><html><head><meta charset='utf-8'>")
+            var output = new StringBuilder(source.Length);
+            var head = new StringBuilder();
+            var htmlAttributes = new Dictionary<string, string>();
+            var bodyAttributes = new Dictionary<string, string>();
+            head.Append("<meta charset='utf-8'>")
                 .Append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src http: https: data: ms-local-stream:; style-src 'unsafe-inline' http: https:; font-src http: https: data:\">")
                 .Append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
                 // Defaults precede sender styles, which retain their precedence.
                 // Do not force every image to a width, height, or block display.
-                .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word}</style></head>");
+                .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word}</style>");
             int position = 0;
             while (position < source.Length)
             {
@@ -90,7 +97,7 @@ namespace GmailMobile.Services
                         var styleAttrs = ReadAttributes(source.Substring(cursor, end - cursor));
                         string type = Get(styleAttrs, "type");
                         if (type.Length == 0 || type.Equals("text/css", StringComparison.OrdinalIgnoreCase))
-                            output.Append("<style media=\"").Append(WebUtility.HtmlEncode(Get(styleAttrs, "media")))
+                            head.Append("<style media=\"").Append(WebUtility.HtmlEncode(Get(styleAttrs, "media")))
                                 .Append("\">").Append(RewriteCss(source.Substring(position, rawEnd - position))).Append("</style>");
                     }
                     if (rawEnd < 0) position = source.Length;
@@ -98,37 +105,58 @@ namespace GmailMobile.Services
                     continue;
                 }
                 var attrs = ReadAttributes(source.Substring(cursor, end - cursor));
+                if (name == "html" || name == "body" || name == "head")
+                {
+                    if (!closing && name != "head")
+                    {
+                        var target = name == "html" ? htmlAttributes : bodyAttributes;
+                        foreach (var pair in attrs)
+                            if (!target.ContainsKey(pair.Key)) target.Add(pair.Key, pair.Value);
+                    }
+                    continue;
+                }
                 if (name == "meta")
                 {
                     if (!closing && Get(attrs, "name").Equals("viewport", StringComparison.OrdinalIgnoreCase))
-                        output.Append("<meta name='viewport' content=\"").Append(WebUtility.HtmlEncode(Get(attrs, "content"))).Append("\">");
+                        head.Append("<meta name='viewport' content=\"").Append(WebUtility.HtmlEncode(Get(attrs, "content"))).Append("\">");
                     continue;
                 }
                 if (name == "link")
                 {
                     string href = RemoteUrl(Get(attrs, "href"));
                     if (!closing && href != null && Get(attrs, "rel").Equals("stylesheet", StringComparison.OrdinalIgnoreCase))
-                        output.Append("<link rel='stylesheet' href=\"").Append(WebUtility.HtmlEncode(href)).Append("\">");
+                        head.Append("<link rel='stylesheet' href=\"").Append(WebUtility.HtmlEncode(href))
+                            .Append("\" media=\"").Append(WebUtility.HtmlEncode(Get(attrs, "media"))).Append("\">");
                     continue;
                 }
                 if (!Tags.Contains(name)) continue;
                 output.Append('<');
                 if (closing) { output.Append('/').Append(name).Append('>'); continue; }
                 output.Append(name);
-                foreach (var pair in attrs)
-                {
-                    string value = pair.Value;
-                    if (pair.Key == "href" && name == "a") value = Link(value);
-                    else if ((pair.Key == "src" && name == "img") || pair.Key == "background") value = ImageUrl(value);
-                    else if (pair.Key == "srcset" && (name == "img" || name == "source")) value = SourceSet(value);
-                    else if (!Attributes.Contains(pair.Key)) continue;
-                    if (value == null) continue;
-                    if (pair.Key == "style") value = RewriteCss(value);
-                    output.Append(' ').Append(pair.Key).Append("=\"").Append(WebUtility.HtmlEncode(value)).Append('"');
-                }
+                AppendAttributes(output, name, attrs);
                 output.Append('>');
             }
-            return output.Append("</html>").ToString();
+            var document = new StringBuilder(output.Length + head.Length + 256);
+            document.Append("<!doctype html><html");
+            AppendAttributes(document, "html", htmlAttributes);
+            document.Append("><head>").Append(head).Append("</head><body");
+            AppendAttributes(document, "body", bodyAttributes);
+            return document.Append('>').Append(output).Append("</body></html>").ToString();
+        }
+
+        private static void AppendAttributes(StringBuilder output, string name, Dictionary<string, string> attrs)
+        {
+            foreach (var pair in attrs)
+            {
+                string value = pair.Value;
+                if (pair.Key == "href" && name == "a") value = Link(value);
+                else if ((pair.Key == "src" && name == "img") || pair.Key == "background") value = ImageUrl(value);
+                else if (pair.Key == "srcset" && (name == "img" || name == "source")) value = SourceSet(value);
+                else if (!Attributes.Contains(pair.Key)) continue;
+                if (value == null) continue;
+                if (pair.Key == "style") value = RewriteCss(value);
+                output.Append(' ').Append(pair.Key).Append("=\"").Append(WebUtility.HtmlEncode(value)).Append('"');
+            }
         }
 
         private static int TagEnd(string source, int start)

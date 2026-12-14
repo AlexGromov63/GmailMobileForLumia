@@ -4,7 +4,7 @@
 
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 17 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
+**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 18 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
 
 ## Sign in on the phone
 
@@ -17,7 +17,7 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 ## What the app handles
 
 - Mailbox pages of 25 messages, with Load more to fetch older mail. Each preview downloads at most 8 KiB and retains only a compact snippet. Opening a message shows text as soon as it arrives; HTML uses a continuous document and plain text uses pages; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
-- Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums fixed tabs backed by real Gmail category search. Swipe left/right over the mailbox to switch categories, wrapping between Primary and Forums. Recently visited categories reuse compact cached rows; inactive caches retain at most 100 messages each.
+- Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums in the native UWP Pivot control, backed by real Gmail category search. Windows handles animated left/right swipes and carousel navigation. All five compact headers fit the phone viewport, and each category has its own cached virtualized list. Recently visited categories reuse compact cached rows; inactive caches retain at most 100 messages each.
 - Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its tables, CSS, responsive rules, backgrounds, fonts and authored image sizes and positions; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and embedded CID and HTTP(S) images render in place after download. Remote images contact the sender’s image server. Plain/HTML alternatives are not shown twice.
 - Attachments can be opened with an installed app or saved. The complete original message can also be exported.
 - Opening a message asks Gmail to mark it as read; a network failure does not block reading.
@@ -28,9 +28,9 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 ## HTML email and links
 
-The MIME reader retains the selected decoded HTML as well as a paged native text fallback. A single Windows 10 Mobile WebView renders the HTML document without translating images into separate XAML blocks. Sender widths, heights, tables, inline styles, stylesheets, responsive rules and image links are retained. The email viewport has no app-imposed side padding or maximum width; the compact native header has a full-width divider. HTML scrolls continuously inside the WebView, while plain text retains its existing selectable pages.
+The MIME reader retains the selected decoded HTML as well as a paged native readable fallback. A single Windows 10 Mobile WebView renders the HTML document without translating images into separate XAML blocks. Sender widths, heights, tables, inline styles, stylesheets (including media restrictions), responsive rules and image links are retained in a single HTML/head/body document. Inert template content stays hidden, and noscript fallbacks remain readable with scripts disabled. The email viewport has no app-imposed side padding or maximum width; the compact native header has a full-width divider. HTML scrolls continuously inside the WebView, while plain text retains its existing selectable pages.
 
-The HTML document starts loading when its MIME part finishes, before subsequent attachments have necessarily downloaded. CID images resolve directly to the current message's decoded files as each becomes ready. Relative Content-Location image parts and CID backgrounds are supported. Remote HTTP(S) images use the WebView's normal loading/cache behavior; progress and language changes do not recreate the view or restart requests. Base64 attachments decode into a reusable byte buffer, and message fetches use an initial 64 KiB preview followed by 256 KiB batches to reduce round trips.
+The HTML document starts loading when its MIME part finishes, before subsequent attachments have necessarily downloaded. Navigation waits for the WebView to enter the visual tree. The readable body remains visible until the requested email DOM is ready; initial about:blank events do not switch the display. Failures or a 20-second DOM timeout retain readable mode, and the Readable view command can recover a visually blank/unsupported layout. Readable mode shows bounded remote/CID image previews, retaining numeric image width/height attributes. CID images resolve directly to the current message's decoded files as each becomes ready. Relative Content-Location image parts and CID backgrounds are supported. Remote HTTP(S) images use the WebView's normal loading/cache behavior; progress and language changes do not recreate the view or restart requests. HTML loading allocates a small growing buffer rather than a fixed 4 MiB array per message. Base64 attachments decode into a reusable byte buffer, and message fetches use an initial 64 KiB preview followed by 256 KiB batches to reduce round trips.
 
 Scripts, event attributes, frames, forms, active objects, refresh redirects and local-file URLs are filtered out. JavaScript is disabled in the WebView and a content security policy restricts resources. Links open only HTTP(S) or mailto targets through the system launcher. Remote images and stylesheets contact their hosts.
 
@@ -38,7 +38,7 @@ Known limitations:
 
 - Rendering follows the phone's EdgeHTML engine, so CSS unsupported by that engine cannot match a modern desktop mail client exactly. Fixed-width emails retain their sender-defined layout and may require panning/zooming on a narrow screen.
 - HTML sources over 2 Mi characters, multiple readable HTML sections, flattened forwarded messages, or WebView failures use the paged native text fallback. Save original retains the complete source.
-- Embedded image previews are limited to 10 MiB each. Missing/unsupported images use the HTML image's alt text. Inline MIME resources are omitted from the attachment picker while HTML is active; the Attach command opens the file tray only when needed.
+- Embedded image previews are limited to 10 MiB each. Missing/unsupported images use the HTML image's alt text. Inline MIME resources are omitted from the attachment picker once HTML is visible; the Attach command opens the file tray only when needed.
 - Plain/fallback text selection works per line. Its presentation records preserve readable formatting rather than full HTML/CSS layout.
 - Real sender-message comparisons, image latency and memory use still need verification on the Lumia. Portable checks validate markup, MIME bytes and lifecycle behavior using local platform substitutes.
 
@@ -63,7 +63,7 @@ The entry point is [App.xaml.cs](src/UwpApp/App.xaml.cs); the [UWP project file]
 | [Services/HtmlBodyConverter.cs](src/UwpApp/Services/HtmlBodyConverter.cs), [TextBodyConverter.cs](src/UwpApp/Services/TextBodyConverter.cs) | HTML/plain body to inert styled line records |
 | [Services/EmailBodyDecoder.cs](src/UwpApp/Services/EmailBodyDecoder.cs) | Record-page decoding with cross-page holdback |
 | [Helpers](src/UwpApp/Helpers/) | RelayCommand and value converters |
-| [Package.appxmanifest](src/UwpApp/Package.appxmanifest), [Assets](src/UwpApp/Assets/) | Device requirements, network capability, package images |
+| [Package.appxmanifest](src/UwpApp/Package.appxmanifest), [Assets](src/UwpApp/Assets/) | Device requirements, network capability, scale/targetsize-qualified icons, splash and tile families |
 
 ### Legacy components
 
@@ -154,6 +154,10 @@ For a focused PC comparison, the project includes **DesktopDiagnostic | x86**. S
 **Confirmed result:** Debug x86 and DesktopDiagnostic x86 both work in the user's VMware Fusion/M4 environment; native Release x86 still fails there. The failure is associated with the native build/launcher/runtime path, but this does not identify its exact cause. Use DesktopDiagnostic x86 for the current desktop workflow; it does not replace native Release ARM validation on the phone.
 
 This is a **desktop diagnosis configuration**, not the Lumia release artifact. All Release architectures, including **Release ARM**, still use .NET Native. The Lumia is a separate ARM32 target; an emulated x86 failure on an ARM64 Windows PC does not establish whether the phone package works. Do not change the minimum to 16299 just to select another native runtime, since that excludes the supported 15063 phone target. Record the host architecture and OS version; [Microsoft documents Windows on ARM's x86/x64 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation). No emulator setting or system DLL was changed by this update.
+
+## Qualified assets
+
+The package includes all PNGs recursively under Assets. The manifest references logical base names without scale suffixes so Windows selects the matching scale or targetsize variant. SmallTile and LargeTile are mapped to the 71- and 310-pixel square tile slots; the existing square, wide, splash and StoreLogo references use the new qualified families. All 44 provided PNGs are preserved, including unplated targetsize icons; the portable checks validate their dimensions and manifest family references.
 
 ## Reading large messages
 

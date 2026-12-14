@@ -24,6 +24,7 @@ namespace GmailMobile.ViewModels
             set
             {
                 _emails = value;
+                if (ShowCategories) SelectedCategory?.SetEmails(value);
                 OnPropertyChanged();
                 NotifyEmptyState();
             }
@@ -116,6 +117,7 @@ namespace GmailMobile.ViewModels
         }
 
         public bool ShowCategories => SelectedFolder?.Id == "INBOX";
+        public bool ShowFolder => !ShowCategories;
 
         private MailFolder _selectedFolder;
         public MailFolder SelectedFolder
@@ -128,6 +130,7 @@ namespace GmailMobile.ViewModels
                 _selectedFolder = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ShowCategories));
+                OnPropertyChanged(nameof(ShowFolder));
                 SwitchMailbox();
             }
         }
@@ -143,7 +146,7 @@ namespace GmailMobile.ViewModels
         public bool HasMore
         {
             get => _hasMore;
-            private set { _hasMore = value; OnPropertyChanged(); LoadMoreCommand.RaiseCanExecuteChanged(); }
+            private set { _hasMore = value; if (ShowCategories && SelectedCategory != null) SelectedCategory.HasMore = value; OnPropertyChanged(); LoadMoreCommand.RaiseCanExecuteChanged(); }
         }
         private string _cursor;
         private MailAccount _cacheAccount;
@@ -163,11 +166,12 @@ namespace GmailMobile.ViewModels
             if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             _cacheAccount = AuthService.Current;
             _cache.Clear();
+            foreach (var category in Categories) { category.SetEmails(new ObservableCollection<Email>()); category.HasMore = false; }
             Emails.Clear();
             _cursor = null; HasMore = false; _lastLoadedUtc = null;
         }
 
-        private void SaveCurrentMailbox()
+        private void SaveCurrentMailbox(bool leaving = true)
         {
             if (!_lastLoadedUtc.HasValue || !ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             // Retain only compact previews for inactive mailboxes. Further pages
@@ -177,6 +181,11 @@ namespace GmailMobile.ViewModels
             _cache[MailboxKey] = new CachedMailbox { Emails = rows,
                 Cursor = trimmed ? rows[rows.Length - 1].Id : _cursor,
                 HasMore = trimmed || HasMore, Loaded = _lastLoadedUtc.Value, Revision = _revision };
+            if (ShowCategories && SelectedCategory != null)
+            {
+                SelectedCategory.SetEmails(leaving ? new ObservableCollection<Email>(rows) : Emails);
+                SelectedCategory.HasMore = leaving ? trimmed || HasMore : HasMore;
+            }
         }
 
         private void SwitchMailbox()
@@ -236,6 +245,7 @@ namespace GmailMobile.ViewModels
 
             LoadMoreCommand = new RelayCommand(async () => await LoadMoreAsync(),
                 () => _isActive && !IsLoading && HasMore && AuthService.IsAuthenticated);
+            foreach (var category in Categories) category.LoadMoreCommand = LoadMoreCommand;
             RefreshCommand = new RelayCommand(async () => await LoadEmailsAsync(), () => !IsLoading);
             SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync(), () => !IsLoading);
         }
@@ -261,7 +271,7 @@ namespace GmailMobile.ViewModels
         /// <summary>Called from MainPage.OnNavigatedFrom: unhooks events (no leaks).</summary>
         public void Deactivate()
         {
-            SaveCurrentMailbox();
+            SaveCurrentMailbox(false);
             _isActive = false;
             AppStrings.Current.LanguageChanged -= OnLanguageChanged;
             CancelLoad();
@@ -422,7 +432,7 @@ namespace GmailMobile.ViewModels
                 HasMore = result.HasMore;
                 _lastLoadedUtc = DateTime.UtcNow;
                 _revision = revision;
-                SaveCurrentMailbox();
+                SaveCurrentMailbox(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception ex)

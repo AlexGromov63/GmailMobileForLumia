@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.Storage.Streams;
 using Windows.System;
+using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.Web;
 using GmailMobile.Services;
@@ -18,13 +19,15 @@ namespace GmailMobile.Views
     {
         internal WebView View { get; }
         internal event Action Failed;
+        internal event Action Ready;
         private readonly Uri documentUri;
         private Task<string> html;
         private readonly string sourcePath;
         private readonly object htmlGate = new object();
         private readonly Func<string, bool, CancellationToken, Task<string>> findImage;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
-        private bool disposed;
+        private bool disposed, requested, started, ready;
+        private readonly DispatcherTimer loadTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
 
         internal EmailHtmlPresenter(string path, Func<string, bool, CancellationToken, Task<string>> findImage)
         {
@@ -32,6 +35,9 @@ namespace GmailMobile.Views
             sourcePath = path;
             View = new WebView();
             View.Settings.IsJavaScriptEnabled = false;
+            View.Loaded += OnLoaded;
+            View.DOMContentLoaded += OnDomLoaded;
+            loadTimeout.Tick += OnLoadTimeout;
             View.NavigationStarting += OnNavigationStarting;
             View.NavigationCompleted += OnNavigationCompleted;
             View.FrameNavigationStarting += OnFrameNavigationStarting;
@@ -40,7 +46,36 @@ namespace GmailMobile.Views
             View.PermissionRequested += OnPermissionRequested;
             documentUri = View.BuildLocalStreamUri(Guid.NewGuid().ToString("N"), "/index.html");
         }
-        internal void Load() => View.NavigateToLocalStreamUri(documentUri, this);
+        internal void Load()
+        {
+            requested = true;
+            if (View.IsLoaded) StartNavigation();
+        }
+        private void OnLoaded(object sender, RoutedEventArgs args) { if (requested) StartNavigation(); }
+        private void StartNavigation()
+        {
+            if (started || disposed) return;
+            started = true;
+            loadTimeout.Start();
+            try { View.NavigateToLocalStreamUri(documentUri, this); }
+            catch (Exception) { loadTimeout.Stop(); Failed?.Invoke(); }
+        }
+        private bool IsDocumentUri(Uri uri) => uri != null && uri.Scheme == documentUri.Scheme &&
+            uri.Host == documentUri.Host && uri.AbsolutePath == "/index.html";
+        private void OnDomLoaded(WebView sender, WebViewDOMContentLoadedEventArgs args)
+        {
+            if (IsDocumentUri(args.Uri)) MarkReady();
+        }
+        private void MarkReady()
+        {
+            if (disposed || ready || !started) return;
+            ready = true; loadTimeout.Stop(); Ready?.Invoke();
+        }
+        private void OnLoadTimeout(object sender, object args)
+        {
+            loadTimeout.Stop();
+            if (!disposed && !ready) Failed?.Invoke();
+        }
 
         public IAsyncOperation<IInputStream> UriToStreamAsync(Uri uri) => OpenAsync(uri).AsAsyncOperation();
         private async Task<IInputStream> OpenAsync(Uri uri)
@@ -68,14 +103,16 @@ namespace GmailMobile.Views
         }
         private void OnNavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args)
         {
-            if (!disposed && args.Uri != null && args.Uri.Scheme == documentUri.Scheme &&
-                args.Uri.Host == documentUri.Host && args.Uri.AbsolutePath == "/index.html") return;
+            if (!disposed && IsDocumentUri(args.Uri)) return;
             args.Cancel = true;
             if (!disposed) _ = OpenLink(args.Uri);
         }
         private void OnNavigationCompleted(WebView sender, WebViewNavigationCompletedEventArgs args)
         {
-            if (!disposed && !args.IsSuccess) Failed?.Invoke();
+            if (disposed || !IsDocumentUri(args.Uri)) return;
+            loadTimeout.Stop();
+            if (!args.IsSuccess) Failed?.Invoke();
+            else MarkReady();
         }
         private void OnFrameNavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args) => args.Cancel = true;
         private void OnNewWindowRequested(WebView sender, WebViewNewWindowRequestedEventArgs args)
@@ -100,6 +137,10 @@ namespace GmailMobile.Views
             if (disposed) return;
             disposed = true;
             lifetime.Cancel();
+            loadTimeout.Stop();
+            loadTimeout.Tick -= OnLoadTimeout;
+            View.Loaded -= OnLoaded;
+            View.DOMContentLoaded -= OnDomLoaded;
             View.Stop();
             View.NavigationStarting -= OnNavigationStarting;
             View.NavigationCompleted -= OnNavigationCompleted;

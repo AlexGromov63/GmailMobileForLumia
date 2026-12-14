@@ -21,7 +21,7 @@ namespace GmailMobile.Services
         // (always last, runs to the end).
         internal static string Flags(bool bold, bool italic, bool underline, bool mono,
             bool secondary, bool large, int quoteDepth, int markerLevel, string link,
-            string imageAlt = null, string imageSource = null)
+            string imageAlt = null, string imageSource = null, int imageWidth = 0, int imageHeight = 0)
         {
             var flags = new StringBuilder();
             if (bold) flags.Append('B');
@@ -45,6 +45,8 @@ namespace GmailMobile.Services
                 string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(imageSource));
                 flags.Append('V').Append(encoded.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(encoded);
             }
+            if (imageWidth > 0) flags.Append('W').Append(imageWidth);
+            if (imageHeight > 0) flags.Append('Z').Append(imageHeight);
             if (!string.IsNullOrEmpty(link))
             {
                 string target = SanitizeLink(link);
