@@ -46,9 +46,10 @@
                 <ComboBox.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Orientation="Horizontal">
+                            <!-- SymbolIcon has no FontSize and never scales its
+                                 glyph: a fixed Width/Height crops it. Let it
+                                 size to the glyph and center it in the row. -->
                             <SymbolIcon Symbol="{Binding Symbol}"
-                                        Width="16"
-                                        Height="16"
                                         Foreground="{ThemeResource AppSecondaryTextBrush}"
                                         VerticalAlignment="Center"
                                         Margin="0,0,8,0" />
@@ -94,8 +95,6 @@
                         <StackPanel MinWidth="60" Padding="4,5">
                             <SymbolIcon Symbol="{Binding Symbol}"
                                         Foreground="{Binding AccentBrush}"
-                                        Width="20"
-                                        Height="20"
                                         HorizontalAlignment="Center" />
                             <TextBlock Text="{Binding Name}"
                                        FontSize="11"

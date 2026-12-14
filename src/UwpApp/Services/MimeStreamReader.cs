@@ -41,6 +41,68 @@ namespace GmailMobile.Services
             internal int Selected = -1;
             internal int TextChild = -1;
             internal bool TextHtml;
+            // An HTML representation of a multipart/alternative held until the
+            // frame closes or a plain-text sibling wins.
+            internal Spool PendingHtml;
+        }
+
+        // Spools one HTML alternative to disk so a later text/plain sibling
+        // can still take priority without buffering the whole part in memory.
+        private sealed class Spool : IDisposable
+        {
+            internal readonly int Child;
+            private readonly string path;
+            private StreamWriter writer;
+            internal bool HasContent;
+            // Set once the finished spool is handed to the frame. Body disposal
+            // must then leave the file for the later plain/HTML decision.
+            internal bool HandedOff;
+            internal Spool(string directory, int child)
+            {
+                Child = child;
+                path = Path.Combine(directory, "alt-" + Guid.NewGuid().ToString("N") + ".txt");
+                writer = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.Read, 16384), new UTF8Encoding(false));
+            }
+            internal void Write(string value)
+            {
+                if (writer == null) return;
+                HasContent = true;
+                writer.Write(value);
+            }
+            internal void Close()
+            {
+                if (writer == null) return;
+                writer.Flush();
+                writer.Dispose();
+                writer = null;
+            }
+            internal void CopyTo(Action<string> sink)
+            {
+                // UWP has no string-path StreamReader constructor; open the
+                // spool explicitly. Disposing the reader closes the stream.
+                using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 16384), Encoding.UTF8, false, 16384))
+                {
+                    var buffer = new char[16384];
+                    int count;
+                    while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+                        sink(new string(buffer, 0, count));
+                }
+            }
+            internal void Discard()
+            {
+                Close();
+                try { if (File.Exists(path)) File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            internal void Release()
+            {
+                Close();
+                if (!HandedOff) Discard();
+            }
+            public void Dispose() => Release();
         }
         private readonly List<Frame> frames = new List<Frame>();
         private readonly StringBuilder line = new StringBuilder(8192);
@@ -96,6 +158,7 @@ namespace GmailMobile.Services
                 FinishBody(true); failedPart = false;
                 bool closing = boundaryText == "--" + frames[boundary].Boundary + "--";
                 int remove = boundary + (closing ? 0 : 1);
+                FlushPendingAlternatives(remove);
                 frames.RemoveRange(remove, frames.Count - remove);
                 if (!closing) frames[boundary].Child++;
                 readingHeaders = !closing; headers.Clear();
@@ -216,7 +279,40 @@ namespace GmailMobile.Services
         private void SelectBranch()
         {
             foreach (var frame in frames)
-                if (frame.Alternative && frame.Selected < 0) frame.Selected = frame.Child;
+                if (frame.Alternative && frame.Selected < 0)
+                {
+                    // A plain-text sibling won; the held HTML is not needed.
+                    if (frame.PendingHtml != null)
+                    {
+                        frame.PendingHtml.Discard();
+                        frame.PendingHtml = null;
+                    }
+                    frame.Selected = frame.Child;
+                }
+        }
+
+        // The frame that owns a held HTML part is closing, so nothing later can
+        // prefer plain text over it. Flush it in document order.
+        private void FlushPendingAlternatives(int from)
+        {
+            for (int i = frames.Count - 1; i >= from; i--)
+            {
+                var frame = frames[i];
+                var spool = frame.PendingHtml;
+                if (spool == null) continue;
+                frame.PendingHtml = null;
+                if (frame.Selected >= 0)
+                {
+                    spool.Discard();
+                    continue;
+                }
+                frame.Selected = spool.Child;
+                for (int outer = 0; outer < i; outer++)
+                    if (frames[outer].Alternative && frames[outer].Selected < 0)
+                        frames[outer].Selected = frames[outer].Child;
+                spool.CopyTo(write);
+                spool.Discard();
+            }
         }
         private void StartBody(string h)
         {
@@ -227,6 +323,21 @@ namespace GmailMobile.Services
             if (filename.Length == 0) filename = Parameter(type, "name");
             string transfer = Field(h, "Content-Transfer-Encoding");
             bool attachment = disposition.StartsWith("attachment", StringComparison.OrdinalIgnoreCase);
+            if (media.StartsWith("multipart/", StringComparison.Ordinal) && frames.Count > 0)
+            {
+                // A structured sibling (for example multipart/related) is a
+                // later representation. If HTML is already held, keep that
+                // first representation instead of emitting both.
+                var parent = frames[frames.Count - 1];
+                if (parent.Alternative && parent.Selected < 0 && parent.PendingHtml != null)
+                {
+                    var held = parent.PendingHtml;
+                    parent.PendingHtml = null;
+                    parent.Selected = held.Child;
+                    held.CopyTo(write);
+                    held.Discard();
+                }
+            }
             if (media.StartsWith("multipart/", StringComparison.Ordinal))
             {
                 string delimiter = Parameter(type, "boundary");
@@ -243,6 +354,31 @@ namespace GmailMobile.Services
                 try { encoding = EncodingFor(Parameter(type, "charset")); }
                 catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException)
                 { encoding = Encoding.UTF8; warn(AppStrings.Current.ReaderUnknownCharset); }
+
+                var alternative = frames.Count > 0 && frames[frames.Count - 1].Alternative
+                    ? frames[frames.Count - 1] : null;
+                if (alternative != null && alternative.Selected < 0 && media == "text/html")
+                {
+                    // Plain text is preferred even when HTML comes first. Hold
+                    // the HTML on disk; a later text/plain part replaces it,
+                    // otherwise it is released when the alternative closes.
+                    if (alternative.PendingHtml != null) return;
+                    var spool = new Spool(directory, alternative.Child);
+                    body = Body.Text(transfer, encoding, true, spool.Write,
+                        () =>
+                        {
+                            spool.Close();
+                            if (spool.HasContent)
+                            {
+                                spool.HandedOff = true;
+                                alternative.PendingHtml = spool;
+                            }
+                            else spool.Discard();
+                        },
+                        spool.Release);
+                    return;
+                }
+
                 // Select the first readable alternative and stream it immediately.
                 // Later alternatives are suppressed, so plain/HTML never duplicate.
                 body = Body.Text(transfer, encoding, media == "text/html", value =>
@@ -281,14 +417,25 @@ namespace GmailMobile.Services
         {
             cancellation.ThrowIfCancellationRequested();
             if (line.Length > 0) ProcessLine();
+            FinishBody();
             if (frames.Count > 0)
             {
                 warn(AppStrings.Current.ReaderIncompleteMime);
+                // An unterminated message still shows the held representation.
+                FlushPendingAlternatives(0);
                 frames.Clear();
             }
-            FinishBody();
         }
-        public void Dispose() { if (disposed) return; disposed = true; body?.Dispose(); body = null; }
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            body?.Dispose();
+            body = null;
+            foreach (var frame in frames)
+                frame.PendingHtml?.Discard();
+            frames.Clear();
+        }
 
         private sealed class Body : IDisposable
         {
@@ -313,27 +460,32 @@ namespace GmailMobile.Services
                 transfer.Write(tail);
                 transfer.Finish(); finish(); completed = true;
             }
-            internal static Body Text(string encoding, Encoding charset, bool html, Action<string> write)
+            internal static Body Text(string encoding, Encoding charset, bool html, Action<string> write,
+                Action finished = null, Action disposed = null)
             {
                 var body = new Body();
                 var decoder = charset.GetDecoder();
                 var chars = new char[charset.GetMaxCharCount(8192)];
                 bool emitted = false;
-                Action<string> emit = value =>
-                {
-                    if (value.Length == 0) return;
-                    emitted = true;
-                    write(value);
-                };
-                var converter = html ? new HtmlTextDecoder(emit) : null;
+                // Text and HTML parts both stream into framed, styled records;
+                // the writer emits nothing until real content appears, so an
+                // empty part still cannot claim the alternative branch.
+                var writer = new BodyRecordWriter(value => { emitted = true; write(value); });
+                var converter = html ? (BodyConverter)new HtmlBodyConverter(writer) : new TextBodyConverter(writer);
                 Action<byte[], int, bool> convert = (bytes, count, flush) =>
                 {
                     int n = decoder.GetChars(bytes, 0, count, chars, 0, flush);
-                    if (converter != null) converter.Write(chars, n);
-                    else if (n > 0) emit(new string(chars, 0, n));
+                    if (n > 0) converter.Write(chars, n);
                 };
                 body.transfer = new MimeTransferDecoder(encoding, (bytes, count) => convert(bytes, count, false));
-                body.finish = () => { convert(new byte[0], 0, true); converter?.Finish(); if (emitted) write("\r\n\r\n"); };
+                body.finish = () =>
+                {
+                    convert(new byte[0], 0, true);
+                    converter.Finish();
+                    if (emitted) write("\r\n\r\n");
+                    finished?.Invoke();
+                };
+                body.dispose = disposed;
                 return body;
             }
             internal static Body Nested(string encoding, MimeStreamReader nested)

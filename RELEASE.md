@@ -2,7 +2,7 @@
 
 Source release; package manifest version 1.0.0.0.
 
-All 14 portable/source check groups pass. The user confirmed Debug x86 and DesktopDiagnostic x86 work in VMware Fusion on Apple M4. HTML email rendering and link display is the last requested application fix and is queued in TASK.md, not implemented. Native Release x86 still fails in that VM; phone Release ARM verification remains separate.
+All 15 portable/source check groups pass. The user confirmed Debug x86 and DesktopDiagnostic x86 work in VMware Fusion on Apple M4. HTML email rendering, inert link display, plain-text preference in alternatives and the phone-oriented body pipeline are implemented. Native Release x86 still fails in that VM; phone Release ARM verification remains separate.
 
 ## Fixes from the review
 
@@ -32,7 +32,7 @@ Existing workspace edits were preserved, including code-page registration, the c
 
 ## Validation limits
 
-The final check program compiles actual services, models, localization and view models under C# 7.3 and executes 14 groups against local Windows substitutes and scripted IMAP/SMTP replies. All groups passed. It also checks source syntax, project references, XAML resources and localization. Attachment checks compare exact output bytes across seven chunk sizes. Reader checks cover Unicode page reconstruction, progress, retry, cancellation and cleanup.
+The final check program compiles actual services, models, localization, view models and the body presenter under C# 7.3 and executes 15 groups against local Windows substitutes and scripted IMAP/SMTP replies. All groups passed. The presenter is compiled against XAML substitutes rather than only syntax-parsed, which caught a real scope error that a syntax pass cannot see. It also checks source syntax, both directions of project inclusion, XAML resources and localization. Attachment checks compare exact output bytes across seven chunk sizes. Reader checks cover Unicode page reconstruction, progress, retry, cancellation, cleanup, localized image placeholders, link grouping and the pathological-page fallback.
 
 Run it with `dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj`; see [check scope](tests/ReleaseChecks/README.md). It adds no test-framework or NuGet package dependencies. The final checks supersede the initial static-only review.
 
@@ -60,7 +60,7 @@ Changed the existing `Properties/Default.rd.xml` project item from None to Conte
 
 The project contains no Microsoft.UI.Xaml.Markup/WinUI reference. Its reported unresolved reference still needs verification in the Windows SDK/build environment. README documents SDK 16299/UWP workload repair and diagnostic logging; no modern WinUI dependency was added as a workaround.
 
-Validation: NuGet's framework reducer confirmed the legacy dependency-group selection, project/static checks passed, and the updated 14-group functionality/source suite passed. A complete dependency-only restore could not finish here because NuGet access failed/stalled, including after an approved retry. Windows restore, .NET Native execution and SDK reference resolution remain unverified.
+Validation: NuGet's framework reducer confirmed the legacy dependency-group selection, project/static checks passed, and the updated 15-group functionality/source suite passed. A complete dependency-only restore could not finish here because NuGet access failed/stalled, including after an approved retry. Windows restore, .NET Native execution and SDK reference resolution remain unverified.
 
 ## Reported native crash — unresolved
 
@@ -74,8 +74,8 @@ The user confirmed VMware Fusion on an Apple M4 Mac and reported that the Call S
 
 The checked-in default SDK target and manifest maximum are aligned with the user's confirmed 16299 target, while the minimum stays 15063. This avoids reintroducing an uninstalled 17763 SDK when transferring the diagnostic project to Windows; it is not claimed as a native-crash fix. Static XML checks confirmed the diagnostic/native configuration split and unchanged Release ARM packaging.
 
-## Confirmed desktop workflow and queued application fix
+## Confirmed desktop workflow and remaining device verification
 
 The user confirmed **DesktopDiagnostic x86 works**. Use that configuration for the current Windows-on-ARM VM workflow; it does not establish native Release ARM behavior on the Lumia or resolve the native x86 crash.
 
-The user requested documentation only for the last remaining application issue: HTML emails appear as plain text and some links are shown in angle brackets. [TASK.md](TASK.md#html-email-rendering-and-link-display) records the reader task and acceptance criteria. Do not treat HTML/link presentation as fixed or release-verified; rendering code was deliberately left unchanged.
+HTML mail or link presentation is implemented, not queued: [TASK.md](TASK.md#html-email-rendering-and-link-display) records the completed reader work and the remaining phone acceptance criteria. The reader converts plain and HTML bodies while the message streams, prefers a plain alternative when one exists, keeps ordinary `<angle-bracketed>` text intact, and makes only `http(s)`/`mailto` targets clickable. Treatment as release-verified still requires opening real plain, HTML, multipart and long messages on the Lumia in Release ARM.

@@ -9,11 +9,14 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="PlatformSubstitutes.cs" />
-    <Compile Include="../../src/UwpApp/Services/*.cs" Exclude="../../src/UwpApp/Services/OAuthCredentials.sample.cs" />
+    <Compile Include="../../src/UwpApp/Services/*.cs" />
     <Compile Include="../../src/UwpApp/Models/*.cs" />
     <Compile Include="../../src/UwpApp/Localization/AppStrings.cs" />
     <Compile Include="../../src/UwpApp/Helpers/RelayCommand.cs" />
     <Compile Include="../../src/UwpApp/ViewModels/*.cs" />
+    <!-- Compiled for real against XAML substitutes: a syntax-only pass cannot
+         catch scope or member errors in the body presenter. -->
+    <Compile Include="../../src/UwpApp/Views/EmailBodyPresenter.cs" />
     <Reference Include="Microsoft.CodeAnalysis">
       <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>
     </Reference>

@@ -5,6 +5,92 @@
     xmlns:local="using:GmailMobile.Views"
     Background="{ThemeResource AppPageBackgroundBrush}">
 
+    <Page.Resources>
+        <!-- The stock RadioButton template anchors its glyph to the top of the
+             control, so a tall row shows the label centred but the circle at
+             the top. This template keeps the glyph and the label vertically
+             centred in the same row. -->
+        <Style x:Key="LanguageRadioStyle" TargetType="RadioButton">
+            <Setter Property="MinHeight" Value="52" />
+            <Setter Property="Padding" Value="8,8" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{ThemeResource AppPrimaryTextBrush}" />
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid x:Name="RootGrid" Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="Ring.Background" Value="{ThemeResource SystemControlBackgroundBaseLowBrush}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="Ring.Background" Value="{ThemeResource SystemControlBackgroundBaseMediumBrush}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootGrid.Opacity" Value="0.5" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="CheckStates">
+                                    <VisualState x:Name="Checked">
+                                        <VisualState.Setters>
+                                            <Setter Target="Dot.Visibility" Value="Visible" />
+                                            <Setter Target="Ring.BorderBrush" Value="{ThemeResource SystemControlBackgroundAccentBrush}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Unchecked" />
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="Ring"
+                                    Width="20"
+                                    Height="20"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    CornerRadius="10"
+                                    BorderThickness="1"
+                                    BorderBrush="{TemplateBinding Foreground}"
+                                    Background="Transparent" />
+                            <Ellipse x:Name="Dot"
+                                     Width="10"
+                                     Height="10"
+                                     HorizontalAlignment="Center"
+                                     VerticalAlignment="Center"
+                                     Fill="{ThemeResource SystemControlBackgroundAccentBrush}"
+                                     Visibility="Collapsed" />
+                            <ContentPresenter Grid.Column="1"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            <Border x:Name="FocusVisualPrimary"
+                                    Grid.ColumnSpan="2"
+                                    BorderBrush="{ThemeResource SystemControlForegroundBaseHighBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="2"
+                                    IsHitTestVisible="False"
+                                    Visibility="Collapsed" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Page.Resources>
+
     <ScrollViewer VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
         <StackPanel Padding="20,18,20,28"
@@ -32,22 +118,30 @@
                     BorderBrush="{ThemeResource AppDividerBrush}"
                     BorderThickness="1"
                     CornerRadius="2">
-                <StackPanel>
+                <StackPanel Padding="12,2">
+                    <!-- Rows share one left edge: the radio glyph, the divider and
+                         the row padding line up instead of the glyph sitting
+                         flush against the card border. -->
                     <RadioButton x:Name="EnglishRadio"
                                  GroupName="AppLanguage"
-                                 MinHeight="52"
-                                 Padding="12,8"
-                                 Content="{Binding English, Source={StaticResource Strings}}"
-                                 Click="EnglishRadio_Click" />
+                                 Style="{StaticResource LanguageRadioStyle}"
+                                 AutomationProperties.Name="{Binding English, Source={StaticResource Strings}}"
+                                 Click="EnglishRadio_Click">
+                        <TextBlock Text="{Binding English, Source={StaticResource Strings}}"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </RadioButton>
                     <Border Height="1"
-                            Background="{ThemeResource AppDividerBrush}"
-                            Margin="12,0" />
+                            Background="{ThemeResource AppDividerBrush}" />
                     <RadioButton x:Name="RussianRadio"
                                  GroupName="AppLanguage"
-                                 MinHeight="52"
-                                 Padding="12,8"
-                                 Content="{Binding Russian, Source={StaticResource Strings}}"
-                                 Click="RussianRadio_Click" />
+                                 Style="{StaticResource LanguageRadioStyle}"
+                                 AutomationProperties.Name="{Binding Russian, Source={StaticResource Strings}}"
+                                 Click="RussianRadio_Click">
+                        <TextBlock Text="{Binding Russian, Source={StaticResource Strings}}"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </RadioButton>
                 </StackPanel>
             </Border>
 
@@ -72,8 +166,6 @@
                     </Grid.ColumnDefinitions>
                     <SymbolIcon Symbol="Setting"
                                 Foreground="{ThemeResource SystemControlForegroundAccentBrush}"
-                                Width="22"
-                                Height="22"
                                 VerticalAlignment="Top"
                                 Margin="0,1,12,0" />
                     <TextBlock Grid.Column="1"

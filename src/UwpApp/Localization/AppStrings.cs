@@ -41,6 +41,8 @@ namespace GmailMobile.Localization
             ["ReaderIncompleteMime"] = "The message structure is incomplete. Partial content is shown; Save original preserves the source.",
             ["ReaderNoReadableText"] = "No readable text. Check the attachments or save the original message.",
             ["ReaderMessageTooLarge"] = "This message is larger than 64 MiB and cannot be opened on the phone.",
+            ["ReaderInlineImage"] = "[image: {0}]",
+            ["ReaderInlineImageOnly"] = "[image]",
             ["ReaderKiB"] = "KiB",
             ["AppSubtitle"] = "Mobile mailbox",
             ["Back"] = "Back",
@@ -142,6 +144,8 @@ namespace GmailMobile.Localization
             ["ReaderIncompleteMime"] = "Структура письма повреждена. Показана доступная часть; исходник сохранён в оригинале.",
             ["ReaderNoReadableText"] = "Нет читаемого текста. Проверьте вложения или сохраните оригинал письма.",
             ["ReaderMessageTooLarge"] = "Письмо больше 64 МиБ и не может быть открыто на телефоне.",
+            ["ReaderInlineImage"] = "[изображение: {0}]",
+            ["ReaderInlineImageOnly"] = "[изображение]",
             ["ReaderKiB"] = "КиБ",
             ["AppSubtitle"] = "Мобильная почта",
             ["Back"] = "Назад",
@@ -365,6 +369,8 @@ namespace GmailMobile.Localization
         public string ReaderIncompleteMime => T(nameof(ReaderIncompleteMime));
         public string ReaderNoReadableText => T(nameof(ReaderNoReadableText));
         public string ReaderMessageTooLarge => T(nameof(ReaderMessageTooLarge));
+        public string ReaderInlineImage => T(nameof(ReaderInlineImage));
+        public string ReaderInlineImageOnly => T(nameof(ReaderInlineImageOnly));
         public string ReaderKiB => T(nameof(ReaderKiB));
 
         private string T(string key)
@@ -413,6 +419,8 @@ namespace GmailMobile.Localization
             Raise(nameof(ReaderIncompleteMime));
             Raise(nameof(ReaderNoReadableText));
             Raise(nameof(ReaderMessageTooLarge));
+            Raise(nameof(ReaderInlineImage));
+            Raise(nameof(ReaderInlineImageOnly));
             Raise(nameof(ReaderKiB));
             Raise(nameof(AppSubtitle));
             Raise(nameof(Back));

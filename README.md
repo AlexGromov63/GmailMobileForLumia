@@ -4,7 +4,7 @@
 
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 14 portable/source check groups pass. The remaining application task is **HTML email rendering and link display**, documented below. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
+**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 15 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
 
 ## Sign in on the phone
 
@@ -18,7 +18,7 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 - The latest 25 messages per folder with 8 KiB previews. Opening a message shows text as soon as it arrives and pages the full decoded message; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums tabs backed by real Gmail category search.
-- Plain-text reading and sending, current HTML-to-text conversion and Move to Trash. Plain/HTML alternatives are not shown twice. HTML presentation and link display have a known issue; see the remaining task below.
+- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its headings, emphasis, lists, quotes, rules and preformatted text; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and remote images become a text placeholder. Plain/HTML alternatives are not shown twice.
 - Attachments can be opened with an installed app or saved. The complete original message can also be exported.
 - Opening a message asks Gmail to mark it as read; a network failure does not block reading.
 - An English or Russian interface, switched in Settings without a restart. Message content is never translated.
@@ -26,11 +26,15 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 - Account-specific local compose drafts, saved on Back and suspension. They stay in the app and are separate from Gmail's Drafts folder.
 - Refresh only on demand or when data is stale — no background polling, no idle data use.
 
-## Remaining application task: HTML email and links
+## HTML email and links
 
-The user reports that HTML emails appear as plain text and some links appear literally inside angle brackets, such as `<https://example.com>`. Improved HTML presentation and readable, usable links are the last requested application fix. The exact source of the bracketed links (HTML conversion or a plain-text MIME alternative) still needs diagnosis.
+HTML bodies are converted while the message streams in: the MIME parser writes styled line records (bold, italic, underline, monospace, headings, list markers, quote depth, rules and image placeholders) into the same temporary body file used for plain text, in independent 16,000-character pages. The reader renders each record with `TextBlock` and `Hyperlink` elements, and only `http(s)` and `mailto` targets become links, so message scripts cannot run and no remote content is fetched. Plain-text URLs, addresses and `<angle-bracketed>` URLs become links too; ordinary bracketed text keeps its brackets.
 
-The work is **scheduled only, not implemented**. The task and acceptance criteria are in [TASK.md](TASK.md#html-email-rendering-and-link-display). It should preserve ordinary plain-text messages, MIME body selection, paging, attachments and low-memory phone behavior. The existing converter checks do not establish correct presentation of the affected real emails.
+Known limitations:
+
+- Formatting state (for example an open list) restarts at each 16,000-character page boundary; text itself is preserved. The same boundary can move a list bullet one line away from its item.
+- Text selection works per line, not across the whole message.
+- The brief mailbox preview stays plain text; the formatted body appears after the message is opened.
 
 ## Project structure
 
@@ -48,7 +52,9 @@ The entry point is [App.xaml.cs](src/UwpApp/App.xaml.cs); the [UWP project file]
 | [Services/GmailImap.cs](src/UwpApp/Services/GmailImap.cs) | Folders, category search, message retrieval, Move to Trash |
 | [Services/GmailSmtp.cs](src/UwpApp/Services/GmailSmtp.cs) | Outgoing message formatting and delivery |
 | [Services/MailConnection.cs](src/UwpApp/Services/MailConnection.cs) | Shared TLS socket, timeouts, byte-level reads |
-| [Services/MailMime.cs](src/UwpApp/Services/MailMime.cs) | MIME headers, multipart bodies, HTML-to-text conversion |
+| [Services/MailMime.cs](src/UwpApp/Services/MailMime.cs) | MIME headers, multipart bodies, plain-text preview extraction |
+| [Services/HtmlBodyConverter.cs](src/UwpApp/Services/HtmlBodyConverter.cs), [TextBodyConverter.cs](src/UwpApp/Services/TextBodyConverter.cs) | HTML/plain body to inert styled line records |
+| [Services/EmailBodyDecoder.cs](src/UwpApp/Services/EmailBodyDecoder.cs) | Record-page decoding with cross-page holdback |
 | [Helpers](src/UwpApp/Helpers/) | RelayCommand and value converters |
 | [Package.appxmanifest](src/UwpApp/Package.appxmanifest), [Assets](src/UwpApp/Assets/) | Device requirements, network capability, package images |
 
@@ -108,6 +114,8 @@ The PowerShell certificate/store operations and Windows packaging have not been 
 ## Troubleshooting
 
 - **NU1202 / NU1605:** remove any separate `System.Text.Encoding.CodePages` reference (8.0.0 or 4.3.0) and use the checked-in project, which references only `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14. Its legacy dependency group supplies CodePages 4.0.1. Do not suppress downgrade warnings or upgrade individual framework packages to silence them. Close VS, delete only `src\UwpApp\bin` and `src\UwpApp\obj`, reopen, restore NuGet packages, and rebuild Release ARM. Keep minimum OS 15063 and startup provider registration.
+- **CS1503 `cannot convert from 'string' to 'System.IO.Stream'`:** UWP has no string-path `StreamReader`/`StreamWriter` constructor, even though .NET accepts one. The HTML-alternative spool in `MimeStreamReader` therefore opens a `FileStream` and wraps it. The source checks reject string-path readers/writers, so keep that pattern.
+- **`Your project file doesn't list 'win10' as a RuntimeIdentifier` and IDE0006 project-load warnings:** these come from PackageReference restore, not from the C# code. `GmailMobile.csproj` declares `win10-arm`, `win10-x86`, `win10-x64` and their `-aot` variants. After changing or updating that list, close VS, delete only `src\UwpApp\obj`, reopen, run **Restore NuGet packages**, and rebuild; the identifiers are also asserted by the source checks.
 - **ILT0027:** confirm `Properties\Default.rd.xml` exists and its **Build Action is Content**. In the project XML it must be `<Content Include="Properties\Default.rd.xml" />`, not None. Include this file when copying the source to Windows. The directives preserve application metadata for runtime XAML bindings.
 - **Missing `Microsoft.UI.Xaml.Markup`:** this checkout uses `Windows.UI.Xaml` and contains no WinUI package or explicit reference to the missing component. After a clean restore, check that the selected **10.0.16299.0 SDK** is installed. Repair/install that SDK and the UWP workload using the VS 2017 installer if needed; restart VS and rebuild. Do not add modern WinUI packages or a random DLL to this Windows Mobile project. If it persists, run `msbuild src\UwpApp\GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM /v:diag /fl /flp:logfile=uwp-build.log` in the VS 2017 Developer Command Prompt to identify which SDK/target injects the unresolved reference. Its origin has not been reproduced on this macOS host.
 

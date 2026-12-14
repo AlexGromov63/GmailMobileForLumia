@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
@@ -17,6 +18,7 @@ namespace GmailMobile.Views
             _vm = new EmailDetailViewModel();
             _vm.DeleteSucceeded += OnDeleteSucceeded;
             _vm.PageChanged += OnPageChanged;
+            _vm.PropertyChanged += OnViewModelPropertyChanged;
             this.DataContext = _vm;
         }
 
@@ -32,7 +34,14 @@ namespace GmailMobile.Views
             base.OnNavigatedFrom(e);
             _vm.DeleteSucceeded -= OnDeleteSucceeded;
             _vm.PageChanged -= OnPageChanged;
+            _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _ = _vm.CloseAsync();
+        }
+
+        private void OnViewModelPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines))
+                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
         }
 
         private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);

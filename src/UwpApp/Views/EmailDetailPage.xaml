@@ -14,26 +14,63 @@
                        Style="{StaticResource AppPageTitleStyle}"
                        FontSize="24" />
 
-            <StackPanel Margin="0,14,0,0">
-                <TextBlock Text="{Binding SelectedEmail.DisplaySender}"
-                           FontSize="15"
-                           FontWeight="SemiBold"
-                           Foreground="{ThemeResource AppPrimaryTextBrush}"
-                           TextWrapping="Wrap" />
-                <TextBlock Margin="0,3,0,0"
-                           FontSize="12"
-                           Foreground="{ThemeResource AppSecondaryTextBrush}"
-                           TextWrapping="Wrap">
-                    <Run Text="{Binding To, Source={StaticResource Strings}}" /><Run Text=" " /><Run Text="{Binding SelectedEmail.To}" />
-                </TextBlock>
-                <TextBlock Text="{Binding SelectedEmail.DisplayDate}"
-                           Style="{StaticResource AppSecondaryTextStyle}"
-                           Margin="0,3,0,0" />
-            </StackPanel>
+            <!-- Sender card: avatar, identity and recipients, separated from
+                 the message body by a divider with an accent tick. -->
+            <Border Margin="0,14,0,0"
+                    Padding="12,10"
+                    CornerRadius="4"
+                    Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}"
+                    BorderThickness="1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="40"
+                            Height="40"
+                            CornerRadius="20"
+                            Background="{ThemeResource AppAvatarBrush}"
+                            VerticalAlignment="Top">
+                        <TextBlock Text="{Binding AvatarInitial}"
+                                   FontSize="18"
+                                   FontWeight="SemiBold"
+                                   Foreground="{ThemeResource AppAvatarTextBrush}"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,8,0">
+                        <TextBlock Text="{Binding SelectedEmail.DisplaySender}"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   Foreground="{ThemeResource AppPrimaryTextBrush}"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Margin="0,3,0,0"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource AppSecondaryTextBrush}"
+                                   TextWrapping="Wrap"
+                                   Visibility="{Binding SelectedEmail.To, Converter={StaticResource StringVisibilityConverter}}">
+                            <Run Text="{Binding To, Source={StaticResource Strings}}" /><Run Text=" " /><Run Text="{Binding SelectedEmail.To}" />
+                        </TextBlock>
+                    </StackPanel>
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding SelectedEmail.DisplayDate}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               VerticalAlignment="Top" />
+                </Grid>
+            </Border>
 
-            <Border Height="1"
-                    Background="{ThemeResource AppDividerBrush}"
-                    Margin="0,14,0,14" />
+            <Grid Margin="0,14,0,14" Height="2">
+                <Rectangle Fill="{ThemeResource AppDividerBrush}"
+                           Height="1"
+                           VerticalAlignment="Center" />
+                <Rectangle Fill="{ThemeResource SystemControlBackgroundAccentBrush}"
+                           Width="36"
+                           Height="2"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Center" />
+            </Grid>
 
             <ProgressRing IsActive="{Binding IsLoading}"
                           Width="22"
@@ -77,8 +114,11 @@
                 </Grid>
             </Border>
 
-            <TextBlock Text="{Binding PageBody}"
-                       Style="{StaticResource AppBodyTextStyle}" />
+            <!-- Decoded message body: styled lines and links are rebuilt in
+                 code-behind from the view model's body lines. -->
+            <ContentControl x:Name="BodyHost"
+                            HorizontalContentAlignment="Stretch"
+                            HorizontalAlignment="Stretch" />
 
             <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                 <Button Content="{Binding ReaderPrevious, Source={StaticResource Strings}}" Command="{Binding PreviousPageCommand}" />

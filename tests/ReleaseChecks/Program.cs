@@ -11,6 +11,7 @@ using GmailMobile.Localization;
 using GmailMobile.Models;
 using GmailMobile.Services;
 using GmailMobile.ViewModels;
+using GmailMobile.Views;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Windows.Networking.Sockets;
@@ -39,6 +40,7 @@ internal static class Program
         await Check("Composer readiness, failure, retry and success", ComposeCases);
         await Check("Mailbox selection and navigation cancellation", MailboxCases);
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
+        await Check("Body records, links and inert HTML", BodyCases);
         await ApplicationData.Current.TemporaryFolder.DeleteAsync();
         Console.WriteLine("Checks: " + passed + " groups passed; " + failed + " failed.");
         if (failed > 0) Environment.ExitCode = 1;
@@ -68,15 +70,42 @@ internal static class Program
         string root = Path.Combine(Root(), "src/UwpApp");
         foreach (var file in Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories).Where(p => !p.Contains("/obj/") && !p.Contains("/bin/")))
         {
-            var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(file), new CSharpParseOptions(LanguageVersion.CSharp7_3));
+            string source = File.ReadAllText(file);
+            var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp7_3));
             Assert(!tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error), "Syntax: " + file);
+            // UWP has no string-path StreamReader/StreamWriter constructor;
+            // those compile on .NET but fail with CS1503 on Windows.
+            Assert(!Regex.IsMatch(source, @"new\s+StreamReader\s*\(\s*(?!new\s+FileStream\s*\()"),
+                "StreamReader must wrap a FileStream (no UWP string-path constructor): " + file);
+            Assert(!Regex.IsMatch(source, @"new\s+StreamWriter\s*\(\s*"""),
+                "StreamWriter must wrap a Stream (no UWP string-path constructor): " + file);
         }
         XNamespace ms = "http://schemas.microsoft.com/developer/msbuild/2003";
         var project = XDocument.Load(Path.Combine(root, "GmailMobile.csproj"));
+        string runtimeIdentifiers = (string)project.Descendants(ms + "RuntimeIdentifiers").FirstOrDefault() ?? "";
+        Assert(runtimeIdentifiers.Contains("win10-arm") && runtimeIdentifiers.Contains("win10-x86"),
+            "PackageReference restore needs declared UAP runtime identifiers");
         Assert(project.Descendants(ms + "Content").Any(e => (string)e.Attribute("Include") == @"Properties\Default.rd.xml"),
             ".NET Native directives must be Content so they enter the package payload");
         foreach (var item in project.Descendants().Where(e => new[] { "Compile", "Page", "ApplicationDefinition", "AppxManifest", "None" }.Contains(e.Name.LocalName)))
             Assert(File.Exists(Path.Combine(root, item.Attribute("Include").Value.Replace('\\', '/'))), "Missing project file: " + item);
+        // Reverse direction: every shipping source file must actually be in the
+        // project. This is what catches a new view file that code-behind calls.
+        var compiled = new HashSet<string>(project.Descendants(ms + "Compile")
+            .Select(e => ((string)e.Attribute("Include")).Replace('\\', '/')), StringComparer.OrdinalIgnoreCase);
+        var intentionallyExcluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Helpers/EmailParser.cs",    // legacy parser used only by the old test project
+            "Helpers/SimpleJson.cs",     // legacy JSON helper used only by the old test project
+            "Services/OAuthCredentials.cs" // git-ignored local credentials; app uses app passwords
+        };
+        foreach (var file in Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(p => !p.Contains("/obj/") && !p.Contains("/bin/")))
+        {
+            string relative = file.Substring(root.Length + 1).Replace('\\', '/');
+            Assert(compiled.Contains(relative) || intentionallyExcluded.Contains(relative),
+                "Shipping source not in UWP project: " + relative);
+        }
         var xamls = Directory.GetFiles(root, "*.xaml", SearchOption.AllDirectories);
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var keys = new HashSet<string>(xamls.SelectMany(f => XDocument.Load(f).Descendants().Attributes(x + "Key")).Select(a => a.Value));
@@ -88,6 +117,12 @@ internal static class Program
             foreach (Match m in Regex.Matches(text, @"\{Binding (\w+), Source=\{StaticResource Strings\}"))
                 Assert(typeof(AppStrings).GetProperty(m.Groups[1].Value) != null, "Missing string binding: " + m.Groups[1].Value);
         }
+        // SymbolIcon has no FontSize and never scales its glyph, so a fixed
+        // Width or Height clips the icon instead of resizing it.
+        foreach (var path in xamls)
+            foreach (var icon in XDocument.Load(path).Descendants().Where(e => e.Name.LocalName == "SymbolIcon"))
+                Assert(icon.Attribute("Width") == null && icon.Attribute("Height") == null,
+                    "SymbolIcon must size to its glyph, not a fixed box: " + path);
         foreach (var language in new[] { "en", "ru" })
         {
             AppStrings.Current.SetLanguage(language);
@@ -118,24 +153,66 @@ internal static class Program
         }
         finally { Directory.Delete(dir, true); }
     }
+    // The normal presenter path returns a StackPanel whose first child is the
+    // text block for the first body line.
+    private static Windows.UI.Xaml.Controls.TextBlock RenderedText(Windows.UI.Xaml.FrameworkElement root) =>
+        (Windows.UI.Xaml.Controls.TextBlock)((Windows.UI.Xaml.Controls.StackPanel)root).Children[0];
     private static string Octets(string text) => Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(text));
     private static string Part(string content, string type = "text/plain; charset=utf-8", string transfer = "8bit") =>
         "Content-Type: " + type + "\r\nContent-Transfer-Encoding: " + transfer + "\r\n\r\n" + content;
     private static string Multi(params string[] parts) => "Content-Type: multipart/alternative; boundary=B\r\n\r\n--B\r\n" + string.Join("\r\n--B\r\n", parts) + "\r\n--B--\r\n";
+
+    // Decodes a presentation stream exactly like the reader page does: fixed
+    // slices with a holdback for a record that spans a page boundary.
+    private static List<BodyLine> Paged(string stream, int pageSize)
+    {
+        var decoder = new EmailBodyDecoder();
+        var lines = new List<BodyLine>();
+        for (int i = 0; i < stream.Length; i += pageSize)
+        {
+            int take = Math.Min(pageSize, stream.Length - i);
+            foreach (var line in decoder.Decode(stream.Substring(i, take), flush: i + take >= stream.Length))
+                lines.Add(line);
+        }
+        return lines;
+    }
+
+    private static string Text(List<BodyLine> lines)
+    {
+        var text = new StringBuilder();
+        foreach (var line in lines)
+        {
+            if (line.IsBlank) continue;
+            if (line.Rule) { text.Append("────\n"); continue; }
+            foreach (var span in line.Spans) text.Append(span.Text);
+            text.Append('\n');
+        }
+        return text.ToString();
+    }
+
+    private static string SpanText(List<BodyLine> lines, int lineIndex, int spanIndex)
+    {
+        var line = lines[lineIndex];
+        Assert(spanIndex < line.Spans.Count, "Missing span " + lineIndex + "/" + spanIndex);
+        return line.Spans[spanIndex].Text;
+    }
+
     private static Task MimeCases()
     {
         foreach (int chunk in Chunks)
         {
-            Equal("Привет 😀\r\n\r\n", Parse(Part(Octets("Привет 😀")), chunk), "UTF8 chunk " + chunk);
+            Equal("Привет 😀\n", Text(Paged(Parse(Part(Octets("Привет 😀")), chunk), 256)), "UTF8 chunk " + chunk);
             string legacy = Encoding.Latin1.GetString(Encoding.GetEncoding("windows-1251").GetBytes("Привет"));
-            Equal("Привет\r\n\r\n", Parse(Part(legacy, "text/plain; charset=windows-1251"), chunk), "Legacy charset");
-            Equal("Привет\r\n\r\n", Parse(Part("=D0=9F=D1=80=D0=B8=\r\n=D0=B2=D0=B5=D1=82", transfer: "quoted-printable"), chunk), "Quoted printable");
-            Equal("Привет 😀\r\n\r\n", Parse(Part(Convert.ToBase64String(Encoding.UTF8.GetBytes("Привет 😀")), transfer: "base64"), chunk), "Base64");
+            Equal("Привет\n", Text(Paged(Parse(Part(legacy, "text/plain; charset=windows-1251"), chunk), 256)), "Legacy charset");
+            Equal("Привет\n", Text(Paged(Parse(Part("=D0=9F=D1=80=D0=B8=\r\n=D0=B2=D0=B5=D1=82", transfer: "quoted-printable"), chunk), 256)), "Quoted printable");
+            Equal("Привет 😀\n", Text(Paged(Parse(Part(Convert.ToBase64String(Encoding.UTF8.GetBytes("Привет 😀")), transfer: "base64"), chunk), 256)), "Base64");
             string html = Parse(Part("<head>hidden</head><p>A &amp; B</p><!--comment--><script>evil()</script><div>C</div>", "text/html"), chunk);
-            Equal("A & B\nC\n\r\n\r\n", html, "HTML conversion");
-            Equal("plain\r\n\r\n", Parse(Multi(Part("plain"), Part("<b>html</b>", "text/html")), chunk), "Alternative duplication");
+            Assert(!html.Contains("hidden") && !html.Contains("evil(") && !html.Contains("<!--"), "HTML must not leak markup or scripts");
+            Equal("A & B\nC\n", Text(Paged(html, 256)), "HTML conversion");
+            Equal("plain\n", Text(Paged(Parse(Multi(Part("plain"), Part("<b>html</b>", "text/html")), chunk), 256)), "Alternative duplication");
             string longLine = new string('x', 8192) + "--B\r\ncontinued";
-            Assert(Parse(Multi(Part(longLine)), chunk).Contains(longLine), "Mid-line boundary must not truncate");
+            string longOutput = Text(Paged(Parse(Multi(Part(longLine)), chunk), 4096));
+            Assert(longOutput.Contains(new string('x', 8192) + "--B") && longOutput.Contains("continued"), "Mid-line boundary must not truncate");
             string forwarded = Parse(Part(Part("forwarded"), "message/rfc822"), chunk);
             Assert(forwarded.Contains("forwarded"), "Forwarded body missing");
         }
@@ -169,6 +246,10 @@ internal static class Program
             Assert(Parse(Multi(Part(""), Part("<p>fallback</p>", "text/html")), chunk).Contains("fallback"), "Empty alternative blocked readable text");
             Assert(Parse(Multi(Part(" \r\n"), Part("<p>fallback</p>", "text/html")), chunk).Contains("fallback"), "Whitespace alternative blocked readable text");
             Assert(Parse(Multi(Part("!!!", transfer: "base64"), Part("readable")), chunk).Contains("readable"), "Malformed alternative blocked readable text");
+            // Plain text must win even when the HTML representation comes first.
+            Equal("plain\n", Text(Paged(Parse(Multi(Part("<b>html</b>", "text/html"), Part("plain")), chunk), 256)), "HTML-first alternative");
+            string htmlOnly = Text(Paged(Parse(Multi(Part("<p>html only</p>", "text/html")), chunk), 256));
+            Equal("html only\n", htmlOnly, "Single HTML alternative");
         }
         return Task.CompletedTask;
     }
@@ -186,9 +267,12 @@ internal static class Program
         for (int i = 0; i < original.Length; i += 8192) await doc.AppendAsync(original.Skip(i).Take(8192).ToArray(), original.Length);
         Assert(progress.Values.Any(p => p.FirstPage.Length > 0), "Progressive preview missing before finish");
         doc.Finish(); Assert(doc.Complete, "Document incomplete");
-        var reconstructed = new StringBuilder();
-        for (long page = 0; page < doc.Pages; page++) reconstructed.Append(await doc.ReadPageAsync(page));
-        Equal(body + "\r\n\r\n", reconstructed.ToString(), "Exact page reconstruction");
+        var decoder = new EmailBodyDecoder();
+        var decoded = new List<BodyLine>();
+        for (long page = 0; page < doc.Pages; page++)
+            foreach (var line in decoder.Decode(await doc.ReadPageAsync(page), flush: page + 1 >= doc.Pages))
+                decoded.Add(line);
+        Equal(body, SpanText(decoded), "Exact page reconstruction");
         Assert(File.ReadAllBytes(doc.RawPath).SequenceEqual(original), "Original modified");
         string folder = Path.GetDirectoryName(doc.RawPath); await doc.DeleteAsync();
         Assert(!Directory.Exists(folder), "Reader files leaked"); await doc.DeleteAsync();
@@ -322,12 +406,22 @@ internal static class Program
         await Until(() => !vm.IsLoading);
         Assert(!vm.CanRetry && vm.SaveOriginalCommand.CanExecute(null), "Successful retry did not enable files");
         Assert(vm.NextPageCommand.CanExecute(null), "Next page not enabled");
+        int changes = 0;
+        vm.PageChanged += () => changes++;
         vm.NextPageCommand.Execute(null);
-        await Until(() => vm.PageInfo.StartsWith("2 /", StringComparison.Ordinal));
-        Equal(new string('x', 100) + "\r\n\r\n", vm.PageBody, "Reader second page");
+        await Until(() => changes == 1);
+        // The second page carries the remainder of the single long line.
+        string second = SpanText(vm.BodyLines);
+        Assert(second == new string('x', MessageDocument.PageChars + 100 - 8192),
+            "Reader second page (" + second.Length + " chars)");
         vm.PreviousPageCommand.Execute(null);
-        await Until(() => vm.PageInfo.StartsWith("1 /", StringComparison.Ordinal));
+        await Until(() => changes == 2);
         Equal(MessageDocument.PageChars, vm.PageBody.Length, "Reader first page");
+        // Revisiting re-primes the holdback from the previous page, so the
+        // record that started before the boundary is not truncated.
+        vm.NextPageCommand.Execute(null);
+        await Until(() => changes == 3);
+        Assert(SpanText(vm.BodyLines) == new string('x', MessageDocument.PageChars + 100 - 8192), "Reader revisit second page");
         await vm.CloseAsync();
         Assert(!vm.SaveOriginalCommand.CanExecute(null) && !vm.RetryCommand.CanExecute(null), "Closed reader commands enabled");
 
@@ -339,6 +433,211 @@ internal static class Program
         await Task.Delay(120); StreamSocket.DelayMilliseconds = 0; StreamSocket.Replies.Clear();
         Assert(!Directory.GetDirectories(ApplicationData.Current.TemporaryFolder.Path, "reader-*").Any(), "Reader close leaked files");
     }
+    private static string Joined(IEnumerable<BodyLine> lines) =>
+        string.Concat(lines.SelectMany(l => l.Spans).Select(s => s.Text));
+
+    private static string Escape(string text)
+    {
+        var result = new StringBuilder();
+        foreach (char c in text)
+        {
+            if (c >= '\uE000' && c <= '\uE006') result.Append("<").Append((char)('0' + (c - '\uE000'))).Append(">");
+            else if (c == '\r') result.Append("\\r");
+            else if (c == '\n') result.Append("\\n");
+            else result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    // Lines may break at page boundaries; the characters themselves must
+    // always reassemble in order.
+    private static string SpanText(IEnumerable<BodyLine> lines) => Joined(lines);
+
+    private static async Task BodyCases()
+    {
+        string html = Part("<p>Hello <b>bold</b> &amp; <i>italic</i></p>" +
+            "<p>Visit <a href=\"https://example.com/x?a=1&amp;b=2\">our site</a>," +
+            " mail <a href=\"mailto:a@example.com\">a@example.com</a>," +
+            " or <a href=\"javascript:alert(1)\">click</a>.</p>" +
+            "<script>alert(1)</script><img src=\"http://evil.example/x.png\" alt=\"logo\" onerror=\"evil()\">" +
+            "<ul><li>one</li><li>two</li></ul><ol><li>first</li></ol>" +
+            "<blockquote><p>quoted text</p></blockquote><hr><pre>x  y</pre>", "text/html");
+        string expected = null;
+        foreach (int chunk in Chunks)
+        {
+            string text = Text(Paged(Parse(html, chunk), 128));
+            if (expected == null) expected = text;
+            Equal(expected, text, "HTML chunk invariance " + chunk);
+        }
+        Assert(expected.Contains("Hello bold & italic"), "HTML text lost");
+        Assert(!expected.Contains("alert") && !expected.Contains("evil"), "HTML scripts or handlers leaked");
+        Assert(!expected.Contains("<"), "HTML markup leaked");
+        Assert(expected.Contains("[image: logo]"), "Image placeholder missing");
+        Assert(expected.Contains("x  y"), "Preformatted spacing lost");
+        var lines = Paged(Parse(html, 64), 200);
+        var all = lines.SelectMany(l => l.Spans).ToList();
+        Assert(all.Any(s => s.Link == "https://example.com/x?a=1&b=2" && s.Text == "our site"), "Anchor link missing");
+        Assert(all.Any(s => s.Link == "mailto:a@example.com" && s.Text == "a@example.com"), "Mailto anchor missing");
+        Assert(all.Any(s => s.IsImage && s.ImageAlt == "logo"), "Image alt text not recorded");
+        Assert(!all.Any(s => s.Link != null && s.Link.IndexOf("javascript", StringComparison.OrdinalIgnoreCase) >= 0), "Script link survived");
+        Assert(!all.Any(s => s.Link != null && s.Link.Contains("evil.example")), "Remote image link survived");
+        // A page boundary may separate a marker from its item text, so check
+        // the marker span itself rather than its physical line.
+        Assert(all.Any(s => s.Text == "\u2022" && s.MarkerLevel == 0), "List bullet missing");
+        Assert(all.Any(s => s.Text == "1." && s.MarkerLevel == 0), "Ordered list numbering missing");
+        Assert(lines.Any(l => l.QuoteDepth > 0 && l.Spans.Any(s => s.Text.Contains("quoted"))), "Quote depth missing");
+        Assert(lines.Any(l => l.Rule), "Rule missing");
+
+        // Plain-text linkification: bracketed URLs, addresses and legitimate text.
+        var mixed = TextLinkifier.Build("See <https://example.com/a>. Mail Bob <bob@example.com> or https://x.io/p1, done.");
+        Assert(mixed.Any(s => s.Link == "https://example.com/a" && s.Text == "https://example.com/a"), "Bracketed URL missing");
+        Assert(mixed.Any(s => s.Link == "mailto:bob@example.com" && s.Text == "bob@example.com"), "Bracketed address missing");
+        Assert(mixed.Any(s => s.Link == "https://x.io/p1" && s.Text == "https://x.io/p1"), "Bare URL missing");
+        var preserved = TextLinkifier.Build("1 < 2 and 3 > 2 <unknown> <a b>");
+        Assert(preserved.All(s => s.Link == null) && JoinedToText(preserved) == "1 < 2 and 3 > 2 <unknown> <a b>", "Brackets not preserved");
+        var punctuation = TextLinkifier.Build("Visit https://x.io/p1.");
+        Assert(punctuation.Any(s => s.Link == "https://x.io/p1") && JoinedToText(punctuation) == "Visit https://x.io/p1.", "Trailing punctuation mis-split");
+        var wrapped = TextLinkifier.Build("Mail a@example.com directly");
+        Assert(wrapped.Any(s => s.Link == "mailto:a@example.com" && s.Text == "a@example.com"), "Bare address missing");
+
+        // Records reassemble exactly when a page boundary cuts them anywhere.
+        string stream = Parse(Part("<p>" + new string('w', 5000) + "&amp; tail</p>", "text/html"), 65536);
+        string reference = Text(Paged(stream, 100000));
+        Assert(reference.Contains("w& tail"), "Long HTML record lost");
+        foreach (int size in new[] { 1, 7, 64, 1000, 4096, 9000, 16000 })
+            Equal(reference, Text(Paged(stream, size)), "Page split at " + size);
+
+        // Email content containing framing characters cannot forge records.
+        string framing = Parse(Part(Octets("\uE001fake record\uE003 tail")), 64);
+        string framed = Joined(Paged(framing, 97));
+        Assert(framed.Contains("\uE001fake record\uE003 tail"), "Framing characters not preserved: " + Escape(framed));
+
+        // A literal '<' that does not begin a tag is text, not markup.
+        foreach (string chunked in new[] { "1 < 2 and 3 > 2", "I <3 you", "a < b > c" })
+            Equal(chunked + "\n", Text(Paged(Parse(Part("<p>" + chunked + "</p>", "text/html"), 1), 128)),
+                "Literal less-than lost: " + chunked);
+
+        // Script/style skipping cannot be bypassed with a slash.
+        string skipped = Text(Paged(Parse(Part(
+            "<script/>evil()</script><script/src=x>bad()</script><style/>css{}</style><p>ok</p>", "text/html"), 1), 128));
+        Assert(!skipped.Contains("evil") && !skipped.Contains("bad") && !skipped.Contains("css{"),
+            "Script or style content leaked: " + Escape(skipped));
+        Assert(skipped.Contains("ok"), "Text after skipped elements lost");
+
+        // "--!>" is a valid comment terminator; it must not hide the message.
+        string afterComment = Text(Paged(Parse(Part("<!-- hidden --!><p>visible</p>", "text/html"), 1), 128));
+        Assert(!afterComment.Contains("hidden") && afterComment.Contains("visible"), "Comment terminator mishandled");
+
+        // A surrogate pair at the 8192-code-unit record boundary must survive.
+        string emojiLine = new string('a', BodyStream.MaxRecordChars - 1) + "😀" + "b";
+        Equal(emojiLine + "\n", Text(Paged(Parse(Part(Octets(emojiLine)), 7), 1000)), "Plain emoji at record boundary");
+        Equal(emojiLine + "\n", Text(Paged(Parse(Part(Octets("<p>" + emojiLine + "</p>"), "text/html"), 7), 1000)),
+            "HTML emoji at record boundary");
+
+        // Over-long URLs stay plain instead of becoming a truncated link.
+        string longUrl = "https://" + new string('a', 3000);
+        Assert(TextLinkifier.Build(longUrl).All(s => s.Link == null), "Over-long URL was linked to a prefix");
+        string normalUrl = "https://example.com/" + new string('b', 1000);
+        Assert(TextLinkifier.Build(normalUrl).Any(s => s.Link == normalUrl), "Long but valid URL was not linked");
+        Assert(Paged(Parse(Part(longUrl), 64), 4096).SelectMany(l => l.Spans).All(s => s.Link == null),
+            "Over-long URL survived the converter as a link");
+        string enormousUrl = "https://" + new string('d', 9000);
+        var enormousLines = Paged(Parse(Part(enormousUrl), 7), 999);
+        Assert(enormousLines.SelectMany(l => l.Spans).All(s => s.Link == null),
+            "URL longer than a record was linked to a truncated prefix");
+        Equal(enormousUrl, Joined(enormousLines), "Enormous URL text lost");
+
+        // A URL that crosses the forced record boundary is kept whole.
+        string crossing = new string('x', BodyStream.MaxRecordChars - 12) + " " + normalUrl;
+        var crossingLines = Paged(Parse(Part(crossing), 1), 777);
+        Assert(crossingLines.SelectMany(l => l.Spans).Any(s => s.Link == normalUrl && s.Text == normalUrl),
+            "URL crossing a forced boundary was split");
+        Equal(crossing, Joined(crossingLines), "Forced boundary lost text");
+
+        // Consecutive <br> elements must leave a blank line.
+        var brLines = Paged(Parse(Part("<p>a<br><br>b</p>", "text/html"), 64), 128);
+        int first = brLines.FindIndex(l => l.Spans.Any(s => s.Text == "a"));
+        Assert(first >= 0 && first + 2 < brLines.Count && brLines[first + 1].IsBlank &&
+            brLines[first + 2].Spans.Any(s => s.Text == "b"), "Consecutive <br> lost the blank line");
+
+        // Nested identical tags keep the outer style after the inner closes.
+        var nested = Paged(Parse(Part("<p><b><b>x</b>y</b></p>", "text/html"), 7), 256);
+        Assert(nested.SelectMany(l => l.Spans).Any(s => s.Text == "x" && s.Bold), "Nested bold inner text");
+        Assert(nested.SelectMany(l => l.Spans).Any(s => s.Text == "y" && s.Bold), "Nested bold outer text lost");
+
+        // Flags are parsed in order: list markers and image payloads must not
+        // be confused with letters inside a link target or base64 alt text.
+        var markerLink = Paged(Parse(Part("<ul><li><a href=\"https://example.com/l\">item</a></li></ul>",
+            "text/html"), 7), 512).SelectMany(l => l.Spans).ToList();
+        Assert(markerLink.Any(s => s.Text == "item" && s.Link == "https://example.com/l"), "Marker plus link lost the link");
+        Assert(markerLink.Any(s => s.Text == "\u2022" && s.MarkerLevel == 0), "Marker plus link lost the marker");
+        var linkedImage = Paged(Parse(Part("<a href=\"https://example.com/i\"><img alt=\"pic\"></a>",
+            "text/html"), 7), 512).SelectMany(l => l.Spans).ToList();
+        Assert(linkedImage.Any(s => s.IsImage && s.ImageAlt == "pic" && s.Link == "https://example.com/i"),
+            "Image inside a link lost its alt text or target");
+
+        // The presenter localizes image placeholders when it renders, so a
+        // language switch never needs to re-parse or rewrite the message.
+        AppStrings.Current.SetLanguage("ru");
+        var imageLine = new BodyLine();
+        imageLine.Spans.Add(new BodySpan { Text = "stale label", IsImage = true, ImageAlt = "pic" });
+        var imageBlock = RenderedText(EmailBodyPresenter.Build(new[] { imageLine }));
+        string expectedImage = string.Format(AppStrings.Current.Culture, AppStrings.Current.ReaderInlineImage, "pic");
+        Assert(imageBlock.Inlines.Count == 1 && imageBlock.Inlines[0] is Windows.UI.Xaml.Documents.Run imageRun &&
+            imageRun.Text == expectedImage, "Image placeholder was not localized at render time");
+        AppStrings.Current.SetLanguage("en");
+        var imageOnlyLine = new BodyLine();
+        imageOnlyLine.Spans.Add(new BodySpan { Text = "", IsImage = true, ImageAlt = "" });
+        var imageOnlyBlock = RenderedText(EmailBodyPresenter.Build(new[] { imageOnlyLine }));
+        Assert(((Windows.UI.Xaml.Documents.Run)imageOnlyBlock.Inlines[0]).Text == AppStrings.Current.ReaderInlineImageOnly,
+            "Image without alt text lost its localized fallback");
+
+        // Adjacent same-format fragments become one Run, and link fragments
+        // share one Hyperlink without losing their individual styles.
+        var plainLine = new BodyLine();
+        plainLine.Spans.Add(new BodySpan { Text = "one" });
+        plainLine.Spans.Add(new BodySpan { Text = "two" });
+        var plainBlock = RenderedText(EmailBodyPresenter.Build(new[] { plainLine }));
+        Assert(plainBlock.Inlines.Count == 1 && ((Windows.UI.Xaml.Documents.Run)plainBlock.Inlines[0]).Text == "onetwo",
+            "Identical fragments were not coalesced");
+        var styledLine = new BodyLine();
+        styledLine.Spans.Add(new BodySpan { Text = "bo", Bold = true, Link = "https://example.com/s" });
+        styledLine.Spans.Add(new BodySpan { Text = "ld", Italic = true, Link = "https://example.com/s" });
+        var styledBlock = RenderedText(EmailBodyPresenter.Build(new[] { styledLine }));
+        var hyperlink = styledBlock.Inlines.Count == 1 ? styledBlock.Inlines[0] as Windows.UI.Xaml.Documents.Hyperlink : null;
+        Assert(hyperlink != null && hyperlink.Inlines.Count == 2, "Link fragments were not grouped into one Hyperlink");
+        Assert(((Windows.UI.Xaml.Documents.Run)hyperlink.Inlines[1]).FontStyle == Windows.UI.Text.FontStyle.Italic,
+            "Link fragment style was lost");
+
+        // A pathological page falls back to one selectable text block instead
+        // of allocating thousands of XAML elements on a 1 GB phone.
+        var huge = new List<BodyLine>();
+        for (int i = 0; i < 4000; i++)
+        {
+            var item = new BodyLine();
+            item.Spans.Add(new BodySpan { Text = "x" });
+            huge.Add(item);
+        }
+        Assert(EmailBodyPresenter.Build(huge) is Windows.UI.Xaml.Controls.TextBlock, "Pathological page did not fall back to plain text");
+
+        // End-to-end: an HTML message renders styled lines in the reader.
+        await SignIn();
+        string htmlBody = Part("<html><body><p>Rendered <b>bold</b> body</p>" +
+            "<a href=\"https://example.com/link\">link</a></body></html>", "text/html");
+        Reply(Open() + Fetch(htmlBody) + "A3 OK fetched\r\n");
+        var email = new Email { Id = "INBOX:7:9", Body = "preview", IsRead = true };
+        var vm = new EmailDetailViewModel();
+        await vm.OpenAsync(email);
+        await Until(() => !vm.IsLoading);
+        Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Text == "bold" && s.Bold), "Reader HTML bold missing");
+        Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Link == "https://example.com/link"), "Reader HTML link missing");
+        Assert(vm.BodyLines.SelectMany(l => l.Spans).All(s => !s.Text.Contains("<html")), "Reader HTML markup leaked");
+        await vm.CloseAsync();
+        StreamSocket.Replies.Clear();
+    }
+
+    private static string JoinedToText(List<BodySpan> spans) => string.Concat(spans.Select(s => s.Text));
+
     private static async Task Until(Func<bool> condition)
     {
         for (int i = 0; i < 200 && !condition(); i++) await Task.Delay(10);

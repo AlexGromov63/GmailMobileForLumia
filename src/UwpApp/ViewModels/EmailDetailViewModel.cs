@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
@@ -24,8 +25,21 @@ namespace GmailMobile.ViewModels
         private bool closed, busy, markingStarted, canRetry;
         private int generation, markGeneration;
         private long page, availablePages = 1;
+        private EmailBodyDecoder bodyDecoder = new EmailBodyDecoder();
+        private static readonly BodyLine[] NoLines = new BodyLine[0];
         public Email SelectedEmail { get; private set; }
         public string PageBody { get; private set; }
+        public IReadOnlyList<BodyLine> BodyLines { get; private set; } = NoLines;
+        public string AvatarInitial
+        {
+            get
+            {
+                string name = SelectedEmail?.DisplaySender ?? "";
+                foreach (char c in name)
+                    if (char.IsLetterOrDigit(c)) return char.ToUpperInvariant(c).ToString();
+                return "?";
+            }
+        }
         public string PageInfo => (page + 1) + " / " + availablePages + (IsLoading ? "+" : "");
         public string LoadStatus { get; private set; }
         public string LastError { get; private set; }
@@ -55,8 +69,8 @@ namespace GmailMobile.ViewModels
         public EmailDetailViewModel()
         {
             AppStrings.Current.LanguageChanged += OnLanguageChanged;
-            NextPageCommand = new RelayCommand(async () => await ChangePageAsync(1), () => !closed && !busy && page + 1 < availablePages);
-            PreviousPageCommand = new RelayCommand(async () => await ChangePageAsync(-1), () => !closed && !busy && page > 0);
+            NextPageCommand = new RelayCommand(async () => await ChangePageAsync(1), () => !closed && !busy && !IsLoading && page + 1 < availablePages);
+            PreviousPageCommand = new RelayCommand(async () => await ChangePageAsync(-1), () => !closed && !busy && !IsLoading && page > 0);
             SaveOriginalCommand = new RelayCommand(async () => await SaveAsync(null), () => CanUseFiles);
             SaveAttachmentCommand = new RelayCommand(async () => await SaveAsync(SelectedAttachment), () => CanUseFiles && SelectedAttachment != null);
             OpenAttachmentCommand = new RelayCommand(async () => await OpenAttachmentAsync(), () => CanUseFiles && SelectedAttachment != null);
@@ -69,9 +83,21 @@ namespace GmailMobile.ViewModels
         {
             SelectedEmail = preview;
             Notify(nameof(SelectedEmail));
-            PageBody = preview.Body;
-            Notify(nameof(PageBody));
+            Notify(nameof(AvatarInitial));
+            bodyDecoder.Reset();
+            SetPage(preview.Body, flush: true);
             return StartAsync();
+        }
+
+        // Raw page text stays available for diagnostics; the decoded lines are
+        // what the reader page actually displays.
+        private void SetPage(string raw, bool flush)
+        {
+            PageBody = raw;
+            BodyLines = bodyDecoder.Decode(raw ?? "", flush);
+            Notify(nameof(PageBody));
+            Notify(nameof(BodyLines));
+            Notify(nameof(PageInfo));
         }
         private Task StartAsync()
         {
@@ -87,6 +113,7 @@ namespace GmailMobile.ViewModels
             LastError = null;
             LoadStatus = AppStrings.Current.ReaderLoading;
             page = 0; availablePages = 1;
+            bodyDecoder.Reset();
             Attachments.Clear(); SelectedAttachment = null;
             Notify(nameof(HasAttachments));
             Update();
@@ -107,7 +134,10 @@ namespace GmailMobile.ViewModels
                     availablePages = Math.Max(1, (p.Characters + MessageDocument.PageChars - 1) / MessageDocument.PageChars);
                     if (page == 0 && !string.IsNullOrEmpty(p.FirstPage) && PageBody != p.FirstPage)
                     {
-                        PageBody = p.FirstPage; Notify(nameof(PageBody));
+                        // Each preview is the complete first page from offset
+                        // zero, not a continuation of the previous snapshot.
+                        bodyDecoder.Reset();
+                        SetPage(p.FirstPage, flush: false);
                         BeginMarkRead();
                     }
                     LoadStatus = AppStrings.Current.ReaderLoading + " " + (p.Downloaded / 1024) + " / " + (p.Total / 1024) + " " + AppStrings.Current.ReaderKiB;
@@ -121,9 +151,17 @@ namespace GmailMobile.ViewModels
                 Notify(nameof(HasAttachments));
                 LastError = document.Notice;
                 await fileGate.WaitAsync(token);
-                try { PageBody = await document.ReadPageAsync(page); }
+                try
+                {
+                    // The decoder restarts with the completed file: records are
+                    // self-contained, so any page decodes on its own.
+                    bodyDecoder.Reset();
+                    SetPage(await document.ReadPageAsync(page), flush: page + 1 >= availablePages);
+                    // The preview placeholder has been replaced by the final
+                    // first page; keep the scroll position at the top.
+                    PageChanged?.Invoke();
+                }
                 finally { fileGate.Release(); }
-                Notify(nameof(PageBody));
                 BeginMarkRead();
                 LoadStatus = "";
             }
@@ -140,6 +178,9 @@ namespace GmailMobile.ViewModels
             SelectedEmail?.RefreshLanguage();
             // Attachment rows format their size with the active culture.
             foreach (var attachment in Attachments) attachment.NotifyDisplayNameChanged();
+            // The avatar and image placeholders are localized at render time.
+            Notify(nameof(AvatarInitial));
+            Notify(nameof(BodyLines));
         }
         private void BeginMarkRead()
         {
@@ -165,14 +206,33 @@ namespace GmailMobile.ViewModels
         private async Task ChangePageAsync(int direction)
         {
             long target = page + direction;
-            if (closed || busy || document == null || target < 0 || target >= availablePages) return;
+            if (closed || busy || IsLoading || document == null || target < 0 || target >= availablePages) return;
             busy = true; UpdateCommands();
             await fileGate.WaitAsync();
             try
             {
-                PageBody = await document.ReadPageAsync(target);
+                // Decode into temporary state. A failed read must not advance
+                // the page number or corrupt the shared holdback.
+                var decoder = bodyDecoder;
+                if (direction < 0)
+                {
+                    // Moving backwards re-reads a complete page. Its first
+                    // record may have started on the previous page, so prime
+                    // the holdback from that page before decoding the target.
+                    decoder = new EmailBodyDecoder();
+                    if (target > 0)
+                        decoder.Decode(await document.ReadPageAsync(target - 1), flush: false);
+                }
+                string raw = await document.ReadPageAsync(target);
+                var lines = decoder.Decode(raw, flush: target + 1 >= availablePages && document.Complete);
+
+                bodyDecoder = decoder;
                 page = target;
-                Notify(nameof(PageBody)); Notify(nameof(PageInfo));
+                PageBody = raw;
+                BodyLines = lines;
+                Notify(nameof(PageBody));
+                Notify(nameof(BodyLines));
+                Notify(nameof(PageInfo));
                 PageChanged?.Invoke();
             }
             catch (Exception ex) { LastError = ex.Message; Notify(nameof(LastError)); }

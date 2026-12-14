@@ -173,5 +173,125 @@ namespace Windows.System
     public static class Launcher
     {
         public static Task<bool> LaunchFileAsync(Windows.Storage.StorageFile file, LauncherOptions options) => Task.FromResult(false);
+        public static Task<bool> LaunchUriAsync(Uri uri) => Task.FromResult(true);
+    }
+}
+namespace Windows.UI
+{
+    // Only the parts of XAML that the body presenter touches are modelled, so
+    // the presenter is compiled for real instead of being syntax-parsed only.
+    public static class Colors { public static Color Gray => new Color(); }
+}
+namespace Windows.UI.Text
+{
+    public enum FontStyle { Normal, Oblique, Italic }
+    public enum TextDecorations { None, Underline, Strikethrough }
+    public struct FontWeight { }
+    public static class FontWeights
+    {
+        public static FontWeight Normal => new FontWeight();
+        public static FontWeight SemiBold => new FontWeight();
+    }
+}
+namespace Windows.UI.Xaml
+{
+    public delegate void RoutedEventHandler(object sender, RoutedEventArgs e);
+    public class RoutedEventArgs : EventArgs { }
+    public class DependencyObject { }
+    public class UIElement : DependencyObject { }
+    public class FrameworkElement : UIElement
+    {
+        public Thickness Margin { get; set; }
+        public double Width { get; set; }
+        public double Height { get; set; }
+    }
+    public struct Thickness
+    {
+        public Thickness(double uniform) { }
+        public Thickness(double left, double top, double right, double bottom) { }
+    }
+    public enum LineStackingStrategy { BlockLineHeight, MaxHeight }
+    public enum TextWrapping { NoWrap, Wrap, WrapWholeWords }
+    public class ResourceDictionary
+    {
+        private readonly Dictionary<object, object> values = new Dictionary<object, object>();
+        public object this[object key] { get => values.TryGetValue(key, out object value) ? value : null; set => values[key] = value; }
+    }
+    public class Application
+    {
+        public static Application Current { get; } = new Application();
+        public ResourceDictionary Resources { get; } = new ResourceDictionary();
+    }
+}
+namespace Windows.UI.Xaml.Media
+{
+    public class FontFamily { public FontFamily(string familyName) { } }
+}
+namespace Windows.UI.Xaml.Controls
+{
+    public class UIElementCollection : global::System.Collections.Generic.IEnumerable<Windows.UI.Xaml.UIElement>
+    {
+        private readonly global::System.Collections.Generic.List<Windows.UI.Xaml.UIElement> items = new global::System.Collections.Generic.List<Windows.UI.Xaml.UIElement>();
+        public void Add(Windows.UI.Xaml.UIElement element) => items.Add(element);
+        public int Count => items.Count;
+        public Windows.UI.Xaml.UIElement this[int index] => items[index];
+        public global::System.Collections.Generic.IEnumerator<Windows.UI.Xaml.UIElement> GetEnumerator() => items.GetEnumerator();
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
+    }
+    public class StackPanel : Windows.UI.Xaml.FrameworkElement
+    {
+        public UIElementCollection Children { get; } = new UIElementCollection();
+    }
+    public class Border : Windows.UI.Xaml.FrameworkElement
+    {
+        public Windows.UI.Xaml.Media.Brush Background { get; set; }
+        public Windows.UI.Xaml.Media.Brush BorderBrush { get; set; }
+        public Thickness BorderThickness { get; set; }
+        public Thickness Padding { get; set; }
+        public Windows.UI.Xaml.UIElement Child { get; set; }
+    }
+    public class TextBlock : Windows.UI.Xaml.FrameworkElement
+    {
+        public string Text { get; set; }
+        public double FontSize { get; set; }
+        public double LineHeight { get; set; }
+        public Windows.UI.Xaml.LineStackingStrategy LineStackingStrategy { get; set; }
+        public Windows.UI.Xaml.TextWrapping TextWrapping { get; set; }
+        public bool IsTextSelectionEnabled { get; set; }
+        public Windows.UI.Xaml.Media.Brush Foreground { get; set; }
+        public Windows.UI.Xaml.Documents.InlineCollection Inlines { get; } = new Windows.UI.Xaml.Documents.InlineCollection();
+    }
+}
+namespace Windows.UI.Xaml.Documents
+{
+    public class Inline : Windows.UI.Xaml.DependencyObject { }
+    public class InlineCollection : global::System.Collections.Generic.IEnumerable<Inline>
+    {
+        private readonly global::System.Collections.Generic.List<Inline> items = new global::System.Collections.Generic.List<Inline>();
+        public void Add(Inline inline) => items.Add(inline);
+        public int Count => items.Count;
+        public Inline this[int index] => items[index];
+        public global::System.Collections.Generic.IEnumerator<Inline> GetEnumerator() => items.GetEnumerator();
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
+    }
+    public class Run : Inline
+    {
+        public string Text { get; set; }
+        public Windows.UI.Xaml.Media.Brush Foreground { get; set; }
+        public Windows.UI.Text.FontWeight FontWeight { get; set; }
+        public Windows.UI.Text.FontStyle FontStyle { get; set; }
+        public Windows.UI.Text.TextDecorations TextDecorations { get; set; }
+        public double FontSize { get; set; }
+        public Windows.UI.Xaml.Media.FontFamily FontFamily { get; set; }
+    }
+    public class Hyperlink : Inline
+    {
+        public Windows.UI.Xaml.Media.Brush Foreground { get; set; }
+        public Windows.UI.Text.TextDecorations TextDecorations { get; set; }
+        public InlineCollection Inlines { get; } = new InlineCollection();
+        // Modelled as a real event; the check program never raises it.
+#pragma warning disable 67
+        public event Windows.UI.Xaml.RoutedEventHandler Click;
+#pragma warning restore 67
     }
 }

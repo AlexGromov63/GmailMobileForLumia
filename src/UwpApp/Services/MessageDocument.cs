@@ -19,6 +19,10 @@ namespace GmailMobile.Services
     internal sealed class MessageDocument
     {
         internal const int PageChars = 16000;
+        // Presentation records add framing and style overhead to every line.
+        // Bound the generated body independently of the 64 MiB source limit so
+        // a pathological message cannot exhaust a 1 GB phone's storage.
+        private const long MaxPresentationChars = 32L * 1024 * 1024;
         private StorageFolder folder;
         private FileStream raw, text;
         private StreamWriter writer;
@@ -29,7 +33,7 @@ namespace GmailMobile.Services
         private CancellationToken cancellation;
         private IProgress<ReaderProgress> progress;
         private long characters, downloaded, total;
-        private bool parserFailed, disposed;
+        private bool parserFailed, disposed, presentationCapped;
         internal bool Complete { get; private set; }
         internal string Notice { get; private set; }
         internal IReadOnlyList<MessageAttachment> Attachments => attachments;
@@ -56,6 +60,15 @@ namespace GmailMobile.Services
         private void WriteText(string value)
         {
             cancellation.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(value) || presentationCapped) return;
+            if (characters + value.Length > MaxPresentationChars)
+            {
+                // Drop the whole record rather than truncating it mid-record,
+                // then show a plain-text notice. The original message file is
+                // untouched and remains available through Save original.
+                presentationCapped = true;
+                value = "\n" + AppStrings.Current.MessageTruncated + "\n";
+            }
             writer.Write(value);
             characters += value.Length;
             int remaining = PageChars + 1 - firstPage.Length;

@@ -67,7 +67,7 @@
 - [x] Ensure disabled commands cannot execute.
 - [x] Refresh cached localized message properties without network access.
 - [x] Verify reader retry, page commands, cancellation and close.
-- [x] Complete all 14 final check groups with no failures and validate whitespace.
+- [x] Complete all 15 final check groups with no failures and validate whitespace.
 
 ## Certificate and build changes
 
@@ -94,7 +94,7 @@
 - [x] Add a source-check assertion for the runtime-directive Content item.
 - [x] Confirm the repository has no explicit Microsoft.UI.Xaml.Markup/WinUI dependency.
 - [x] Update documentation with clean restore, SDK repair and diagnostic logging steps.
-- [x] Verify NuGet dependency-group selection, project configuration and all 14 functionality/source check groups.
+- [x] Verify NuGet dependency-group selection, project configuration and all 15 functionality/source check groups.
 - [ ] Confirm a full NuGet restore and SDK reference resolution on Windows; the download attempt here could not complete.
 
 ## Native Release x86 crash
@@ -127,17 +127,20 @@
 
 ## HTML email rendering and link display
 
-**Status:** pending; last remaining application fix requested by the user. Do not implement as part of this documentation update.
+**Status:** implemented; all 15 portable/source check groups pass. Phone acceptance still requires opening real HTML, multipart and long messages on the Lumia/Release ARM build.
 
-- [ ] Fix HTML email presentation and links as a self-contained reader task ready for final integration.
+- [x] Choose one body representation for each message (plain text when a plain alternative exists, otherwise HTML) and never show both.
+- [x] Convert HTML into inert styled line records: headings, bold/italic/underline/monospace, lists, quotes, rules, tables, preformatted text and image placeholders.
+- [x] Keep every record self-contained so a 16,000-character page decodes without the previous page.
+- [x] Turn HTML anchors and plain-text URLs, addresses and `<angle-bracketed>` links into clickable, styled links; keep ordinary bracket text.
+- [x] Open only `http(s)` and `mailto` targets; drop scripts, event handlers and remote image loading.
+- [x] Preserve progressive first page, paging, cancel/retry, attachments, Save original and 64 MiB streaming limits.
+- [x] Show the formatted body in the reader with a subject/sender header card and a separated body area.
+- [x] Add portable checks for chunk invariance, 1/7/64/1000/4096/9000/16000-char page splits, framing-character escaping, link sanitizing, malformed markup, surrogate-pair boundaries, over-long URLs, HTML-first alternatives and end-to-end reader rendering.
+- [ ] Open a real HTML-only message, a multipart/alternative message, a long HTML message and a plain-text message with bracketed URLs on the phone in Release ARM; confirm formatting, link opening and paging.
 
-Reported behavior: HTML email is displayed as plain text, and some links are shown literally in angle brackets, for example `<https://example.com>`. Determine whether these cases come from the HTML renderer/converter or from choosing a plain-text MIME alternative before selecting the implementation.
+## Folder icons and language row layout
 
-Acceptance criteria:
-
-- HTML-only and multipart/alternative messages display the intended readable formatting instead of exposing markup or flattening every message to plain text. Show one body representation without duplicates.
-- Links have readable labels and can open the correct destination. Handle HTML anchors and plain-text URLs in angle brackets; preserve legitimate angle-bracket text and email addresses rather than removing brackets indiscriminately.
-- Decode MIME transfer encodings, character sets and HTML entities correctly before presentation. Preserve ordinary plain-text message content.
-- Preserve progressive loading, paging, cancellation/retry, attachment handling, Save original and low-memory Windows 10 Mobile compatibility.
-- Keep message rendering inert: email scripts must not execute and remote content must not load automatically.
-- Verify representative affected messages, HTML-only mail, multipart alternatives, long messages, and plain-text messages with bracketed URLs in the supported Windows desktop/phone configurations.
+- [x] Stop pinning `SymbolIcon` to a fixed 16/20/22 px box: it has no font size and never scales its glyph, so the folder picker (Inbox, Sent, Drafts, Trash), the Gmail category strip and the appearance row clipped their icons.
+- [x] Align the English/Russian rows: one shared left edge for the radio glyph, label and divider; vertically centred labels; full-width divider inside the card; accessible names from the active language.
+- [x] Add a source check that rejects fixed-size `SymbolIcon` elements so the clipping cannot regress.
