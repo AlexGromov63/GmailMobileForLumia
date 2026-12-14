@@ -14,6 +14,8 @@ namespace GmailMobile.Services
         public string Name { get; internal set; }
         public long Size { get; internal set; }
         internal string Path { get; set; }
+        internal string ContentId { get; set; }
+        internal string MediaType { get; set; }
 
         public string DisplayName => Name + " \u2014 " + FormatSize(Size);
 
@@ -41,13 +43,12 @@ namespace GmailMobile.Services
             internal int Selected = -1;
             internal int TextChild = -1;
             internal bool TextHtml;
-            // An HTML representation of a multipart/alternative held until the
-            // frame closes or a plain-text sibling wins.
-            internal Spool PendingHtml;
+            // The less preferred representation is held until the frame closes
+            // or a readable preferred sibling wins.
+            internal Spool PendingFallback;
         }
 
-        // Spools one HTML alternative to disk so a later text/plain sibling
-        // can still take priority without buffering the whole part in memory.
+        // Spools a fallback alternative to disk without buffering the whole part.
         private sealed class Spool : IDisposable
         {
             internal readonly int Child;
@@ -112,15 +113,16 @@ namespace GmailMobile.Services
         private readonly List<MessageAttachment> attachments;
         private readonly CancellationToken cancellation;
         private readonly int depth;
+        private readonly bool preferHtml;
         private bool readingHeaders = true, lineStart = true, boundaryLineStart = true, lastByteWasNewline = true, disposed;
         private Body body;
         private bool failedPart;
 
         internal MimeStreamReader(string directory, Action<string> write, Action<string> warn,
-            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0)
+            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0, bool preferHtml = false)
         {
             this.directory = directory; this.write = write; this.warn = warn;
-            this.attachments = attachments; this.cancellation = cancellation; this.depth = depth;
+            this.attachments = attachments; this.cancellation = cancellation; this.depth = depth; this.preferHtml = preferHtml;
         }
         internal void Feed(byte[] bytes, int count)
         {
@@ -282,10 +284,10 @@ namespace GmailMobile.Services
                 if (frame.Alternative && frame.Selected < 0)
                 {
                     // A plain-text sibling won; the held HTML is not needed.
-                    if (frame.PendingHtml != null)
+                    if (frame.PendingFallback != null)
                     {
-                        frame.PendingHtml.Discard();
-                        frame.PendingHtml = null;
+                        frame.PendingFallback.Discard();
+                        frame.PendingFallback = null;
                     }
                     frame.Selected = frame.Child;
                 }
@@ -298,9 +300,9 @@ namespace GmailMobile.Services
             for (int i = frames.Count - 1; i >= from; i--)
             {
                 var frame = frames[i];
-                var spool = frame.PendingHtml;
+                var spool = frame.PendingFallback;
                 if (spool == null) continue;
-                frame.PendingHtml = null;
+                frame.PendingFallback = null;
                 if (frame.Selected >= 0)
                 {
                     spool.Discard();
@@ -329,10 +331,10 @@ namespace GmailMobile.Services
                 // later representation. If HTML is already held, keep that
                 // first representation instead of emitting both.
                 var parent = frames[frames.Count - 1];
-                if (parent.Alternative && parent.Selected < 0 && parent.PendingHtml != null)
+                if (!preferHtml && parent.Alternative && parent.Selected < 0 && parent.PendingFallback != null)
                 {
-                    var held = parent.PendingHtml;
-                    parent.PendingHtml = null;
+                    var held = parent.PendingFallback;
+                    parent.PendingFallback = null;
                     parent.Selected = held.Child;
                     held.CopyTo(write);
                     held.Discard();
@@ -357,21 +359,21 @@ namespace GmailMobile.Services
 
                 var alternative = frames.Count > 0 && frames[frames.Count - 1].Alternative
                     ? frames[frames.Count - 1] : null;
-                if (alternative != null && alternative.Selected < 0 && media == "text/html")
+                if (alternative != null && alternative.Selected < 0 && media == (preferHtml ? "text/plain" : "text/html"))
                 {
-                    // Plain text is preferred even when HTML comes first. Hold
-                    // the HTML on disk; a later text/plain part replaces it,
-                    // otherwise it is released when the alternative closes.
-                    if (alternative.PendingHtml != null) return;
+                    // Hold the fallback on disk until a preferred representation
+                    // produces content; empty/unsupported preferred bodies
+                    // leave this readable fallback available.
+                    if (alternative.PendingFallback != null) return;
                     var spool = new Spool(directory, alternative.Child);
-                    body = Body.Text(transfer, encoding, true, spool.Write,
+                    body = Body.Text(transfer, encoding, media == "text/html", spool.Write,
                         () =>
                         {
                             spool.Close();
                             if (spool.HasContent)
                             {
                                 spool.HandedOff = true;
-                                alternative.PendingHtml = spool;
+                                alternative.PendingFallback = spool;
                             }
                             else spool.Discard();
                         },
@@ -398,7 +400,7 @@ namespace GmailMobile.Services
             }
             else if (!attachment && filename.Length == 0 && media == "message/rfc822" && depth + frames.Count < 64)
             {
-                body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1));
+                body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1, preferHtml));
                 SelectBranch();
                 write("\r\n──────── Forwarded message ────────\r\n");
             }
@@ -409,7 +411,7 @@ namespace GmailMobile.Services
                 filename = Regex.Replace(filename, @"[\x00-\x1f<>:""/\\|?*]", "_").Trim(' ', '.');
                 if (filename.Length == 0) filename = "attachment.bin";
                 if (filename.Length > 120) filename = filename.Substring(filename.Length - 120);
-                var item = new MessageAttachment { Name = filename, Path = Path.Combine(directory, Guid.NewGuid().ToString("N") + "-" + filename) };
+                var item = new MessageAttachment { ContentId = Field(h, "Content-ID").Trim().Trim('<', '>'), MediaType = media, Name = filename, Path = Path.Combine(directory, Guid.NewGuid().ToString("N") + "-" + filename) };
                 body = Body.Attachment(transfer, item, attachments);
             }
         }
@@ -433,7 +435,7 @@ namespace GmailMobile.Services
             body?.Dispose();
             body = null;
             foreach (var frame in frames)
-                frame.PendingHtml?.Discard();
+                frame.PendingFallback?.Discard();
             frames.Clear();
         }
 

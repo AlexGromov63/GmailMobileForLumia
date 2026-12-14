@@ -199,8 +199,16 @@ namespace Windows.UI.Xaml
     public class RoutedEventArgs : EventArgs { }
     public class DependencyObject { }
     public class UIElement : DependencyObject { }
+    public enum Visibility { Visible, Collapsed }
+    public enum HorizontalAlignment { Left, Center, Right, Stretch }
     public class FrameworkElement : UIElement
     {
+        public Visibility Visibility { get; set; }
+        public HorizontalAlignment HorizontalAlignment { get; set; }
+        public double MaxHeight { get; set; }
+#pragma warning disable 67
+        public event RoutedEventHandler Unloaded;
+#pragma warning restore 67
         public Thickness Margin { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
@@ -292,6 +300,29 @@ namespace Windows.UI.Xaml.Documents
         // Modelled as a real event; the check program never raises it.
 #pragma warning disable 67
         public event Windows.UI.Xaml.RoutedEventHandler Click;
+#pragma warning restore 67
+    }
+}
+
+namespace Windows.UI.Xaml.Media { public enum Stretch { Uniform } }
+namespace Windows.UI.Xaml.Media.Imaging
+{
+    public class BitmapImage
+    {
+        public int DecodePixelWidth { get; set; }
+        public int DecodePixelHeight { get; set; }
+        public global::System.Uri UriSource { get; set; }
+    }
+}
+namespace Windows.UI.Xaml.Controls
+{
+    public class Image : Windows.UI.Xaml.FrameworkElement
+    {
+        public Windows.UI.Xaml.Media.Stretch Stretch { get; set; }
+        public Windows.UI.Xaml.Media.Imaging.BitmapImage Source { get; set; }
+#pragma warning disable 67
+        public event Windows.UI.Xaml.RoutedEventHandler ImageOpened;
+        public event Windows.UI.Xaml.RoutedEventHandler ImageFailed;
 #pragma warning restore 67
     }
 }

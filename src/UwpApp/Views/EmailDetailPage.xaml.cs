@@ -41,7 +41,7 @@ namespace GmailMobile.Views
         private void OnViewModelPropertyChanged(object sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines))
-                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
+                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.ResolveImage);
         }
 
         private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);

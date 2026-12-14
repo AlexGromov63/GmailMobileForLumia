@@ -63,3 +63,5 @@ GmailResponse*.json
 # Agent working notes (kept locally, not published)
 AGENTS.md
 PROGRESS.md
+
+TASK.md

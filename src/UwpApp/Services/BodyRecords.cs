@@ -56,6 +56,7 @@ namespace GmailMobile.Services
         internal int MarkerLevel = -1;   // >= 0: this span is a list marker at that indent
         internal int QuoteDepth;
         internal bool IsImage;           // an image placeholder, localized when rendered
+        internal string ImageSource;
         internal string ImageAlt;        // "" for an image without alt text
     }
 

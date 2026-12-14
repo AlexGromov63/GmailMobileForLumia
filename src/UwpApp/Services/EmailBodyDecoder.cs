@@ -202,6 +202,25 @@ namespace GmailMobile.Services
                         else f = flags.Length;
                         break;
                     }
+                    case 'V':
+                    {
+
+                        span.ImageSource = "";
+                        int length = TakeDigits(flags, ref f);
+                        if (f + 1 < flags.Length && flags[f + 1] == ':')
+                        {
+                            int start = f + 2;
+                            int take = Math.Min(length, flags.Length - start);
+                            if (take > 0)
+                            {
+                                try { span.ImageSource = Encoding.UTF8.GetString(Convert.FromBase64String(flags.Substring(start, take))); }
+                                catch (FormatException) { span.ImageSource = ""; }
+                            }
+                            f = start + take - 1;
+                        }
+                        else f = flags.Length;
+                        break;
+                    }
                     case 'H':
                         if (f + 1 < flags.Length && flags[f + 1] == ':') link = flags.Substring(f + 2);
                         f = flags.Length;
@@ -236,6 +255,7 @@ namespace GmailMobile.Services
             MarkerLevel = style.MarkerLevel,
             QuoteDepth = style.QuoteDepth,
             IsImage = style.IsImage,
+            ImageSource = style.ImageSource,
             ImageAlt = style.ImageAlt
         };
     }

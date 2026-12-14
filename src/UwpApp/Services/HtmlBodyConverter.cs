@@ -37,7 +37,7 @@ namespace GmailMobile.Services
         private readonly List<bool> orderedKinds = new List<bool>();
         private readonly List<int> orderedCounters = new List<int>();
         private readonly List<string[]> attributes = new List<string[]>();
-        private string skipUntil, imageAlt;
+        private string skipUntil, imageAlt, imageSource;
         private bool inTag, inComment, inCdata, pendingLessThan, discardingTag;
         private char quote;
         private int commentDashes, cdataBrackets;
@@ -371,6 +371,7 @@ namespace GmailMobile.Services
             string label = string.IsNullOrEmpty(alt)
                 ? AppStrings.Current.ReaderInlineImageOnly
                 : string.Format(AppStrings.Current.Culture, AppStrings.Current.ReaderInlineImage, alt);
+            imageSource = WebUtility.HtmlDecode(Attribute("src") ?? "").Trim();
             imageAlt = alt ?? "";
             secondary = true;
             span.Append(label);
@@ -429,12 +430,14 @@ namespace GmailMobile.Services
         private void FlushSpan()
         {
             string alt = imageAlt;
+            string source = imageSource;
+            imageSource = null;
             imageAlt = null;
             if (span.Length == 0) { markerLevel = -1; return; }
             string text = span.ToString();
             span.Clear();
             Writer.Span(BodyRecordWriter.Flags(bold > 0, italic > 0, underline > 0, mono > 0, secondary, large > 0,
-                quoteDepth, markerLevel, link, alt), text);
+                quoteDepth, markerLevel, link, alt, source), text);
             lineHasSpans = true;
             markerLevel = -1;
         }

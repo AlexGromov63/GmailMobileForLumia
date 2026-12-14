@@ -21,7 +21,7 @@ namespace GmailMobile.Services
         // (always last, runs to the end).
         internal static string Flags(bool bold, bool italic, bool underline, bool mono,
             bool secondary, bool large, int quoteDepth, int markerLevel, string link,
-            string imageAlt = null)
+            string imageAlt = null, string imageSource = null)
         {
             var flags = new StringBuilder();
             if (bold) flags.Append('B');
@@ -39,6 +39,11 @@ namespace GmailMobile.Services
                 string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(imageAlt));
                 flags.Append('P').Append(encoded.Length.ToString(System.Globalization.CultureInfo.InvariantCulture))
                     .Append(':').Append(encoded);
+            }
+            if (!string.IsNullOrEmpty(imageSource) && imageSource.Length <= 2048)
+            {
+                string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(imageSource));
+                flags.Append('V').Append(encoded.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(':').Append(encoded);
             }
             if (!string.IsNullOrEmpty(link))
             {
@@ -155,7 +160,7 @@ namespace GmailMobile.Services
             {
                 char c = flags[i];
                 if (c == 'H' && i + 1 < flags.Length && flags[i + 1] == ':') return -1;
-                if (c == 'P')
+                if (c == 'P' || c == 'V')
                 {
                     i++;
                     int length = 0;

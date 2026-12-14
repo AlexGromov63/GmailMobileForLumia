@@ -15,7 +15,7 @@
     <!-- PackageReference restore needs the UAP runtime identifiers declared,
          otherwise NuGet warns that 'win10' is missing and RID-specific UWP
          assets are not resolved. Re-run Restore after changing this list. -->
-    <RuntimeIdentifiers>win10-arm;win10-x86;win10-x64;win10-arm-aot;win10-x86-aot;win10-x64-aot</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win10;win10-arm;win10-x86;win10-x64;win10-arm-aot;win10-x86-aot;win10-x64-aot</RuntimeIdentifiers>
     <MinimumVisualStudioVersion>15.0</MinimumVisualStudioVersion>
     <FileAlignment>512</FileAlignment>
     <ProjectTypeGuids>{A5A43C5B-DE2A-4C0C-9213-0A381AF9435A};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>

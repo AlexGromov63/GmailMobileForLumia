@@ -51,7 +51,7 @@ namespace GmailMobile.Services
                 document.text = new FileStream(document.TextPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 16384);
                 document.writer = new StreamWriter(document.text, new UnicodeEncoding(false, false), 8192);
                 document.parser = new MimeStreamReader(document.folder.Path, document.WriteText, document.Warn,
-                    document.attachments, cancellation);
+                    document.attachments, cancellation, preferHtml: true);
                 return document;
             }
             catch { await document.DeleteAsync(); throw; }

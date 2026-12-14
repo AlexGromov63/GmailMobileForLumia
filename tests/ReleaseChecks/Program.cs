@@ -132,14 +132,14 @@ internal static class Program
         AppStrings.Current.SetLanguage("en");
         return Task.CompletedTask;
     }
-    private static string Parse(string message, int chunk, Action<List<MessageAttachment>, List<string>> inspect = null)
+    private static string Parse(string message, int chunk, Action<List<MessageAttachment>, List<string>> inspect = null, bool preferHtml = false)
     {
         string dir = Path.Combine(ApplicationData.Current.TemporaryFolder.Path, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var output = new StringBuilder(); var attachments = new List<MessageAttachment>(); var warnings = new List<string>();
         try
         {
-            using (var reader = new MimeStreamReader(dir, s => output.Append(s), warnings.Add, attachments, CancellationToken.None))
+            using (var reader = new MimeStreamReader(dir, s => output.Append(s), warnings.Add, attachments, CancellationToken.None, preferHtml: preferHtml))
             {
                 byte[] data = Encoding.Latin1.GetBytes(message);
                 for (int i = 0; i < data.Length; i += chunk)
@@ -246,6 +246,14 @@ internal static class Program
             Assert(Parse(Multi(Part(""), Part("<p>fallback</p>", "text/html")), chunk).Contains("fallback"), "Empty alternative blocked readable text");
             Assert(Parse(Multi(Part(" \r\n"), Part("<p>fallback</p>", "text/html")), chunk).Contains("fallback"), "Whitespace alternative blocked readable text");
             Assert(Parse(Multi(Part("!!!", transfer: "base64"), Part("readable")), chunk).Contains("readable"), "Malformed alternative blocked readable text");
+            foreach (var message in new[] {
+                Multi(Part("plain"), Part("<b>html</b>", "text/html")),
+                Multi(Part("<b>html</b>", "text/html"), Part("plain")) })
+                Equal("html\n", Text(Paged(Parse(message, chunk, preferHtml: true), 256)), "Reader HTML preference");
+            Equal("plain\n", Text(Paged(Parse(Multi(Part("plain"), Part("" , "text/html")), chunk, preferHtml: true), 256)), "Reader plain fallback");
+            var imageRecords = Parse(Part("<p>before<img src='cid:logo%40mail' alt='Logo'>after</p>", "text/html"), chunk);
+            var imageSpans = Paged(imageRecords, 7).SelectMany(line => line.Spans).Where(span => span.IsImage).ToList();
+            Assert(imageSpans.Count == 1 && imageSpans[0].ImageSource == "cid:logo%40mail", "Image source lost across pages");
             // Plain text must win even when the HTML representation comes first.
             Equal("plain\n", Text(Paged(Parse(Multi(Part("<b>html</b>", "text/html"), Part("plain")), chunk), 256)), "HTML-first alternative");
             string htmlOnly = Text(Paged(Parse(Multi(Part("<p>html only</p>", "text/html")), chunk), 256));

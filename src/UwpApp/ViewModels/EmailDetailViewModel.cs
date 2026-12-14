@@ -173,6 +173,34 @@ namespace GmailMobile.ViewModels
             { if (!closed) { canRetry = true; LastError = ex.Message; LoadStatus = AppStrings.Current.ReaderRetryHint; } }
             finally { IsLoading = false; if (!closed) Update(); }
         }
+        // Resolve only resources belonging to this completed reader document.
+        internal Uri ResolveImage(string source)
+        {
+            if (closed || document?.Complete != true || string.IsNullOrEmpty(source)) return null;
+            if (source.StartsWith("cid:", StringComparison.OrdinalIgnoreCase))
+            {
+                string id;
+                try { id = Uri.UnescapeDataString(source.Substring(4)).Trim('<', '>'); }
+                catch (UriFormatException) { return null; }
+                foreach (var item in document.Attachments)
+                {
+                    if (item.ContentId != id || item.Size > 10 * 1024 * 1024 ||
+                        (item.MediaType != "image/jpeg" && item.MediaType != "image/png" &&
+                         item.MediaType != "image/gif" && item.MediaType != "image/bmp")) continue;
+                    string root = ApplicationData.Current.TemporaryFolder.Path + System.IO.Path.DirectorySeparatorChar;
+                    if (!item.Path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+                    string relative = item.Path.Substring(root.Length).Replace('\\', '/');
+                    var segments = relative.Split('/');
+                    for (int i = 0; i < segments.Length; i++) segments[i] = Uri.EscapeDataString(segments[i]);
+                    return new Uri("ms-appdata:///temp/" + string.Join("/", segments));
+                }
+                return null;
+            }
+            if (Uri.TryCreate(source, UriKind.Absolute, out Uri uri) &&
+                (uri.Scheme == "https" || uri.Scheme == "http") && string.IsNullOrEmpty(uri.UserInfo)) return uri;
+            return null;
+        }
+
         private void OnLanguageChanged(object sender, EventArgs e)
         {
             SelectedEmail?.RefreshLanguage();

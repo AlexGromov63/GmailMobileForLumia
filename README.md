@@ -18,7 +18,7 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 - The latest 25 messages per folder with 8 KiB previews. Opening a message shows text as soon as it arrives and pages the full decoded message; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums tabs backed by real Gmail category search.
-- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its headings, emphasis, lists, quotes, rules and preformatted text; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and remote images become a text placeholder. Plain/HTML alternatives are not shown twice.
+- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its headings, emphasis, lists, quotes, rules and preformatted text; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and embedded CID and HTTP(S) images render in place after download. Remote images contact the sender’s image server. Plain/HTML alternatives are not shown twice.
 - Attachments can be opened with an installed app or saved. The complete original message can also be exported.
 - Opening a message asks Gmail to mark it as read; a network failure does not block reading.
 - An English or Russian interface, switched in Settings without a restart. Message content is never translated.
@@ -28,7 +28,7 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 ## HTML email and links
 
-HTML bodies are converted while the message streams in: the MIME parser writes styled line records (bold, italic, underline, monospace, headings, list markers, quote depth, rules and image placeholders) into the same temporary body file used for plain text, in independent 16,000-character pages. The reader renders each record with `TextBlock` and `Hyperlink` elements, and only `http(s)` and `mailto` targets become links, so message scripts cannot run and no remote content is fetched. Plain-text URLs, addresses and `<angle-bracketed>` URLs become links too; ordinary bracketed text keeps its brackets.
+HTML bodies are converted while the message streams in: the MIME parser writes styled line records (bold, italic, underline, monospace, headings, list markers, quote depth, rules and image references) into the same temporary body file used for plain text, in independent 16,000-character pages. The reader renders each record with `TextBlock` and `Hyperlink` elements, and only `http(s)` and `mailto` targets become links, so message scripts cannot run. Bitmap images load from decoded MIME parts or HTTP(S); failed and unsupported images retain their alt labels. The reader prefers HTML with a plain-text fallback. Plain-text URLs, addresses and `<angle-bracketed>` URLs become links too; ordinary bracketed text keeps its brackets.
 
 Known limitations:
 
