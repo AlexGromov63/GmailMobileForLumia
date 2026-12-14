@@ -135,6 +135,7 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        public string AccountSubtitle => AuthService.Current?.Address ?? AppStrings.Current.SignInToGmail;
         public bool CanCompose => AuthService.IsAuthenticated;
         public string SignInOutText => AuthService.IsAuthenticated
             ? AppStrings.Current.SignOut
@@ -165,6 +166,7 @@ namespace GmailMobile.ViewModels
         {
             if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             _cacheAccount = AuthService.Current;
+            OnPropertyChanged(nameof(AccountSubtitle));
             _cache.Clear();
             foreach (var category in Categories) { category.SetEmails(new ObservableCollection<Email>()); category.HasMore = false; }
             Emails.Clear();
@@ -330,6 +332,7 @@ namespace GmailMobile.ViewModels
                 email.RefreshLanguage();
 
             OnPropertyChanged(nameof(SignInOutText));
+            OnPropertyChanged(nameof(AccountSubtitle));
             OnPropertyChanged(nameof(CanCompose));
             NotifyEmptyState();
         }
@@ -350,6 +353,16 @@ namespace GmailMobile.ViewModels
             {
                 if (AuthService.IsAuthenticated)
                 {
+                    var strings = AppStrings.Current;
+                    var confirmation = new ContentDialog
+                    {
+                        Title = strings.SignOutConfirmTitle,
+                        Content = string.Format(strings.Culture, strings.SignOutConfirmMessage, AccountSubtitle),
+                        PrimaryButtonText = strings.SignOut,
+                        CloseButtonText = strings.Cancel,
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await confirmation.ShowAsync() != ContentDialogResult.Primary) return;
                     await AuthService.SignOutAsync();
                     CheckCacheAccount();
                     Emails.Clear();
@@ -375,6 +388,7 @@ namespace GmailMobile.ViewModels
             {
                 if (!AuthService.IsAuthenticated) CheckCacheAccount();
                 OnPropertyChanged(nameof(SignInOutText));
+                OnPropertyChanged(nameof(AccountSubtitle));
                 OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;
             }
@@ -445,6 +459,7 @@ namespace GmailMobile.ViewModels
                 cancellation.Dispose();
                 if (!AuthService.IsAuthenticated) CheckCacheAccount();
                 OnPropertyChanged(nameof(SignInOutText));
+                OnPropertyChanged(nameof(AccountSubtitle));
                 OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;
                 if (_reloadWhenIdle && _isActive)

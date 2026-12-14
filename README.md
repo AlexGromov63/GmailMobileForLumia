@@ -4,17 +4,19 @@
 
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 18 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
+**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 19 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
 
 ## Sign in on the phone
 
 1. Enable [2-Step Verification](https://myaccount.google.com/security) on your Google account.
 2. Create an app password at [Google App Passwords](https://myaccount.google.com/apppasswords). The sign-in dialog links to the same page. Never enter your normal Google password here.
-3. In the app tap **Sign In**, enter your Gmail address and the 16-character app password. Spaces between groups are accepted. The credential is stored only in Windows PasswordVault; **Sign Out** removes it.
+3. In the app tap **Sign In**, enter your Gmail address and the 16-character app password. Spaces between groups are accepted. The credential is stored only in Windows PasswordVault; **Sign Out** removes it after confirmation.
 
 Google blocks app passwords for some managed, Advanced Protection or security-key-only accounts, and changing your Google password revokes existing app passwords. See [Google's app password guidance](https://support.google.com/accounts/answer/185833).
 
 ## What the app handles
+
+The heading shows the active account’s email address. Signing out requires confirmation in the selected interface language, with Cancel as the default.
 
 - Mailbox pages of 25 messages, with Load more to fetch older mail. Each preview downloads at most 8 KiB and retains only a compact snippet. Opening a message shows text as soon as it arrives; HTML uses a continuous document and plain text uses pages; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums in the native UWP Pivot control, backed by real Gmail category search. Windows handles animated left/right swipes and carousel navigation. All five compact headers fit the phone viewport, and each category has its own cached virtualized list. Recently visited categories reuse compact cached rows; inactive caches retain at most 100 messages each.
@@ -121,6 +123,7 @@ The PowerShell certificate/store operations and Windows packaging have not been 
 ## Troubleshooting
 
 - **NU1202 / NU1605:** remove any separate `System.Text.Encoding.CodePages` reference (8.0.0 or 4.3.0) and use the checked-in project, which references only `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14. Its legacy dependency group supplies CodePages 4.0.1. Do not suppress downgrade warnings or upgrade individual framework packages to silence them. Close VS, delete only `src\UwpApp\bin` and `src\UwpApp\obj`, reopen, restore NuGet packages, and rebuild Release ARM. Keep minimum OS 15063 and startup provider registration.
+- **CS1061 `WebView` has no `IsLoaded`:** use the current `EmailHtmlPresenter`, which records readiness from `Loaded` in a private field. It handles both event/request orders without the unsupported property. The portable substitute also omits `IsLoaded` so it cannot hide this mismatch again.
 - **CS1503 `cannot convert from 'string' to 'System.IO.Stream'`:** UWP has no string-path `StreamReader`/`StreamWriter` constructor, even though .NET accepts one. The HTML-alternative spool in `MimeStreamReader` therefore opens a `FileStream` and wraps it. The source checks reject string-path readers/writers, so keep that pattern.
 - **`Your project file doesn't list 'win10' as a RuntimeIdentifier` and IDE0006 project-load warnings:** these come from PackageReference restore, not from the C# code. `GmailMobile.csproj` declares `win10`, `win10-arm`, `win10-x86`, `win10-x64` and their `-aot` variants. After changing or updating that list, close VS, delete only `src\UwpApp\obj`, reopen, run **Restore NuGet packages**, and rebuild; the identifiers are also asserted by the source checks.
 - **ILT0027:** confirm `Properties\Default.rd.xml` exists and its **Build Action is Content**. In the project XML it must be `<Content Include="Properties\Default.rd.xml" />`, not None. Include this file when copying the source to Windows. The directives preserve application metadata for runtime XAML bindings.

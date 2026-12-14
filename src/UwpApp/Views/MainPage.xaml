@@ -123,8 +123,10 @@
                                   Margin="10,4,0,0"
                                   Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </StackPanel>
-                <TextBlock Text="{Binding AppSubtitle, Source={StaticResource Strings}}"
+                <TextBlock Text="{Binding AccountSubtitle}"
                            Style="{StaticResource AppSecondaryTextStyle}"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.Name="{Binding AccountSubtitle}"
                            Margin="0,1,0,0" />
             </StackPanel>
 

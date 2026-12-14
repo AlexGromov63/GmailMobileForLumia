@@ -39,6 +39,7 @@ internal static class Program
         await Check("Credential restoration, rejection and empty-vault sign-out", AuthCases);
         await Check("Composer readiness, failure, retry and success", ComposeCases);
         await Check("Mailbox selection and navigation cancellation", MailboxCases);
+        await Check("Account subtitle and sign-out confirmation", AccountHeaderCases);
         await Check("Mailbox UID pagination, cyclic categories and bounded cache", MailboxPagingCases);
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
         await Check("Body records, links and inert HTML", BodyCases);
@@ -404,6 +405,31 @@ internal static class Program
         AuthService.Reject(AuthService.Current); vm.Activate(); await WaitForIdle(vm);
         Assert(!vm.CanCompose && vm.Emails.Count == 0, "Rejected account retained mailbox"); vm.Deactivate();
     }
+    private static async Task AccountHeaderCases()
+    {
+        await SignIn();
+        Reply(Open(0));
+        var vm = new MainPageViewModel(); vm.Activate();
+        await WaitForIdle(vm);
+        Equal(Account.Address, vm.AccountSubtitle, "Header must show signed-in address");
+        var row = new Email { Id = "INBOX:7:9" }; vm.Emails.Add(row);
+        int connections = StreamSocket.Connections.Count;
+        Windows.UI.Xaml.Controls.ContentDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
+        vm.SignInOutCommand.Execute(null); await WaitForIdle(vm);
+        Assert(AuthService.IsAuthenticated && vm.Emails.Contains(row), "Cancelled sign-out changed account or mailbox");
+        Assert(PasswordVault.Entries.Any(entry => entry.UserName == Account.Address), "Cancelled sign-out deleted credentials");
+        var dialog = Windows.UI.Xaml.Controls.ContentDialog.LastShown;
+        Assert(dialog.Content.ToString().Contains(Account.Address) &&
+            dialog.DefaultButton == Windows.UI.Xaml.Controls.ContentDialogButton.Close, "Confirmation must identify account and default to cancel");
+        Equal(connections, StreamSocket.Connections.Count, "Cancelled sign-out requested network data");
+        Windows.UI.Xaml.Controls.ContentDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+        vm.SignInOutCommand.Execute(null); await WaitForIdle(vm);
+        Assert(!AuthService.IsAuthenticated && vm.Emails.Count == 0, "Confirmed sign-out did not clear account and mailbox");
+        Equal(AppStrings.Current.SignInToGmail, vm.AccountSubtitle, "Signed-out subtitle retained account address");
+        vm.Deactivate();
+        Windows.UI.Xaml.Controls.ContentDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
+    }
+
     private static async Task MailboxPagingCases()
     {
         string body = Part(new string('p', 1000));
@@ -776,7 +802,6 @@ internal static class Program
                 Assert(!presenter.View.Settings.IsJavaScriptEnabled, "Email scripts were enabled");
                 int ready = 0;
                 presenter.Ready += () => ready++;
-                presenter.View.IsLoaded = false;
                 presenter.Load();
                 Assert(presenter.View.DocumentUri == null, "Navigation started before the WebView entered the visual tree");
                 presenter.View.RaiseLoaded();
@@ -791,6 +816,13 @@ internal static class Program
                 Assert(!presenter.View.AllowsNavigation(new Uri("file:///secret")), "Local file navigation allowed");
                 Assert(presenter.View.AllowsNavigation(new Uri(uri.AbsoluteUri + "#section")), "In-document anchor was blocked");
                 Assert(!presenter.View.AllowsNavigation(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/cid/secret")), "Resource navigation escaped image context");
+            }
+            using (var presenter = new EmailHtmlPresenter(document.HtmlSourcePath, document.FindImageAsync))
+            {
+                presenter.View.RaiseLoaded();
+                Assert(presenter.View.DocumentUri == null, "Loaded event navigated before Load was requested");
+                presenter.Load();
+                Assert(presenter.View.DocumentUri != null, "Load request after Loaded did not navigate");
             }
             Task<string> pending = document.FindImageAsync("logo@mail", true, CancellationToken.None);
             Assert(!pending.IsCompleted, "CID did not wait for its own MIME part");

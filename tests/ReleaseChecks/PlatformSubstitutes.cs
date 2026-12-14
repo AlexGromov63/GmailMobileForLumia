@@ -94,6 +94,18 @@ namespace Windows.Security.Credentials
 namespace Windows.UI.Xaml.Controls
 {
     public enum ContentDialogResult { None, Primary }
+    public enum ContentDialogButton { None, Primary, Secondary, Close }
+    public sealed class ContentDialog
+    {
+        public static ContentDialogResult NextResult = ContentDialogResult.None;
+        public static ContentDialog LastShown;
+        public object Title { get; set; }
+        public object Content { get; set; }
+        public string PrimaryButtonText { get; set; }
+        public string CloseButtonText { get; set; }
+        public ContentDialogButton DefaultButton { get; set; }
+        public Task<ContentDialogResult> ShowAsync() { LastShown = this; return Task.FromResult(NextResult); }
+    }
     public enum Symbol { Mail, Send, Edit, Delete, People, Tag, Important, Message }
 }
 namespace GmailMobile.Views
@@ -209,8 +221,7 @@ namespace Windows.UI.Xaml
 #pragma warning disable 67
         public event RoutedEventHandler Unloaded;
         public event RoutedEventHandler Loaded;
-        public bool IsLoaded { get; set; } = true;
-        internal void RaiseLoaded() { IsLoaded = true; Loaded?.Invoke(this, new RoutedEventArgs()); }
+        internal void RaiseLoaded() { Loaded?.Invoke(this, new RoutedEventArgs()); }
 #pragma warning restore 67
         public Thickness Margin { get; set; }
         public double Width { get; set; }

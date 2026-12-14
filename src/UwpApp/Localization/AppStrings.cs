@@ -53,6 +53,8 @@ namespace GmailMobile.Localization
             ["Compose"] = "Compose",
             ["SignIn"] = "Sign In",
             ["SignOut"] = "Sign Out",
+            ["SignOutConfirmTitle"] = "Sign out?",
+            ["SignOutConfirmMessage"] = "Sign out of {0} on this device?",
             ["SignInButton"] = "Sign in",
             ["Settings"] = "Settings",
             ["Inbox"] = "Inbox",
@@ -159,6 +161,8 @@ namespace GmailMobile.Localization
             ["Compose"] = "Написать",
             ["SignIn"] = "Войти",
             ["SignOut"] = "Выйти",
+            ["SignOutConfirmTitle"] = "Выйти из аккаунта?",
+            ["SignOutConfirmMessage"] = "Выйти из аккаунта {0} на этом устройстве?",
             ["SignInButton"] = "Войти",
             ["Settings"] = "Параметры",
             ["Inbox"] = "Входящие",
@@ -254,6 +258,8 @@ namespace GmailMobile.Localization
         public string Refresh => T("Refresh");
         public string Compose => T("Compose");
         public string SignIn => T("SignIn");
+        public string SignOutConfirmTitle => T(nameof(SignOutConfirmTitle));
+        public string SignOutConfirmMessage => T(nameof(SignOutConfirmMessage));
         public string SignOut => T("SignOut");
         public string SignInButton => T("SignInButton");
         public string Settings => T("Settings");
@@ -440,6 +446,8 @@ namespace GmailMobile.Localization
             Raise(nameof(Compose));
             Raise(nameof(SignIn));
             Raise(nameof(SignOut));
+            Raise(nameof(SignOutConfirmTitle));
+            Raise(nameof(SignOutConfirmMessage));
             Raise(nameof(SignInButton));
             Raise(nameof(Settings));
             Raise(nameof(Inbox));

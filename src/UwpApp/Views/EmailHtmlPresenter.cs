@@ -26,7 +26,7 @@ namespace GmailMobile.Views
         private readonly object htmlGate = new object();
         private readonly Func<string, bool, CancellationToken, Task<string>> findImage;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
-        private bool disposed, requested, started, ready;
+        private bool disposed, requested, started, ready, viewLoaded;
         private readonly DispatcherTimer loadTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
 
         internal EmailHtmlPresenter(string path, Func<string, bool, CancellationToken, Task<string>> findImage)
@@ -49,9 +49,13 @@ namespace GmailMobile.Views
         internal void Load()
         {
             requested = true;
-            if (View.IsLoaded) StartNavigation();
+            if (viewLoaded) StartNavigation();
         }
-        private void OnLoaded(object sender, RoutedEventArgs args) { if (requested) StartNavigation(); }
+        private void OnLoaded(object sender, RoutedEventArgs args)
+        {
+            viewLoaded = true;
+            if (requested) StartNavigation();
+        }
         private void StartNavigation()
         {
             if (started || disposed) return;
