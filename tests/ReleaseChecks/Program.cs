@@ -39,6 +39,7 @@ internal static class Program
         await Check("Credential restoration, rejection and empty-vault sign-out", AuthCases);
         await Check("Composer readiness, failure, retry and success", ComposeCases);
         await Check("Mailbox selection and navigation cancellation", MailboxCases);
+        await Check("Mailbox UID pagination, cyclic categories and bounded cache", MailboxPagingCases);
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
         await Check("Body records, links and inert HTML", BodyCases);
         await ApplicationData.Current.TemporaryFolder.DeleteAsync();
@@ -73,6 +74,7 @@ internal static class Program
             string source = File.ReadAllText(file);
             var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp7_3));
             Assert(!tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error), "Syntax: " + file);
+            Assert(!source.Contains("Array.ConvertAll"), "Array.ConvertAll is unavailable on UWP: " + file);
             // UWP has no string-path StreamReader/StreamWriter constructor;
             // those compile on .NET but fail with CS1503 on Windows.
             Assert(!Regex.IsMatch(source, @"new\s+StreamReader\s*\(\s*(?!new\s+FileStream\s*\()"),
@@ -83,7 +85,7 @@ internal static class Program
         XNamespace ms = "http://schemas.microsoft.com/developer/msbuild/2003";
         var project = XDocument.Load(Path.Combine(root, "GmailMobile.csproj"));
         string runtimeIdentifiers = (string)project.Descendants(ms + "RuntimeIdentifiers").FirstOrDefault() ?? "";
-        Assert(runtimeIdentifiers.Contains("win10-arm") && runtimeIdentifiers.Contains("win10-x86"),
+        Assert(runtimeIdentifiers.Split(';').Contains("win10") && runtimeIdentifiers.Contains("win10-arm") && runtimeIdentifiers.Contains("win10-x86"),
             "PackageReference restore needs declared UAP runtime identifiers");
         Assert(project.Descendants(ms + "Content").Any(e => (string)e.Attribute("Include") == @"Properties\Default.rd.xml"),
             ".NET Native directives must be Content so they enter the package payload");
@@ -400,6 +402,75 @@ internal static class Program
         AuthService.Reject(AuthService.Current); vm.Activate(); await WaitForIdle(vm);
         Assert(!vm.CanCompose && vm.Emails.Count == 0, "Rejected account retained mailbox"); vm.Deactivate();
     }
+    private static async Task MailboxPagingCases()
+    {
+        string body = Part(new string('p', 1000));
+        Reply(Open(100) + "* SEARCH 30 50 10 40\r\nA3 OK search\r\n" +
+            Fetch(body, 50) + "A4 OK fetched\r\n");
+        using (var imap = new GmailImap())
+        {
+            var result = await imap.FetchPageAsync(Account, "INBOX", "social", null, 2);
+            Assert(result.HasMore && result.NextCursor == "INBOX:7:40", "Cursor must include concurrently deleted requested UID");
+            Assert(result.Emails.Length == 1 && result.Emails[0].Body.Length <= 200, "Mailbox retained full preview bodies");
+        }
+        Assert(StreamSocket.Connections.Last().Written.Contains("UID FETCH 40,50 "), "Page did not fetch newest bounded UIDs");
+        Reply(Open(100) + "* SEARCH 5 30 20 10 99\r\nA3 OK search\r\n" +
+            Fetch(body, 30) + Fetch(body, 20) + "A4 OK fetched\r\n");
+        using (var imap = new GmailImap())
+        {
+            var result = await imap.FetchPageAsync(Account, "INBOX", "social", "INBOX:7:40", 2);
+            Equal("INBOX:7:20", result.NextCursor, "Older cursor");
+            Assert(result.HasMore && result.Emails.Select(row => row.Id).SequenceEqual(new[] { "INBOX:7:30", "INBOX:7:20" }), "Older page order");
+        }
+        Assert(StreamSocket.Connections.Last().Written.Contains("UID SEARCH UID 1:39 X-GM-RAW"), "Pagination did not constrain UID search");
+        Reply(Open(100));
+        using (var imap = new GmailImap())
+            await Throws<IOException>(() => imap.FetchPageAsync(Account, "INBOX", null, "INBOX:8:40"));
+
+        await SignIn();
+        Reply(Open(26) + "* SEARCH " + string.Join(" ", Enumerable.Range(1, 26)) + "\r\nA3 OK search\r\n" +
+            string.Concat(Enumerable.Range(2, 25).Select(uid => Fetch(body, uid))) + "A4 OK fetched\r\n");
+        var vm = new MainPageViewModel(); vm.Activate();
+        await WaitForIdle(vm);
+        Assert(vm.LastError == null && vm.Emails.Count == 25 && vm.HasMore, "Initial paged mailbox");
+        Reply(Open(1) + "* SEARCH 80\r\nA3 OK search\r\n" + Fetch(body, 80) + "A4 OK fetched\r\n");
+        vm.SwitchCategory(1); await WaitForIdle(vm);
+        Equal("social", vm.SelectedCategory.Id, "Swipe forward");
+        Equal(1, vm.Emails.Count, "Category result");
+        int connections = StreamSocket.Connections.Count;
+        vm.SwitchCategory(-1); await WaitForIdle(vm);
+        Assert(vm.Emails.Count == 25 && vm.HasMore && connections == StreamSocket.Connections.Count, "Cached category used network or lost cursor");
+        Reply(Open(26) + "A3 NO retry\r\n");
+        await vm.LoadMoreAsync();
+        Assert(vm.Emails.Count == 25 && vm.HasMore && vm.LastError != null, "Failed page lost rows or retry cursor");
+        Reply(Open(26) + "* SEARCH 1\r\nA3 OK search\r\n" + Fetch(body, 1) + "A4 OK fetched\r\n");
+        await vm.LoadMoreAsync();
+        Assert(vm.Emails.Count == 26 && !vm.HasMore && vm.LastError == null, "Load-more retry did not append beyond 25");
+        Equal(26, vm.Emails.Select(row => row.Id).Distinct().Count(), "Duplicate messages across pages");
+        Reply(Open(0)); vm.SwitchCategory(-1); await WaitForIdle(vm);
+        Equal("forums", vm.SelectedCategory.Id, "Backward wraparound");
+        connections = StreamSocket.Connections.Count;
+        vm.SwitchCategory(1); await WaitForIdle(vm);
+        Assert(vm.SelectedCategory.Id == "primary" && vm.Emails.Count == 26 && StreamSocket.Connections.Count == connections, "Forward wraparound or cached rows");
+
+        // Keep the active list expandable while bounding inactive cache entries.
+        for (int uid = 0; uid < 150; uid++) vm.Emails.Add(new Email { Id = "INBOX:7:" + (1000 + uid) });
+        vm.SwitchCategory(1); vm.SwitchCategory(-1);
+        Equal(100, vm.Emails.Count, "Inactive mailbox cache was not bounded");
+        Assert(vm.HasMore, "Trimmed cache cannot reload older rows");
+        StreamSocket.DelayMilliseconds = 40;
+        Reply(Open(0));
+        vm.SelectedCategory = vm.Categories[3];
+        vm.SelectedCategory = vm.Categories[2];
+        await WaitForIdle(vm);
+        Assert(vm.SelectedCategory.Id == "promotions" && vm.Emails.Count == 0 && vm.LastError == null,
+            "Rapid category changes applied an obsolete request or exposed cancellation");
+        Equal(0, StreamSocket.Replies.Count, "Latest category was not loaded after cancellation");
+        StreamSocket.DelayMilliseconds = 0;
+        vm.Deactivate();
+        StreamSocket.Replies.Clear();
+    }
+
     private static async Task ReaderCases()
     {
         await SignIn();

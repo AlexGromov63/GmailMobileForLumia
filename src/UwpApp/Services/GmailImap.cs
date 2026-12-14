@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -11,6 +12,13 @@ namespace GmailMobile.Services
 {
     internal sealed class MessageTooLargeException : Exception
     {
+    }
+
+    internal sealed class MailboxPage
+    {
+        internal Email[] Emails = new Email[0];
+        internal string NextCursor;
+        internal bool HasMore;
     }
 
     internal sealed class GmailImap : IDisposable
@@ -166,6 +174,61 @@ namespace GmailMobile.Services
 
             string range = "FETCH " + Math.Max(1, count - limit + 1).ToString(CultureInfo.InvariantCulture) + ":*";
             return await FetchMessagesAsync(folder, range, ListPreviewBytes);
+        }
+
+        // Cursor is a folder/UIDVALIDITY/UID identity, so arrivals and deletions
+        // cannot shift the next page as sequence-number offsets would.
+        internal async Task<MailboxPage> FetchPageAsync(MailAccount account, string folder,
+            string category, string beforeId, int pageSize = 25)
+        {
+            await OpenAsync(account, folder, false);
+            var result = new MailboxPage();
+            long before = long.MaxValue;
+            if (!string.IsNullOrEmpty(beforeId))
+            {
+                if (!beforeId.StartsWith(folder + ":", StringComparison.Ordinal))
+                    throw new IOException("The mailbox changed. Refresh the mailbox.");
+                before = long.Parse(CheckId(beforeId), CultureInfo.InvariantCulture);
+            }
+            if (count == 0 || before <= 1) return result;
+            int wanted = Math.Max(1, Math.Min(25, pageSize));
+            var newest = new SortedSet<long>();
+            string criteria = before == long.MaxValue ? "ALL" :
+                "UID 1:" + (before - 1).ToString(CultureInfo.InvariantCulture);
+            if (!string.IsNullOrEmpty(category)) criteria += " X-GM-RAW \"" + CategoryQuery(category) + "\"";
+            await CommandAsync("UID SEARCH " + criteria, (line, data) =>
+            {
+                if (data != null || !line.StartsWith("* SEARCH", StringComparison.OrdinalIgnoreCase)) return;
+                long uid = 0;
+                bool digits = false;
+                // Keep only one page plus a lookahead UID, including if a server
+                // returns UIDs out of order. No Split/array of the whole mailbox.
+                for (int i = 8; i <= line.Length; i++)
+                {
+                    char c = i < line.Length ? line[i] : ' ';
+                    if (c >= '0' && c <= '9')
+                    {
+                        if (uid > (uint.MaxValue - (c - '0')) / 10L)
+                            throw new IOException("Invalid Gmail message ID.");
+                        uid = uid * 10 + (c - '0'); digits = true;
+                    }
+                    else if (digits)
+                    {
+                        if (uid > 0 && uid < before) newest.Add(uid);
+                        if (newest.Count > wanted + 1) newest.Remove(newest.Min);
+                        uid = 0; digits = false;
+                    }
+                }
+            }, 1048576);
+            result.HasMore = newest.Count > wanted;
+            if (result.HasMore) newest.Remove(newest.Min);
+            if (newest.Count == 0) return result;
+            result.NextCursor = folder + ":" + validity + ":" + newest.Min.ToString(CultureInfo.InvariantCulture);
+            result.Emails = await FetchMessagesAsync(folder, "UID FETCH " + string.Join(",", newest), ListPreviewBytes);
+            // The cursor advances over requested UIDs even if they were deleted
+            // between SEARCH and FETCH. Full bodies remain in the disk-backed reader.
+            foreach (var email in result.Emails) email.Body = email.Snippet;
+            return result;
         }
 
         private async Task<Email[]> FetchMessagesAsync(string folder, string command, int maxBytes)

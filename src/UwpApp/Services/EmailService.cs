@@ -47,6 +47,14 @@ namespace GmailMobile.Services
                     return await imap.FetchAsync(account, labelId, Math.Max(1, Math.Min(25, maxResults)), category);
             }, cancellation);
 
+        internal static Task<MailboxPage> GetMailboxPageAsync(string folder, string category,
+            string cursor, CancellationToken cancellation) =>
+            RunAsync(async account =>
+            {
+                using (var imap = new GmailImap(cancellation))
+                    return await imap.FetchPageAsync(account, folder, category, cursor);
+            }, cancellation);
+
         internal static async Task LoadDocumentAsync(string id, MessageDocument document, CancellationToken cancellation)
         {
             var account = AuthService.Current;

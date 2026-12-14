@@ -21,6 +21,7 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> EnglishStrings = new Dictionary<string, string>
         {
+            ["MailboxLoadMore"] = "Load more messages",
             ["ReaderPrevious"] = "Previous",
             ["ReaderNext"] = "Next",
             ["ReaderSaveOriginal"] = "Save original",
@@ -124,6 +125,7 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> RussianStrings = new Dictionary<string, string>
         {
+            ["MailboxLoadMore"] = "Загрузить ещё письма",
             ["ReaderPrevious"] = "Назад",
             ["ReaderNext"] = "Далее",
             ["ReaderSaveOriginal"] = "Сохранить оригинал",
@@ -244,6 +246,7 @@ namespace GmailMobile.Localization
 
         public string AppSubtitle => T("AppSubtitle");
         public string Back => T("Back");
+        public string MailboxLoadMore => T(nameof(MailboxLoadMore));
         public string Refresh => T("Refresh");
         public string Compose => T("Compose");
         public string SignIn => T("SignIn");
@@ -424,6 +427,7 @@ namespace GmailMobile.Localization
             Raise(nameof(ReaderKiB));
             Raise(nameof(AppSubtitle));
             Raise(nameof(Back));
+            Raise(nameof(MailboxLoadMore));
             Raise(nameof(Refresh));
             Raise(nameof(Compose));
             Raise(nameof(SignIn));

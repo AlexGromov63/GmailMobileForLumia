@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -49,6 +50,7 @@ namespace GmailMobile.ViewModels
                 _isLoading = value;
                 OnPropertyChanged();
                 RefreshCommand.RaiseCanExecuteChanged();
+                LoadMoreCommand.RaiseCanExecuteChanged();
                 SignInOutCommand.RaiseCanExecuteChanged();
                 NotifyEmptyState();
             }
@@ -106,17 +108,10 @@ namespace GmailMobile.ViewModels
             set
             {
                 if (value == null || _selectedCategory == value) return;
+                SaveCurrentMailbox();
                 _selectedCategory = value;
                 OnPropertyChanged();
-                NotifyEmptyState();
-                if (_isActive)
-                {
-                    Emails.Clear();
-                    LastError = null;
-                    _lastLoadedUtc = null;
-                    NotifyEmptyState();
-                    _ = LoadEmailsAsync();
-                }
+                SwitchMailbox();
             }
         }
 
@@ -129,14 +124,11 @@ namespace GmailMobile.ViewModels
             set
             {
                 if (value == null || _selectedFolder == value) return;
+                SaveCurrentMailbox();
                 _selectedFolder = value;
-                Emails.Clear();
-                LastError = null;
-                _lastLoadedUtc = null;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ShowCategories));
-                NotifyEmptyState();
-                if (_isActive) _ = LoadEmailsAsync();
+                SwitchMailbox();
             }
         }
 
@@ -146,6 +138,76 @@ namespace GmailMobile.ViewModels
             : AppStrings.Current.SignIn;
 
         public RelayCommand RefreshCommand { get; }
+        public RelayCommand LoadMoreCommand { get; }
+        private bool _hasMore;
+        public bool HasMore
+        {
+            get => _hasMore;
+            private set { _hasMore = value; OnPropertyChanged(); LoadMoreCommand.RaiseCanExecuteChanged(); }
+        }
+        private string _cursor;
+        private MailAccount _cacheAccount;
+        private sealed class CachedMailbox
+        {
+            internal Email[] Emails;
+            internal string Cursor;
+            internal bool HasMore;
+            internal DateTime Loaded;
+            internal long Revision;
+        }
+        private readonly Dictionary<string, CachedMailbox> _cache = new Dictionary<string, CachedMailbox>();
+        private string MailboxKey => SelectedFolder?.Id + "/" + CurrentCategoryId;
+
+        private void CheckCacheAccount()
+        {
+            if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
+            _cacheAccount = AuthService.Current;
+            _cache.Clear();
+            Emails.Clear();
+            _cursor = null; HasMore = false; _lastLoadedUtc = null;
+        }
+
+        private void SaveCurrentMailbox()
+        {
+            if (!_lastLoadedUtc.HasValue || !ReferenceEquals(_cacheAccount, AuthService.Current)) return;
+            // Retain only compact previews for inactive mailboxes. Further pages
+            // can be fetched again from the last retained UID, without gaps.
+            var rows = Emails.Take(100).ToArray();
+            bool trimmed = Emails.Count > rows.Length;
+            _cache[MailboxKey] = new CachedMailbox { Emails = rows,
+                Cursor = trimmed ? rows[rows.Length - 1].Id : _cursor,
+                HasMore = trimmed || HasMore, Loaded = _lastLoadedUtc.Value, Revision = _revision };
+        }
+
+        private void SwitchMailbox()
+        {
+            CheckCacheAccount();
+            CancelLoad();
+            LastError = null;
+            _lastLoadedUtc = null; _cursor = null; HasMore = false;
+            if (_cache.TryGetValue(MailboxKey, out CachedMailbox cached) &&
+                cached.Revision == EmailService.Revision && DateTime.UtcNow - cached.Loaded < StaleAfter)
+            {
+                foreach (var row in cached.Emails) row.RefreshLanguage();
+                Emails = new ObservableCollection<Email>(cached.Emails);
+                _cursor = cached.Cursor; HasMore = cached.HasMore;
+                _lastLoadedUtc = cached.Loaded; _revision = cached.Revision;
+                _reloadWhenIdle = false;
+            }
+            else
+            {
+                Emails = new ObservableCollection<Email>();
+                if (_isActive) _ = LoadEmailsAsync();
+            }
+            NotifyEmptyState();
+        }
+
+        public void SwitchCategory(int direction)
+        {
+            if (!ShowCategories || Categories.Count == 0 || direction == 0) return;
+            int index = Categories.IndexOf(SelectedCategory);
+            SelectedCategory = Categories[(index + (direction > 0 ? 1 : -1) + Categories.Count) % Categories.Count];
+        }
         public RelayCommand SignInOutCommand { get; }
 
         private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
@@ -172,6 +234,8 @@ namespace GmailMobile.ViewModels
             Categories.Add(new MailCategory("forums", Symbol.Message, Color.FromArgb(255, 161, 66, 244)));
             _selectedCategory = Categories[0];
 
+            LoadMoreCommand = new RelayCommand(async () => await LoadMoreAsync(),
+                () => _isActive && !IsLoading && HasMore && AuthService.IsAuthenticated);
             RefreshCommand = new RelayCommand(async () => await LoadEmailsAsync(), () => !IsLoading);
             SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync(), () => !IsLoading);
         }
@@ -180,6 +244,7 @@ namespace GmailMobile.ViewModels
         public void Activate()
         {
             _isActive = true;
+            CheckCacheAccount();
             AppStrings.Current.LanguageChanged += OnLanguageChanged;
             ApplyLanguageIfNeeded();
             if (!_subscribed)
@@ -196,6 +261,7 @@ namespace GmailMobile.ViewModels
         /// <summary>Called from MainPage.OnNavigatedFrom: unhooks events (no leaks).</summary>
         public void Deactivate()
         {
+            SaveCurrentMailbox();
             _isActive = false;
             AppStrings.Current.LanguageChanged -= OnLanguageChanged;
             CancelLoad();
@@ -275,6 +341,7 @@ namespace GmailMobile.ViewModels
                 if (AuthService.IsAuthenticated)
                 {
                     await AuthService.SignOutAsync();
+                    CheckCacheAccount();
                     Emails.Clear();
                     LastError = null;
                     _lastLoadedUtc = null;
@@ -296,7 +363,7 @@ namespace GmailMobile.ViewModels
             }
             finally
             {
-                if (!AuthService.IsAuthenticated) Emails.Clear();
+                if (!AuthService.IsAuthenticated) CheckCacheAccount();
                 OnPropertyChanged(nameof(SignInOutText));
                 OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;
@@ -307,71 +374,66 @@ namespace GmailMobile.ViewModels
         private string CurrentCategoryId =>
             ShowCategories ? SelectedCategory?.Id : null;
 
-        public async Task LoadEmailsAsync()
+        public Task LoadEmailsAsync() => LoadMailboxAsync(false);
+        public Task LoadMoreAsync()
         {
-            // Commands and folder/category bindings run on the UI thread.
+            CheckCacheAccount();
+            return !IsLoading && HasMore && _isActive && AuthService.IsAuthenticated
+                ? LoadMailboxAsync(true) : Task.CompletedTask;
+        }
+
+        private async Task LoadMailboxAsync(bool append)
+        {
             if (IsLoading)
             {
-                _reloadWhenIdle = true;
+                if (!append) _reloadWhenIdle = true;
                 return;
             }
             var cancellation = new CancellationTokenSource();
             _loadCancellation = cancellation;
+            _reloadWhenIdle = false;
+            var folder = SelectedFolder?.Id;
+            var category = CurrentCategoryId;
+            var cursor = append ? _cursor : null;
             IsLoading = true;
+            LastError = null;
             try
             {
-                if (!AuthService.IsAuthenticated)
-                    await AuthService.InitializeAsync();
-
+                if (!AuthService.IsAuthenticated) await AuthService.InitializeAsync();
+                CheckCacheAccount();
                 if (!AuthService.IsAuthenticated)
                 {
-                    _lastLoadedUtc = null;
-                    // The empty state is the sign-in prompt; only surface a real error.
                     LastError = AuthService.LastError;
                     return;
                 }
-
-                OnPropertyChanged(nameof(CanCompose));
-                // Coalesce folder or category changes while an IMAP request is in flight.
-                while (true)
+                if (string.IsNullOrEmpty(folder)) return;
+                long revision = EmailService.Revision;
+                var result = await EmailService.GetMailboxPageAsync(folder, category, cursor, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (folder != SelectedFolder?.Id || category != CurrentCategoryId) return;
+                if (append)
                 {
-                    cancellation.Token.ThrowIfCancellationRequested();
-                    var folder = SelectedFolder?.Id;
-                    var category = CurrentCategoryId;
-                    if (string.IsNullOrEmpty(folder)) return;
-                    long revision = EmailService.Revision;
-                    Email[] emails;
-                    try
-                    {
-                        emails = await EmailService.GetEmailsAsync(folder, 25, category, cancellation.Token);
-                    }
-                    catch (Exception) when ((folder != SelectedFolder?.Id || category != CurrentCategoryId) && AuthService.IsAuthenticated)
-                    {
-                        continue;
-                    }
-                    if (folder != SelectedFolder?.Id || category != CurrentCategoryId) continue;
-
-                    Emails = new ObservableCollection<Email>(emails);
-                    LastError = null;
-                    _lastLoadedUtc = DateTime.UtcNow;
-                    _revision = revision;
-                    _reloadWhenIdle = false;
-                    return;
+                    var seen = new HashSet<string>(Emails.Select(email => email.Id));
+                    foreach (var email in result.Emails)
+                        if (seen.Add(email.Id)) Emails.Add(email);
                 }
+                else Emails = new ObservableCollection<Email>(result.Emails);
+                _cursor = result.NextCursor;
+                HasMore = result.HasMore;
+                _lastLoadedUtc = DateTime.UtcNow;
+                _revision = revision;
+                SaveCurrentMailbox();
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-            {
-                // Navigation cancelled an obsolete request; this is not an error.
-            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                LastError = ex.Message;
+                if (!cancellation.IsCancellationRequested) LastError = ex.Message;
             }
             finally
             {
                 if (ReferenceEquals(_loadCancellation, cancellation)) _loadCancellation = null;
                 cancellation.Dispose();
-                if (!AuthService.IsAuthenticated) Emails.Clear();
+                if (!AuthService.IsAuthenticated) CheckCacheAccount();
                 OnPropertyChanged(nameof(SignInOutText));
                 OnPropertyChanged(nameof(CanCompose));
                 IsLoading = false;

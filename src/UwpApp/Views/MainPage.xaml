@@ -71,28 +71,33 @@
                       SelectionMode="Single"
                       IsItemClickEnabled="False"
                       Height="70"
-                      Padding="10,2"
+                      SizeChanged="CategoryList_SizeChanged"
+                      Loaded="CategoryList_Loaded"
+                      IsSwipeEnabled="False"
+                      Padding="0"
                       Background="Transparent"
-                      ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                      ScrollViewer.HorizontalScrollMode="Disabled"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      ScrollViewer.VerticalScrollMode="Disabled"
                       ScrollViewer.VerticalScrollBarVisibility="Disabled">
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <ItemsStackPanel Orientation="Horizontal" />
+                        <ItemsWrapGrid Orientation="Vertical" MaximumRowsOrColumns="1" ItemHeight="68" />
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem">
-                        <Setter Property="HorizontalContentAlignment" Value="Center" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                         <Setter Property="VerticalContentAlignment" Value="Center" />
-                        <Setter Property="MinWidth" Value="64" />
+                        <Setter Property="MinWidth" Value="0" />
                         <Setter Property="MinHeight" Value="60" />
                         <Setter Property="Padding" Value="0" />
-                        <Setter Property="Margin" Value="1,0" />
+                        <Setter Property="Margin" Value="0" />
                     </Style>
                 </ListView.ItemContainerStyle>
                 <ListView.ItemTemplate>
                     <DataTemplate>
-                        <StackPanel MinWidth="60" Padding="4,5">
+                        <StackPanel Padding="2,5">
                             <SymbolIcon Symbol="{Binding Symbol}"
                                         Foreground="{Binding AccentBrush}"
                                         HorizontalAlignment="Center" />
@@ -136,11 +141,26 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="3">
+        <Grid Grid.Row="3" Background="Transparent"
+              ManipulationMode="TranslateX,System"
+              ManipulationStarted="Mailbox_ManipulationStarted"
+              ManipulationDelta="Mailbox_ManipulationDelta"
+              ManipulationCompleted="Mailbox_ManipulationCompleted">
             <ListView x:Name="EmailList"
                       ItemsSource="{Binding Emails}"
+                      SelectionMode="None"
+                      IsItemClickEnabled="True"
+                      IsSwipeEnabled="False"
+                      ItemClick="EmailList_ItemClick"
                       Style="{StaticResource AppMessageListStyle}"
                       ItemContainerStyle="{StaticResource AppMessageListItemStyle}">
+                <ListView.Footer>
+                    <Button Content="{Binding MailboxLoadMore, Source={StaticResource Strings}}"
+                            Command="{Binding LoadMoreCommand}"
+                            Margin="20,12,20,20"
+                            HorizontalAlignment="Stretch"
+                            Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </ListView.Footer>
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <!-- Keep UI virtualization explicit for low-memory phones. -->
