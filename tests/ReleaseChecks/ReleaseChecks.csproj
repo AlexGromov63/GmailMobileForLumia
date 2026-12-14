@@ -17,6 +17,7 @@
     <!-- Compiled for real against XAML substitutes: a syntax-only pass cannot
          catch scope or member errors in the body presenter. -->
     <Compile Include="../../src/UwpApp/Views/EmailBodyPresenter.cs" />
+    <Compile Include="../../src/UwpApp/Views/EmailHtmlPresenter.cs" />
     <Reference Include="Microsoft.CodeAnalysis">
       <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>
     </Reference>

@@ -13,6 +13,7 @@ namespace GmailMobile.Services
     internal sealed class ReaderProgress
     {
         internal string FirstPage;
+        internal string HtmlSourcePath;
         internal long Characters, Downloaded, Total;
     }
 
@@ -34,6 +35,51 @@ namespace GmailMobile.Services
         private IProgress<ReaderProgress> progress;
         private long characters, downloaded, total;
         private bool parserFailed, disposed, presentationCapped;
+        private int htmlParts;
+        private readonly object resourceGate = new object();
+        private MessageAttachment[] resourceSnapshot = new MessageAttachment[0];
+        private TaskCompletionSource<bool> resourceChanged = new TaskCompletionSource<bool>();
+        private bool resourcesStopped;
+        internal string HtmlSourcePath { get; private set; }
+        private void HtmlReady(string path)
+        {
+            htmlParts++;
+            HtmlSourcePath = htmlParts == 1 ? path : null;
+        }
+        private void UpdateResources(bool stop = false)
+        {
+            TaskCompletionSource<bool> notify;
+            lock (resourceGate)
+            {
+                if (!stop && resourceSnapshot.Length == attachments.Count) return;
+                resourceSnapshot = attachments.ToArray();
+                resourcesStopped |= stop;
+                notify = resourceChanged;
+                resourceChanged = new TaskCompletionSource<bool>();
+            }
+            notify.TrySetResult(true);
+        }
+        internal void StopResourceWaits() => UpdateResources(true);
+        internal async Task<string> FindImageAsync(string reference, bool cid, CancellationToken token)
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                Task update;
+                lock (resourceGate)
+                {
+                    foreach (var item in resourceSnapshot)
+                        if ((cid ? item.ContentId == reference : item.ContentLocation == reference) &&
+                            item.MediaType != null && item.MediaType.StartsWith("image/", StringComparison.Ordinal) &&
+                            item.Size <= 10 * 1024 * 1024) return item.Path;
+                    if (resourcesStopped) return null;
+                    update = resourceChanged.Task;
+                }
+                var cancelled = new TaskCompletionSource<bool>();
+                using (token.Register(() => cancelled.TrySetResult(true)))
+                    await Task.WhenAny(update, cancelled.Task);
+            }
+        }
         internal bool Complete { get; private set; }
         internal string Notice { get; private set; }
         internal IReadOnlyList<MessageAttachment> Attachments => attachments;
@@ -51,7 +97,7 @@ namespace GmailMobile.Services
                 document.text = new FileStream(document.TextPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 16384);
                 document.writer = new StreamWriter(document.text, new UnicodeEncoding(false, false), 8192);
                 document.parser = new MimeStreamReader(document.folder.Path, document.WriteText, document.Warn,
-                    document.attachments, cancellation, preferHtml: true);
+                    document.attachments, cancellation, preferHtml: true, htmlReady: document.HtmlReady);
                 return document;
             }
             catch { await document.DeleteAsync(); throw; }
@@ -80,6 +126,7 @@ namespace GmailMobile.Services
             await raw.WriteAsync(chunk, 0, chunk.Length, cancellation);
             downloaded += chunk.Length; total = messageSize;
             bool hadPreview = firstPage.Length > 0;
+            string previousHtml = HtmlSourcePath;
             if (!parserFailed)
             {
                 try { parser.Feed(chunk, chunk.Length); }
@@ -92,7 +139,8 @@ namespace GmailMobile.Services
             // Publish the first non-empty page immediately, even on a fast network.
             // Otherwise a quick download could finish before the 250 ms timer and
             // leave the preview empty until the entire message had been processed.
-            if (reportClock.ElapsedMilliseconds >= 250 || downloaded == chunk.Length || (!hadPreview && firstPage.Length > 0)) Publish();
+            UpdateResources();
+            if (previousHtml != HtmlSourcePath || reportClock.ElapsedMilliseconds >= 250 || downloaded == chunk.Length || (!hadPreview && firstPage.Length > 0)) Publish();
         }
         private void Publish()
         {
@@ -104,7 +152,7 @@ namespace GmailMobile.Services
                 if (char.IsHighSurrogate(preview[cut - 1])) cut--;
                 preview = preview.Substring(0, cut);
             }
-            progress?.Report(new ReaderProgress { FirstPage = preview, Characters = characters, Downloaded = downloaded, Total = total });
+            progress?.Report(new ReaderProgress { FirstPage = preview, HtmlSourcePath = HtmlSourcePath, Characters = characters, Downloaded = downloaded, Total = total });
             reportClock.Restart();
         }
         internal void Finish()
@@ -120,6 +168,7 @@ namespace GmailMobile.Services
             Publish();
             CloseWriters();
             Complete = true;
+            StopResourceWaits();
         }
         private void CloseWriters()
         {
@@ -185,6 +234,7 @@ namespace GmailMobile.Services
         {
             if (disposed) return;
             disposed = true;
+            StopResourceWaits();
             try { CloseWriters(); }
             finally { if (folder != null) await folder.DeleteAsync(); }
         }

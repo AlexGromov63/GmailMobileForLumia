@@ -42,6 +42,7 @@ internal static class Program
         await Check("Mailbox UID pagination, cyclic categories and bounded cache", MailboxPagingCases);
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
         await Check("Body records, links and inert HTML", BodyCases);
+        await Check("HTML layout markup, progressive CID resources and download batches", HtmlLayoutCases);
         await ApplicationData.Current.TemporaryFolder.DeleteAsync();
         Console.WriteLine("Checks: " + passed + " groups passed; " + failed + " failed.");
         if (failed > 0) Environment.ExitCode = 1;
@@ -711,8 +712,116 @@ internal static class Program
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Text == "bold" && s.Bold), "Reader HTML bold missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Link == "https://example.com/link"), "Reader HTML link missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).All(s => !s.Text.Contains("<html")), "Reader HTML markup leaked");
+        Assert(vm.UseHtml && !vm.ShowTextPager, "Reader did not select full HTML layout");
+        vm.UseTextFallback();
+        Assert(!vm.UseHtml && vm.ShowTextPager && vm.BodyLines.Count > 0, "Failed WebView lost readable fallback");
         await vm.CloseAsync();
         StreamSocket.Replies.Clear();
+    }
+
+    private static async Task HtmlLayoutCases()
+    {
+        string authored = "<html><head><style>@media(max-width:400px){.column{width:100%}} .logo{float:right}</style></head>" +
+            "<body bgcolor='#ffffff'><table width='600' cellpadding='0'><tr><td style='padding:4px'>" +
+            "<a href='https://example.com/open'><img class='logo' src='cid:logo%40mail' width='32' height='16' style='display:inline-block' alt='Logo'></a>" +
+            "<img src='https://example.com/banner.png' width='280' height='70'></td></tr></table></body></html>";
+        string safe = HtmlEmailDocument.Build(authored);
+        Assert(safe.Contains("<table width=\"600\" cellpadding=\"0\">") && safe.Contains("width=\"32\" height=\"16\"") &&
+            safe.Contains("display:inline-block") && safe.Contains("@media(max-width:400px)") && safe.Contains("float:right"), "Sender layout or image dimensions lost");
+        Assert(safe.Contains("/cid/logo%40mail") && safe.Contains("https://example.com/banner.png"), "Image sources changed");
+        Assert(!safe.Contains("max-width:100%") && !safe.Contains("display:block") && !safe.Contains("width:720"), "Reader forced all images to one size or position");
+        string hostile = HtmlEmailDocument.Build("<base href='https://attacker.test/'><meta http-equiv=refresh content='0;url=https://attacker.test'>" +
+            "<script>alert(1)</script><iframe src='https://attacker.test'></iframe><object data='https://attacker.test'></object>" +
+            "<a href='jav&#x61;script:alert(1)' onclick='alert(2)'>safe</a><img src='file:///secret' onerror='alert(3)'>" +
+            "<form action='https://attacker.test'><input name='password'><b>text</b></form>");
+        Assert(!hostile.Contains("attacker.test") && !hostile.Contains("alert(") && !hostile.Contains("<form") &&
+            !hostile.Contains("<iframe") && !hostile.Contains("file:///"), "Active email markup escaped the filter");
+        Assert(hostile.Contains("script-src 'none'") && hostile.Contains("object-src 'none'"), "Missing content policy");
+        string responsive = HtmlEmailDocument.Build("<picture><source media='(max-width:400px)' srcset='https://example.com/small.png 1x, https://example.com/large.png 2x'><img src='cid:logo'></picture><style media='print'>img{display:none}</style>");
+        Assert(responsive.Contains("srcset=\"https://example.com/small.png 1x, https://example.com/large.png 2x\"") && responsive.Contains("<style media=\"print\">"), "Responsive image or print stylesheet lost");
+        string cssCid = HtmlEmailDocument.Build("<td background='cid:bg'><div style=\"background-image:url('cid:bg')\">body</div></td>");
+        Assert(cssCid.Contains("/cid/bg") && !cssCid.Contains("cid:bg"), "CID background not rewritten");
+
+        string htmlPart = Part(authored, "text/html; charset=utf-8");
+        string imagePart = "Content-Type: image/png\r\nContent-ID: <logo@mail>\r\nContent-Transfer-Encoding: base64\r\n\r\nAQIDBA==";
+        string mime = Multi(htmlPart, imagePart).Replace("multipart/alternative", "multipart/related");
+        int split = mime.IndexOf("AQIDBA==", StringComparison.Ordinal);
+        var document = await MessageDocument.CreateAsync(CancellationToken.None, null);
+        try
+        {
+            await document.AppendAsync(Encoding.ASCII.GetBytes(mime.Substring(0, split)), mime.Length);
+            Assert(!document.Complete && document.HtmlSourcePath != null, "HTML was not available before remaining images downloaded");
+            Equal(safe, HtmlEmailDocument.Read(document.HtmlSourcePath), "Decoded HTML source changed");
+            using (var presenter = new EmailHtmlPresenter(document.HtmlSourcePath, document.FindImageAsync))
+            {
+                Assert(!presenter.View.Settings.IsJavaScriptEnabled, "Email scripts were enabled");
+                presenter.Load();
+                Uri uri = presenter.View.DocumentUri;
+                using (var stream = (await presenter.UriToStreamAsync(uri).Task).Stream)
+                using (var reader = new StreamReader(stream)) Equal(safe, reader.ReadToEnd(), "HTML stream resolver document");
+                await Throws<UnauthorizedAccessException>(() => presenter.UriToStreamAsync(new Uri("https://other.test/index.html")).Task);
+                Assert(!presenter.View.AllowsNavigation(new Uri("file:///secret")), "Local file navigation allowed");
+                Assert(presenter.View.AllowsNavigation(new Uri(uri.AbsoluteUri + "#section")), "In-document anchor was blocked");
+                Assert(!presenter.View.AllowsNavigation(new Uri(uri.GetLeftPart(UriPartial.Authority) + "/cid/secret")), "Resource navigation escaped image context");
+            }
+            Task<string> pending = document.FindImageAsync("logo@mail", true, CancellationToken.None);
+            Assert(!pending.IsCompleted, "CID did not wait for its own MIME part");
+            await document.AppendAsync(Encoding.ASCII.GetBytes(mime.Substring(split)), mime.Length);
+            string image = await pending;
+            Assert(image != null && File.ReadAllBytes(image).SequenceEqual(new byte[] { 1, 2, 3, 4 }), "Progressive CID image bytes");
+            document.Finish();
+            Assert(await document.FindImageAsync("../message.eml", false, CancellationToken.None) == null, "Resource lookup escaped this message");
+            using (var cancel = new CancellationTokenSource())
+            {
+                cancel.Cancel();
+                await Throws<OperationCanceledException>(() => document.FindImageAsync("missing", true, cancel.Token));
+            }
+        }
+        finally { await document.DeleteAsync(); }
+        foreach (int chunk in new[] { 1, 7, 64, 8192 })
+        {
+            document = await MessageDocument.CreateAsync(CancellationToken.None, null);
+            try
+            {
+                byte[] bytes = Encoding.ASCII.GetBytes(Multi(Part("plain fallback"), htmlPart));
+                for (int i = 0; i < bytes.Length; i += chunk)
+                    await document.AppendAsync(bytes.Skip(i).Take(chunk).ToArray(), bytes.Length);
+                document.Finish();
+                Assert(document.HtmlSourcePath != null && HtmlEmailDocument.Read(document.HtmlSourcePath) == safe, "HTML source depends on MIME chunk size");
+            }
+            finally { await document.DeleteAsync(); }
+        }
+        // Exact Base64 bytes, padding and chunk-boundary state must survive
+        // decoding without per-quartet allocations.
+        var binary = Enumerable.Range(0, 100003).Select(i => (byte)(i * 37)).ToArray();
+        string encoded = Convert.ToBase64String(binary);
+        foreach (int chunk in new[] { 1, 3, 7, 64, 8192 })
+        {
+            var decoded = new List<byte>();
+            var transfer = new MimeTransferDecoder("base64", (bytes, count) => decoded.AddRange(bytes.Take(count)));
+            for (int i = 0; i < encoded.Length; i += chunk) transfer.Write(encoded.Substring(i, Math.Min(chunk, encoded.Length - i)));
+            transfer.Finish();
+            Assert(decoded.SequenceEqual(binary), "Buffered Base64 decode changed image bytes");
+        }
+        foreach (string invalid in new[] { "A", "A===", "AA=A", "AA==AA==", "@@@@" })
+        {
+            bool rejected = false;
+            try
+            {
+                var transfer = new MimeTransferDecoder("base64", (bytes, count) => { });
+                transfer.Write(invalid); transfer.Finish();
+            }
+            catch (FormatException) { rejected = true; }
+            Assert(rejected, "Malformed Base64 accepted: " + invalid);
+        }
+        // The first 64 KiB stays progressive; subsequent requests reduce latency
+        // with 256 KiB batches while keeping the 64 MiB message cap unchanged.
+        string largeBody = Part(new string('r', 90000));
+        Reply(Open() + Fetch(largeBody.Substring(0, 65536), size: largeBody.Length) + "A3 OK fetched\r\n" +
+            Fetch(largeBody.Substring(65536), size: largeBody.Length, origin: 65536) + "A4 OK fetched\r\n");
+        using (var imap = new GmailImap())
+            await imap.DownloadAsync(Account, "INBOX:7:9", CancellationToken.None, (bytes, total) => Task.CompletedTask);
+        Assert(StreamSocket.Connections.Last().Written.Contains("BODY.PEEK[]<65536.262144>"), "Download still uses small serial requests for all image bytes");
     }
 
     private static string JoinedToText(List<BodySpan> spans) => string.Concat(spans.Select(s => s.Text));

@@ -16,6 +16,8 @@ namespace GmailMobile.Services
         internal string Path { get; set; }
         internal string ContentId { get; set; }
         internal string MediaType { get; set; }
+        internal string ContentLocation { get; set; }
+        internal bool IsInline { get; set; }
 
         public string DisplayName => Name + " \u2014 " + FormatSize(Size);
 
@@ -105,6 +107,33 @@ namespace GmailMobile.Services
             }
             public void Dispose() => Release();
         }
+        // Keep the original decoded HTML separately from the paged text fallback.
+        // The cap prevents a single HTML document overwhelming the phone WebView.
+        private sealed class HtmlPart : IDisposable
+        {
+            internal readonly string Path;
+            private StreamWriter writer;
+            private int characters;
+            private bool capped;
+            internal HtmlPart(string directory)
+            {
+                Path = System.IO.Path.Combine(directory, "html-" + Guid.NewGuid().ToString("N") + ".html");
+                writer = new StreamWriter(new FileStream(Path, FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false));
+            }
+            internal void Write(string value)
+            {
+                characters += value.Length;
+                if (characters > HtmlEmailDocument.MaxSourceChars) { capped = true; return; }
+                writer.Write(value);
+            }
+            internal string Finish()
+            {
+                Dispose();
+                return capped ? null : Path;
+            }
+            public void Dispose() { writer?.Dispose(); writer = null; }
+        }
+
         private readonly List<Frame> frames = new List<Frame>();
         private readonly StringBuilder line = new StringBuilder(8192);
         private readonly StringBuilder headers = new StringBuilder();
@@ -114,15 +143,16 @@ namespace GmailMobile.Services
         private readonly CancellationToken cancellation;
         private readonly int depth;
         private readonly bool preferHtml;
+        private readonly Action<string> htmlReady;
         private bool readingHeaders = true, lineStart = true, boundaryLineStart = true, lastByteWasNewline = true, disposed;
         private Body body;
         private bool failedPart;
 
         internal MimeStreamReader(string directory, Action<string> write, Action<string> warn,
-            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0, bool preferHtml = false)
+            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0, bool preferHtml = false, Action<string> htmlReady = null)
         {
             this.directory = directory; this.write = write; this.warn = warn;
-            this.attachments = attachments; this.cancellation = cancellation; this.depth = depth; this.preferHtml = preferHtml;
+            this.attachments = attachments; this.cancellation = cancellation; this.depth = depth; this.preferHtml = preferHtml; this.htmlReady = htmlReady;
         }
         internal void Feed(byte[] bytes, int count)
         {
@@ -383,23 +413,40 @@ namespace GmailMobile.Services
 
                 // Select the first readable alternative and stream it immediately.
                 // Later alternatives are suppressed, so plain/HTML never duplicate.
-                body = Body.Text(transfer, encoding, media == "text/html", value =>
+                var htmlPart = media == "text/html" && htmlReady != null ? new HtmlPart(directory) : null;
+                bool selectedHtml = false;
+                try
                 {
-                    // An empty or undecodable part must not reserve the
-                    // alternative branch before it produces any visible text.
-                    if (string.IsNullOrWhiteSpace(value)) { write(value); return; }
-                    SelectBranch();
-                    foreach (var frame in frames)
-                        if (!frame.Alternative && frame.TextChild < 0)
+                    body = Body.Text(transfer, encoding, media == "text/html", value =>
+                    {
+                        // An empty or undecodable part must not reserve the
+                        // alternative branch before it produces any visible text.
+                        if (string.IsNullOrWhiteSpace(value)) { write(value); return; }
+                        selectedHtml = true;
+                        SelectBranch();
+                        foreach (var frame in frames)
+                            if (!frame.Alternative && frame.TextChild < 0)
+                            {
+                                frame.TextChild = frame.Child;
+                                frame.TextHtml = media == "text/html";
+                            }
+                        write(value);
+                    }, () =>
+                    {
+                        if (htmlPart != null)
                         {
-                            frame.TextChild = frame.Child;
-                            frame.TextHtml = media == "text/html";
+                            string path = htmlPart.Finish();
+                            if (selectedHtml) htmlReady(path);
                         }
-                    write(value);
-                });
+                    }, () => htmlPart?.Dispose(), htmlPart == null ? (Action<string>)null : htmlPart.Write);
+                }
+                catch { htmlPart?.Dispose(); throw; }
             }
             else if (!attachment && filename.Length == 0 && media == "message/rfc822" && depth + frames.Count < 64)
             {
+                // The native fallback includes the forwarded message as well.
+                // Do not replace the whole message with only its first HTML part.
+                htmlReady?.Invoke(null);
                 body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1, preferHtml));
                 SelectBranch();
                 write("\r\n──────── Forwarded message ────────\r\n");
@@ -411,7 +458,7 @@ namespace GmailMobile.Services
                 filename = Regex.Replace(filename, @"[\x00-\x1f<>:""/\\|?*]", "_").Trim(' ', '.');
                 if (filename.Length == 0) filename = "attachment.bin";
                 if (filename.Length > 120) filename = filename.Substring(filename.Length - 120);
-                var item = new MessageAttachment { ContentId = Field(h, "Content-ID").Trim().Trim('<', '>'), MediaType = media, Name = filename, Path = Path.Combine(directory, Guid.NewGuid().ToString("N") + "-" + filename) };
+                var item = new MessageAttachment { IsInline = !attachment && (disposition.StartsWith("inline", StringComparison.OrdinalIgnoreCase) || Field(h, "Content-ID").Length > 0), ContentLocation = Field(h, "Content-Location").Trim(), ContentId = Field(h, "Content-ID").Trim().Trim('<', '>'), MediaType = media, Name = filename, Path = Path.Combine(directory, Guid.NewGuid().ToString("N") + "-" + filename) };
                 body = Body.Attachment(transfer, item, attachments);
             }
         }
@@ -463,7 +510,7 @@ namespace GmailMobile.Services
                 transfer.Finish(); finish(); completed = true;
             }
             internal static Body Text(string encoding, Encoding charset, bool html, Action<string> write,
-                Action finished = null, Action disposed = null)
+                Action finished = null, Action disposed = null, Action<string> rawHtml = null)
             {
                 var body = new Body();
                 var decoder = charset.GetDecoder();
@@ -477,7 +524,11 @@ namespace GmailMobile.Services
                 Action<byte[], int, bool> convert = (bytes, count, flush) =>
                 {
                     int n = decoder.GetChars(bytes, 0, count, chars, 0, flush);
-                    if (n > 0) converter.Write(chars, n);
+                    if (n > 0)
+                    {
+                        rawHtml?.Invoke(new string(chars, 0, n));
+                        converter.Write(chars, n);
+                    }
                 };
                 body.transfer = new MimeTransferDecoder(encoding, (bytes, count) => convert(bytes, count, false));
                 body.finish = () =>

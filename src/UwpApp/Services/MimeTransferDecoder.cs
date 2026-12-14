@@ -12,6 +12,8 @@ namespace GmailMobile.Services
         private readonly StringBuilder pending = new StringBuilder(4);
         private readonly byte[] output = new byte[8192];
         private int count;
+        private int base64Digits, base64Value, base64Padding;
+        private bool base64Ended;
 
         internal MimeTransferDecoder(string encoding, Action<byte[], int> consume)
         {
@@ -39,13 +41,7 @@ namespace GmailMobile.Services
             {
                 if (encoding == "base64")
                 {
-                    if (char.IsWhiteSpace(c)) continue;
-                    pending.Append(c);
-                    if (pending.Length == 4)
-                    {
-                        foreach (byte b in Convert.FromBase64String(pending.ToString())) Emit(b);
-                        pending.Clear();
-                    }
+                    DecodeBase64(c);
                 }
                 else if (encoding == "quoted-printable")
                 {
@@ -72,13 +68,47 @@ namespace GmailMobile.Services
             }
             Flush();
         }
+        // Image attachments are normally Base64. Decode directly into the
+        // reusable output buffer instead of allocating a string and byte[] for
+        // every four encoded characters (hundreds of thousands per image).
+        private void DecodeBase64(char c)
+        {
+            if (char.IsWhiteSpace(c)) return;
+            if (base64Ended) throw new FormatException("Data after Base64 padding.");
+            int value;
+            if (c == '=')
+            {
+                if (base64Digits < 2 || ++base64Padding > 2) throw new FormatException("Invalid Base64 padding.");
+                value = 0;
+            }
+            else
+            {
+                if (base64Padding != 0) throw new FormatException("Invalid Base64 padding.");
+                if (c >= 'A' && c <= 'Z') value = c - 'A';
+                else if (c >= 'a' && c <= 'z') value = c - 'a' + 26;
+                else if (c >= '0' && c <= '9') value = c - '0' + 52;
+                else if (c == '+') value = 62;
+                else if (c == '/') value = 63;
+                else throw new FormatException("Invalid Base64 character.");
+            }
+            base64Value = (base64Value << 6) | value;
+            if (++base64Digits != 4) return;
+            Emit((byte)(base64Value >> 16));
+            if (base64Padding < 2) Emit((byte)(base64Value >> 8));
+            if (base64Padding == 0) Emit((byte)base64Value);
+            base64Ended = base64Padding != 0;
+            base64Digits = base64Value = base64Padding = 0;
+        }
         internal void Finish()
         {
+            if (encoding == "base64" && base64Digits > 0)
+            {
+                if (base64Digits == 1) throw new FormatException("Incomplete Base64 quartet.");
+                while (base64Digits != 0) DecodeBase64('=');
+            }
             if (pending.Length > 0)
             {
-                if (encoding == "base64")
-                    foreach (byte b in Convert.FromBase64String(pending.ToString().PadRight(4, '='))) Emit(b);
-                else foreach (char c in pending.ToString()) Emit((byte)c);
+                foreach (char c in pending.ToString()) Emit((byte)c);
                 pending.Clear();
             }
             Flush();

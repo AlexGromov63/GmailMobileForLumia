@@ -326,3 +326,93 @@ namespace Windows.UI.Xaml.Controls
 #pragma warning restore 67
     }
 }
+
+namespace Windows.Foundation
+{
+    public interface IAsyncOperation<T> { global::System.Threading.Tasks.Task<T> Task { get; } }
+    internal sealed class AsyncOperation<T> : IAsyncOperation<T>
+    {
+        public global::System.Threading.Tasks.Task<T> Task { get; }
+        internal AsyncOperation(global::System.Threading.Tasks.Task<T> task) { Task = task; }
+    }
+}
+namespace Windows.Storage.Streams
+{
+    public interface IInputStream { global::System.IO.Stream Stream { get; } }
+    internal sealed class InputStream : IInputStream
+    {
+        public global::System.IO.Stream Stream { get; }
+        internal InputStream(global::System.IO.Stream stream) { Stream = stream; }
+    }
+}
+namespace System
+{
+    public static class ReaderAsyncExtensions
+    {
+        public static global::Windows.Foundation.IAsyncOperation<T> AsAsyncOperation<T>(this global::System.Threading.Tasks.Task<T> task) =>
+            new global::Windows.Foundation.AsyncOperation<T>(task);
+    }
+}
+namespace System.IO
+{
+    public static class ReaderStreamExtensions
+    {
+        public static global::Windows.Storage.Streams.IInputStream AsInputStream(this Stream stream) => new global::Windows.Storage.Streams.InputStream(stream);
+    }
+}
+namespace Windows.Web
+{
+    public interface IUriToStreamResolver
+    {
+        Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.IInputStream> UriToStreamAsync(global::System.Uri uri);
+    }
+}
+namespace Windows.UI.Xaml.Controls
+{
+    public sealed class WebViewSettings { public bool IsJavaScriptEnabled { get; set; } = true; }
+    public sealed class WebViewNavigationStartingEventArgs : EventArgs
+    {
+        public global::System.Uri Uri { get; set; }
+        public bool Cancel { get; set; }
+    }
+    public sealed class WebViewNavigationCompletedEventArgs : EventArgs { public bool IsSuccess { get; set; } }
+    public sealed class WebViewNewWindowRequestedEventArgs : EventArgs
+    {
+        public global::System.Uri Uri { get; set; }
+        public bool Handled { get; set; }
+    }
+    public sealed class WebViewUnsupportedUriSchemeIdentifiedEventArgs : EventArgs
+    {
+        public global::System.Uri Uri { get; set; }
+        public bool Handled { get; set; }
+    }
+    public sealed class WebViewPermissionRequest { public void Deny() { } }
+    public sealed class WebViewPermissionRequestedEventArgs : EventArgs
+    {
+        public WebViewPermissionRequest PermissionRequest { get; } = new WebViewPermissionRequest();
+    }
+    public sealed class WebView : Windows.UI.Xaml.FrameworkElement
+    {
+        public WebViewSettings Settings { get; } = new WebViewSettings();
+        public global::System.Uri DocumentUri { get; private set; }
+        public bool Stopped { get; private set; }
+        public event Action<WebView, WebViewNavigationStartingEventArgs> NavigationStarting;
+#pragma warning disable 67
+        public event Action<WebView, WebViewNavigationCompletedEventArgs> NavigationCompleted;
+        public event Action<WebView, WebViewNavigationStartingEventArgs> FrameNavigationStarting;
+        public event Action<WebView, WebViewNewWindowRequestedEventArgs> NewWindowRequested;
+        public event Action<WebView, WebViewUnsupportedUriSchemeIdentifiedEventArgs> UnsupportedUriSchemeIdentified;
+        public event Action<WebView, WebViewPermissionRequestedEventArgs> PermissionRequested;
+#pragma warning restore 67
+        public global::System.Uri BuildLocalStreamUri(string key, string path) => new global::System.Uri("ms-local-stream://reader_" + key + path);
+        public void NavigateToLocalStreamUri(global::System.Uri uri, Windows.Web.IUriToStreamResolver resolver) { DocumentUri = uri; }
+        public void NavigateToString(string content) { }
+        public void Stop() { Stopped = true; }
+        internal bool AllowsNavigation(global::System.Uri uri)
+        {
+            var args = new WebViewNavigationStartingEventArgs { Uri = uri };
+            NavigationStarting?.Invoke(this, args);
+            return !args.Cancel;
+        }
+    }
+}

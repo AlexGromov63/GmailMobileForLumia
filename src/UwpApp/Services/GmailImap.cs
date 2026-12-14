@@ -264,7 +264,7 @@ namespace GmailMobile.Services
                 byte[] chunk = null;
                 long responseOffset = -1;
                 await CommandAsync("UID FETCH " + uid + " (UID RFC822.SIZE BODY.PEEK[]<" +
-                    offset.ToString(CultureInfo.InvariantCulture) + ".65536>)", (line, data) =>
+                    offset.ToString(CultureInfo.InvariantCulture) + "." + (offset == 0 ? "65536" : "262144") + ">)", (line, data) =>
                 {
                     if (data == null || !Regex.IsMatch(line, @"\bUID " + uid + @"\b")) return;
                     var origin = Regex.Match(line, @"BODY\[\]<(\d+)>", RegexOptions.IgnoreCase);

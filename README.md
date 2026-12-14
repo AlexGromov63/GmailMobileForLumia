@@ -4,7 +4,7 @@
 
 A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
 
-**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 15 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
+**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 17 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
 
 ## Sign in on the phone
 
@@ -16,9 +16,9 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 ## What the app handles
 
-- Mailbox pages of 25 messages, with Load more to fetch older mail. Each preview downloads at most 8 KiB and retains only a compact snippet. Opening a message shows text as soon as it arrives and pages the full decoded message; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
+- Mailbox pages of 25 messages, with Load more to fetch older mail. Each preview downloads at most 8 KiB and retains only a compact snippet. Opening a message shows text as soon as it arrives; HTML uses a continuous document and plain text uses pages; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
 - Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums fixed tabs backed by real Gmail category search. Swipe left/right over the mailbox to switch categories, wrapping between Primary and Forums. Recently visited categories reuse compact cached rows; inactive caches retain at most 100 messages each.
-- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its headings, emphasis, lists, quotes, rules and preformatted text; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and embedded CID and HTTP(S) images render in place after download. Remote images contact the sender’s image server. Plain/HTML alternatives are not shown twice.
+- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its tables, CSS, responsive rules, backgrounds, fonts and authored image sizes and positions; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and embedded CID and HTTP(S) images render in place after download. Remote images contact the sender’s image server. Plain/HTML alternatives are not shown twice.
 - Attachments can be opened with an installed app or saved. The complete original message can also be exported.
 - Opening a message asks Gmail to mark it as read; a network failure does not block reading.
 - An English or Russian interface, switched in Settings without a restart. Message content is never translated.
@@ -28,13 +28,19 @@ Google blocks app passwords for some managed, Advanced Protection or security-ke
 
 ## HTML email and links
 
-HTML bodies are converted while the message streams in: the MIME parser writes styled line records (bold, italic, underline, monospace, headings, list markers, quote depth, rules and image references) into the same temporary body file used for plain text, in independent 16,000-character pages. The reader renders each record with `TextBlock` and `Hyperlink` elements, and only `http(s)` and `mailto` targets become links, so message scripts cannot run. Bitmap images load from decoded MIME parts or HTTP(S); failed and unsupported images retain their alt labels. The reader prefers HTML with a plain-text fallback. Plain-text URLs, addresses and `<angle-bracketed>` URLs become links too; ordinary bracketed text keeps its brackets.
+The MIME reader retains the selected decoded HTML as well as a paged native text fallback. A single Windows 10 Mobile WebView renders the HTML document without translating images into separate XAML blocks. Sender widths, heights, tables, inline styles, stylesheets, responsive rules and image links are retained. The email viewport has no app-imposed side padding or maximum width; the compact native header has a full-width divider. HTML scrolls continuously inside the WebView, while plain text retains its existing selectable pages.
+
+The HTML document starts loading when its MIME part finishes, before subsequent attachments have necessarily downloaded. CID images resolve directly to the current message's decoded files as each becomes ready. Relative Content-Location image parts and CID backgrounds are supported. Remote HTTP(S) images use the WebView's normal loading/cache behavior; progress and language changes do not recreate the view or restart requests. Base64 attachments decode into a reusable byte buffer, and message fetches use an initial 64 KiB preview followed by 256 KiB batches to reduce round trips.
+
+Scripts, event attributes, frames, forms, active objects, refresh redirects and local-file URLs are filtered out. JavaScript is disabled in the WebView and a content security policy restricts resources. Links open only HTTP(S) or mailto targets through the system launcher. Remote images and stylesheets contact their hosts.
 
 Known limitations:
 
-- Formatting state (for example an open list) restarts at each 16,000-character page boundary; text itself is preserved. The same boundary can move a list bullet one line away from its item.
-- Text selection works per line, not across the whole message.
-- The brief mailbox preview stays plain text; the formatted body appears after the message is opened.
+- Rendering follows the phone's EdgeHTML engine, so CSS unsupported by that engine cannot match a modern desktop mail client exactly. Fixed-width emails retain their sender-defined layout and may require panning/zooming on a narrow screen.
+- HTML sources over 2 Mi characters, multiple readable HTML sections, flattened forwarded messages, or WebView failures use the paged native text fallback. Save original retains the complete source.
+- Embedded image previews are limited to 10 MiB each. Missing/unsupported images use the HTML image's alt text. Inline MIME resources are omitted from the attachment picker while HTML is active; the Attach command opens the file tray only when needed.
+- Plain/fallback text selection works per line. Its presentation records preserve readable formatting rather than full HTML/CSS layout.
+- Real sender-message comparisons, image latency and memory use still need verification on the Lumia. Portable checks validate markup, MIME bytes and lifecycle behavior using local platform substitutes.
 
 ## Project structure
 
@@ -53,6 +59,7 @@ The entry point is [App.xaml.cs](src/UwpApp/App.xaml.cs); the [UWP project file]
 | [Services/GmailSmtp.cs](src/UwpApp/Services/GmailSmtp.cs) | Outgoing message formatting and delivery |
 | [Services/MailConnection.cs](src/UwpApp/Services/MailConnection.cs) | Shared TLS socket, timeouts, byte-level reads |
 | [Services/MailMime.cs](src/UwpApp/Services/MailMime.cs) | MIME headers, multipart bodies, plain-text preview extraction |
+| [Services/HtmlEmailDocument.cs](src/UwpApp/Services/HtmlEmailDocument.cs), [Views/EmailHtmlPresenter.cs](src/UwpApp/Views/EmailHtmlPresenter.cs) | Inert HTML layout and streamed image resources |
 | [Services/HtmlBodyConverter.cs](src/UwpApp/Services/HtmlBodyConverter.cs), [TextBodyConverter.cs](src/UwpApp/Services/TextBodyConverter.cs) | HTML/plain body to inert styled line records |
 | [Services/EmailBodyDecoder.cs](src/UwpApp/Services/EmailBodyDecoder.cs) | Record-page decoding with cross-page holdback |
 | [Helpers](src/UwpApp/Helpers/) | RelayCommand and value converters |
@@ -150,7 +157,7 @@ This is a **desktop diagnosis configuration**, not the Lumia release artifact. A
 
 ## Reading large messages
 
-The reader downloads 64 KiB chunks and shows decoded text as it arrives, in pages of 16,000 characters. Attachments are decoded to temporary files. Leaving the reader cancels loading and removes its working files; stale temporary files are cleaned at the next launch. Network speed and available storage still constrain very large messages.
+The reader downloads an initial 64 KiB chunk, then batches up to 256 KiB. Decoded text appears progressively; plain/fallback text uses 16,000-character pages and supported HTML uses a continuous layout. Attachments are decoded to temporary files. Leaving the reader cancels loading and removes its working files; stale temporary files are cleaned at the next launch. Network speed and available storage still constrain very large messages.
 
 ## Credits
 

@@ -30,6 +30,34 @@ namespace GmailMobile.ViewModels
         public Email SelectedEmail { get; private set; }
         public string PageBody { get; private set; }
         public IReadOnlyList<BodyLine> BodyLines { get; private set; } = NoLines;
+        internal string HtmlSourcePath { get; private set; }
+        private string failedHtmlPath;
+        public bool UseHtml => !string.IsNullOrEmpty(HtmlSourcePath);
+        public bool ShowTextPager => !UseHtml;
+        private void SetHtmlSource(string path)
+        {
+            if (path == failedHtmlPath) path = null;
+            if (HtmlSourcePath == path) return;
+            HtmlSourcePath = path;
+            Notify(nameof(HtmlSourcePath)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager));
+            UpdateCommands();
+        }
+        internal void UseTextFallback()
+        {
+            failedHtmlPath = HtmlSourcePath;
+            SetHtmlSource(null);
+            if (document?.Complete == true) PopulateAttachments();
+            Notify(nameof(BodyLines));
+        }
+        private void PopulateAttachments()
+        {
+            Attachments.Clear(); SelectedAttachment = null;
+            foreach (var attachment in document.Attachments)
+                if (!UseHtml || !attachment.IsInline) Attachments.Add(attachment);
+            Notify(nameof(HasAttachments));
+        }
+        internal Task<string> FindHtmlImageAsync(string reference, bool cid, CancellationToken token) =>
+            document != null ? document.FindImageAsync(reference, cid, token) : Task.FromResult<string>(null);
         public string AvatarInitial
         {
             get
@@ -69,8 +97,8 @@ namespace GmailMobile.ViewModels
         public EmailDetailViewModel()
         {
             AppStrings.Current.LanguageChanged += OnLanguageChanged;
-            NextPageCommand = new RelayCommand(async () => await ChangePageAsync(1), () => !closed && !busy && !IsLoading && page + 1 < availablePages);
-            PreviousPageCommand = new RelayCommand(async () => await ChangePageAsync(-1), () => !closed && !busy && !IsLoading && page > 0);
+            NextPageCommand = new RelayCommand(async () => await ChangePageAsync(1), () => !UseHtml && !closed && !busy && !IsLoading && page + 1 < availablePages);
+            PreviousPageCommand = new RelayCommand(async () => await ChangePageAsync(-1), () => !UseHtml && !closed && !busy && !IsLoading && page > 0);
             SaveOriginalCommand = new RelayCommand(async () => await SaveAsync(null), () => CanUseFiles);
             SaveAttachmentCommand = new RelayCommand(async () => await SaveAsync(SelectedAttachment), () => CanUseFiles && SelectedAttachment != null);
             OpenAttachmentCommand = new RelayCommand(async () => await OpenAttachmentAsync(), () => CanUseFiles && SelectedAttachment != null);
@@ -108,6 +136,8 @@ namespace GmailMobile.ViewModels
         private async Task LoadAsync()
         {
             int current = ++generation;
+            failedHtmlPath = null;
+            SetHtmlSource(null);
             IsLoading = true;
             canRetry = false;
             LastError = null;
@@ -131,6 +161,7 @@ namespace GmailMobile.ViewModels
                 var progress = new Progress<ReaderProgress>(p =>
                 {
                     if (closed || current != generation || !IsLoading) return;
+                    SetHtmlSource(p.HtmlSourcePath);
                     availablePages = Math.Max(1, (p.Characters + MessageDocument.PageChars - 1) / MessageDocument.PageChars);
                     if (page == 0 && !string.IsNullOrEmpty(p.FirstPage) && PageBody != p.FirstPage)
                     {
@@ -146,9 +177,9 @@ namespace GmailMobile.ViewModels
                 document = await MessageDocument.CreateAsync(token, progress);
                 await EmailService.LoadDocumentAsync(SelectedEmail.Id, document, token);
                 if (closed) return;
+                SetHtmlSource(document.HtmlSourcePath);
                 availablePages = document.Pages;
-                foreach (var attachment in document.Attachments) Attachments.Add(attachment);
-                Notify(nameof(HasAttachments));
+                PopulateAttachments();
                 LastError = document.Notice;
                 await fileGate.WaitAsync(token);
                 try
@@ -173,34 +204,6 @@ namespace GmailMobile.ViewModels
             { if (!closed) { canRetry = true; LastError = ex.Message; LoadStatus = AppStrings.Current.ReaderRetryHint; } }
             finally { IsLoading = false; if (!closed) Update(); }
         }
-        // Resolve only resources belonging to this completed reader document.
-        internal Uri ResolveImage(string source)
-        {
-            if (closed || document?.Complete != true || string.IsNullOrEmpty(source)) return null;
-            if (source.StartsWith("cid:", StringComparison.OrdinalIgnoreCase))
-            {
-                string id;
-                try { id = Uri.UnescapeDataString(source.Substring(4)).Trim('<', '>'); }
-                catch (UriFormatException) { return null; }
-                foreach (var item in document.Attachments)
-                {
-                    if (item.ContentId != id || item.Size > 10 * 1024 * 1024 ||
-                        (item.MediaType != "image/jpeg" && item.MediaType != "image/png" &&
-                         item.MediaType != "image/gif" && item.MediaType != "image/bmp")) continue;
-                    string root = ApplicationData.Current.TemporaryFolder.Path + System.IO.Path.DirectorySeparatorChar;
-                    if (!item.Path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
-                    string relative = item.Path.Substring(root.Length).Replace('\\', '/');
-                    var segments = relative.Split('/');
-                    for (int i = 0; i < segments.Length; i++) segments[i] = Uri.EscapeDataString(segments[i]);
-                    return new Uri("ms-appdata:///temp/" + string.Join("/", segments));
-                }
-                return null;
-            }
-            if (Uri.TryCreate(source, UriKind.Absolute, out Uri uri) &&
-                (uri.Scheme == "https" || uri.Scheme == "http") && string.IsNullOrEmpty(uri.UserInfo)) return uri;
-            return null;
-        }
-
         private void OnLanguageChanged(object sender, EventArgs e)
         {
             SelectedEmail?.RefreshLanguage();

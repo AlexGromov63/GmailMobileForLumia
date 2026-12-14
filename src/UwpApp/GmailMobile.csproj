@@ -124,6 +124,8 @@
     <Compile Include="Services\MailConnection.cs" />
     <Compile Include="Services\MailMime.cs" />
     <Compile Include="Services\MessageDocument.cs" />
+    <Compile Include="Services\HtmlEmailDocument.cs" />
+    <Compile Include="Views\EmailHtmlPresenter.cs" />
     <Compile Include="Services\MimeStreamReader.cs" />
     <Compile Include="Services\MimeTransferDecoder.cs" />
     <Compile Include="Services\BodyRecords.cs" />

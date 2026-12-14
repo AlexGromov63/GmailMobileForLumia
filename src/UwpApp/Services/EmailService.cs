@@ -63,9 +63,13 @@ namespace GmailMobile.Services
             {
                 await Task.Run(async () =>
                 {
-                    using (var imap = new GmailImap(cancellation))
-                        await imap.DownloadAsync(account, id, cancellation, document.AppendAsync);
-                    document.Finish();
+                    try
+                    {
+                        using (var imap = new GmailImap(cancellation))
+                            await imap.DownloadAsync(account, id, cancellation, document.AppendAsync);
+                        document.Finish();
+                    }
+                    finally { document.StopResourceWaits(); }
                 }, cancellation);
             }
             catch (MailLoginException) { AuthService.Reject(account); throw; }

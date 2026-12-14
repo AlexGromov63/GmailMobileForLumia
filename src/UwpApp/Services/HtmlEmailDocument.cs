@@ -1,0 +1,221 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace GmailMobile.Services
+{
+    // Keep the sender's layout markup instead of translating it to XAML lines.
+    // This is also a security boundary: only inert email markup reaches WebView.
+    internal static class HtmlEmailDocument
+    {
+        internal const int MaxSourceChars = 2 * 1024 * 1024;
+        private static readonly HashSet<string> Tags = new HashSet<string>(
+            ("html head body div span p br hr a img picture source table thead tbody tfoot tr td th col colgroup caption " +
+             "h1 h2 h3 h4 h5 h6 b strong i em u s strike del ins small big sub sup blockquote pre code " +
+             "ul ol li dl dt dd center font address abbr bdi bdo wbr section article header footer main").Split(' '));
+        private static readonly HashSet<string> Attributes = new HashSet<string>(
+            ("style class id dir lang title alt width height align valign border cellpadding cellspacing " +
+             "colspan rowspan bgcolor color size face nowrap start type value span role aria-label sizes media").Split(' '));
+        private static readonly HashSet<string> Hidden = new HashSet<string>(
+            "script iframe object applet svg math textarea title xmp plaintext noscript".Split(' '));
+        private static readonly Regex Attribute = new Regex(
+            @"([a-zA-Z_:][a-zA-Z0-9_.:\-]*)(?:\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'=<>`]+)))?",
+            RegexOptions.CultureInvariant);
+        private static readonly Regex ImageCss = new Regex(@"url\(\s*(?:""([^""]*)""|'([^']*)'|([^\s)]*))\s*\)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static string Read(string path)
+        {
+            using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.Read), Encoding.UTF8))
+            {
+                var chars = new char[MaxSourceChars + 1];
+                int total = 0, count;
+                while (total < chars.Length && (count = reader.Read(chars, total, chars.Length - total)) > 0) total += count;
+                if (total > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
+                return Build(new string(chars, 0, total));
+            }
+        }
+
+        internal static string Build(string source)
+        {
+            if (source.Length > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
+            var output = new StringBuilder(source.Length + 1024);
+            output.Append("<!doctype html><html><head><meta charset='utf-8'>")
+                .Append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src http: https: data: ms-local-stream:; style-src 'unsafe-inline' http: https:; font-src http: https: data:\">")
+                .Append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
+                // Defaults precede sender styles, which retain their precedence.
+                // Do not force every image to a width, height, or block display.
+                .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word}</style></head>");
+            int position = 0;
+            while (position < source.Length)
+            {
+                int start = source.IndexOf('<', position);
+                if (start < 0) { output.Append(source, position, source.Length - position); break; }
+                output.Append(source, position, start - position);
+                if (source.IndexOf("<!--", start, StringComparison.Ordinal) == start)
+                {
+                    int commentEnd = source.IndexOf("-->", start + 4, StringComparison.Ordinal);
+                    int alternateEnd = source.IndexOf("--!>", start + 4, StringComparison.Ordinal);
+                    bool alternate = alternateEnd >= 0 && (commentEnd < 0 || alternateEnd < commentEnd);
+                    if (alternate) commentEnd = alternateEnd;
+                    position = commentEnd < 0 ? source.Length : commentEnd + (alternate ? 4 : 3);
+                    continue;
+                }
+                int end = TagEnd(source, start + 1);
+                if (end < 0) { output.Append(WebUtility.HtmlEncode(source.Substring(start))); break; }
+                int cursor = start + 1;
+                bool closing = cursor < end && source[cursor] == '/';
+                if (closing) cursor++;
+                int nameStart = cursor;
+                while (cursor < end && char.IsLetterOrDigit(source[cursor])) cursor++;
+                string name = source.Substring(nameStart, cursor - nameStart).ToLowerInvariant();
+                position = end + 1;
+                if (name.Length == 0 || !char.IsLetter(source[nameStart]))
+                {
+                    if (source[start + 1] != '!' && source[start + 1] != '?')
+                        output.Append(WebUtility.HtmlEncode(source.Substring(start, end - start + 1)));
+                    continue;
+                }
+                // Read raw-text elements as the browser would, never parsing their
+                // contents as tags or accidentally reviving hidden active markup.
+                if (!closing && (Hidden.Contains(name) || name == "style"))
+                {
+                    int rawEnd = source.IndexOf("</" + name, position, StringComparison.OrdinalIgnoreCase);
+                    if (name == "style" && rawEnd >= 0)
+                    {
+                        var styleAttrs = ReadAttributes(source.Substring(cursor, end - cursor));
+                        string type = Get(styleAttrs, "type");
+                        if (type.Length == 0 || type.Equals("text/css", StringComparison.OrdinalIgnoreCase))
+                            output.Append("<style media=\"").Append(WebUtility.HtmlEncode(Get(styleAttrs, "media")))
+                                .Append("\">").Append(RewriteCss(source.Substring(position, rawEnd - position))).Append("</style>");
+                    }
+                    if (rawEnd < 0) position = source.Length;
+                    else { int stop = TagEnd(source, rawEnd + 2); position = stop < 0 ? source.Length : stop + 1; }
+                    continue;
+                }
+                var attrs = ReadAttributes(source.Substring(cursor, end - cursor));
+                if (name == "meta")
+                {
+                    if (!closing && Get(attrs, "name").Equals("viewport", StringComparison.OrdinalIgnoreCase))
+                        output.Append("<meta name='viewport' content=\"").Append(WebUtility.HtmlEncode(Get(attrs, "content"))).Append("\">");
+                    continue;
+                }
+                if (name == "link")
+                {
+                    string href = RemoteUrl(Get(attrs, "href"));
+                    if (!closing && href != null && Get(attrs, "rel").Equals("stylesheet", StringComparison.OrdinalIgnoreCase))
+                        output.Append("<link rel='stylesheet' href=\"").Append(WebUtility.HtmlEncode(href)).Append("\">");
+                    continue;
+                }
+                if (!Tags.Contains(name)) continue;
+                output.Append('<');
+                if (closing) { output.Append('/').Append(name).Append('>'); continue; }
+                output.Append(name);
+                foreach (var pair in attrs)
+                {
+                    string value = pair.Value;
+                    if (pair.Key == "href" && name == "a") value = Link(value);
+                    else if ((pair.Key == "src" && name == "img") || pair.Key == "background") value = ImageUrl(value);
+                    else if (pair.Key == "srcset" && (name == "img" || name == "source")) value = SourceSet(value);
+                    else if (!Attributes.Contains(pair.Key)) continue;
+                    if (value == null) continue;
+                    if (pair.Key == "style") value = RewriteCss(value);
+                    output.Append(' ').Append(pair.Key).Append("=\"").Append(WebUtility.HtmlEncode(value)).Append('"');
+                }
+                output.Append('>');
+            }
+            return output.Append("</html>").ToString();
+        }
+
+        private static int TagEnd(string source, int start)
+        {
+            char quote = '\0';
+            for (int i = start; i < source.Length; i++)
+            {
+                char c = source[i];
+                if (quote != '\0') { if (c == quote) quote = '\0'; }
+                else if (c == '\'' || c == '"') quote = c;
+                else if (c == '>') return i;
+            }
+            return -1;
+        }
+        private static Dictionary<string, string> ReadAttributes(string source)
+        {
+            var result = new Dictionary<string, string>();
+            foreach (Match match in Attribute.Matches(source))
+            {
+                string key = match.Groups[1].Value.ToLowerInvariant();
+                if (result.ContainsKey(key)) continue;
+                string value = match.Groups[2].Success ? match.Groups[2].Value :
+                    match.Groups[3].Success ? match.Groups[3].Value : match.Groups[4].Value;
+                result.Add(key, WebUtility.HtmlDecode(value));
+            }
+            return result;
+        }
+        private static string Get(Dictionary<string, string> attrs, string key) => attrs.TryGetValue(key, out string value) ? value : "";
+        private static string RemoteUrl(string value)
+        {
+            value = value.Trim();
+            if (value.StartsWith("//", StringComparison.Ordinal)) value = "https:" + value;
+            return Uri.TryCreate(value, UriKind.Absolute, out Uri uri) &&
+                (uri.Scheme == "http" || uri.Scheme == "https") && string.IsNullOrEmpty(uri.UserInfo) ? uri.AbsoluteUri : null;
+        }
+        private static string Link(string value)
+        {
+            value = value.Trim();
+            if (value.StartsWith("#", StringComparison.Ordinal)) return value;
+            if (Uri.TryCreate(value, UriKind.Absolute, out Uri uri) && uri.Scheme == "mailto") return value;
+            return RemoteUrl(value);
+        }
+        private static string ImageUrl(string value)
+        {
+            value = value.Trim();
+            if (value.Length == 0) return null;
+            if (value.StartsWith("cid:", StringComparison.OrdinalIgnoreCase))
+            {
+                try { return "/cid/" + Uri.EscapeDataString(Uri.UnescapeDataString(value.Substring(4)).Trim('<', '>')); }
+                catch (UriFormatException) { return null; }
+            }
+            string remote = RemoteUrl(value);
+            if (remote != null) return remote;
+            if (Regex.IsMatch(value, @"\Adata:image/(png|jpeg|gif|bmp|webp);base64,", RegexOptions.IgnoreCase)) return value;
+            // Relative Content-Location MIME resources are resolved against the
+            // current message only, never against arbitrary local storage.
+            if (!Uri.TryCreate(value, UriKind.Absolute, out Uri unused)) return "/part/" + Uri.EscapeDataString(value);
+            return null;
+        }
+        private static string SourceSet(string source)
+        {
+            var candidates = new List<string>();
+            int i = 0;
+            while (i < source.Length)
+            {
+                while (i < source.Length && (char.IsWhiteSpace(source[i]) || source[i] == ',')) i++;
+                int start = i;
+                while (i < source.Length && !char.IsWhiteSpace(source[i])) i++;
+                string url = source.Substring(start, i - start);
+                bool trailingComma = url.EndsWith(",", StringComparison.Ordinal);
+                url = url.TrimEnd(',');
+                start = i;
+                if (!trailingComma) while (i < source.Length && source[i] != ',') i++;
+                string descriptor = trailingComma ? "" : source.Substring(start, i - start).Trim();
+                if (descriptor.Length != 0 && !Regex.IsMatch(descriptor, @"\A[0-9]+(?:\.[0-9]+)?[wx]\z")) return null;
+                string safe = ImageUrl(url);
+                if (safe == null) return null;
+                candidates.Add(safe + (descriptor.Length > 0 ? " " + descriptor : ""));
+            }
+            return candidates.Count == 0 ? null : string.Join(", ", candidates);
+        }
+        private static string RewriteCss(string css) => ImageCss.Replace(css, match =>
+        {
+            string url = match.Groups[1].Success ? match.Groups[1].Value :
+                match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value;
+            string safe = ImageUrl(url);
+            return safe == null ? "url('')" : "url('" + safe.Replace("'", "%27") + "')";
+        });
+    }
+}

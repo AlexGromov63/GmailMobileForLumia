@@ -7,15 +7,13 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Documents;
 using Windows.UI.Xaml.Media;
-using Windows.UI.Xaml.Media.Imaging;
 using GmailMobile.Localization;
 using GmailMobile.Services;
 
 namespace GmailMobile.Views
 {
-    // Maps decoded body lines to UWP text elements. Links open through the
-    // system launcher; images use the platform bitmap decoder. No email script
-    // or active HTML is executed.
+    // Selectable native text fallback for plain, oversized or unsupported HTML
+    // messages. Full HTML layout is handled separately by EmailHtmlPresenter.
     internal static class EmailBodyPresenter
     {
         // A pathological page can contain thousands of one-character styled
@@ -23,7 +21,7 @@ namespace GmailMobile.Views
         // page falls back to a single selectable plain-text block.
         private const int MaxElements = 3000;
 
-        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines, Func<string, Uri> resolveImage = null)
+        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines)
         {
             if (lines == null || lines.Count == 0) return new StackPanel();
             int estimate = lines.Count;
@@ -32,7 +30,6 @@ namespace GmailMobile.Views
             if (estimate > MaxElements) return PlainText(lines);
 
             var panel = new StackPanel();
-            int imageCount = 0;
             for (int i = 0; i < lines.Count; i++)
             {
                 var line = lines[i];
@@ -51,41 +48,9 @@ namespace GmailMobile.Views
                     if (i < lines.Count - 1) panel.Children.Add(new Border { Height = 10 });
                     continue;
                 }
-                var fragment = new BodyLine { QuoteDepth = line.QuoteDepth, MarkerLevel = line.MarkerLevel };
-                foreach (var span in line.Spans)
-                {
-                    Uri source = span.IsImage && imageCount < 24 ? resolveImage?.Invoke(span.ImageSource) : null;
-                    if (source == null) { fragment.Spans.Add(span); continue; }
-                    if (fragment.Spans.Count > 0)
-                    {
-                        panel.Children.Add(LineElement(fragment));
-                        fragment = new BodyLine { QuoteDepth = line.QuoteDepth };
-                    }
-                    imageCount++;
-                    panel.Children.Add(ImageElement(span, source));
-                }
-                if (fragment.Spans.Count > 0) panel.Children.Add(LineElement(fragment));
+                panel.Children.Add(LineElement(line));
             }
             return panel;
-        }
-
-        private static FrameworkElement ImageElement(BodySpan span, Uri source)
-        {
-            var host = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
-            var fallback = new TextBlock { Text = DisplayText(span), TextWrapping = TextWrapping.Wrap,
-                Foreground = Brush("AppSecondaryTextBrush") };
-            host.Children.Add(fallback);
-            var image = new Image { Stretch = Stretch.Uniform, MaxHeight = 720,
-                HorizontalAlignment = HorizontalAlignment.Left };
-            host.Children.Add(image);
-            var bitmap = new BitmapImage { DecodePixelWidth = 720 };
-            image.ImageOpened += (sender, args) => fallback.Visibility = Visibility.Collapsed;
-            image.ImageFailed += (sender, args) => { image.Source = null; fallback.Visibility = Visibility.Visible; };
-            // Detaching a page releases decoded pixels and stops retaining the source.
-            host.Unloaded += (sender, args) => image.Source = null;
-            image.Source = bitmap;
-            bitmap.UriSource = source;
-            return host;
         }
 
         private static FrameworkElement LineElement(BodyLine line)

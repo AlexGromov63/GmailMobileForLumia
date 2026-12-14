@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
@@ -9,6 +10,7 @@ namespace GmailMobile.Views
     public sealed partial class EmailDetailPage : Page
     {
         private readonly EmailDetailViewModel _vm;
+        private EmailHtmlPresenter htmlPresenter;
 
         internal bool IsDeleting => _vm.IsDeleting;
 
@@ -35,13 +37,41 @@ namespace GmailMobile.Views
             _vm.DeleteSucceeded -= OnDeleteSucceeded;
             _vm.PageChanged -= OnPageChanged;
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
+            htmlPresenter?.Dispose();
+            htmlPresenter = null;
+            HtmlHost.Content = null;
             _ = _vm.CloseAsync();
         }
 
         private void OnViewModelPropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines))
-                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.ResolveImage);
+            if (e.PropertyName == nameof(EmailDetailViewModel.HasAttachments) && !_vm.HasAttachments)
+                AttachmentTray.Visibility = Visibility.Collapsed;
+            if (e.PropertyName == nameof(EmailDetailViewModel.HtmlSourcePath))
+            {
+                htmlPresenter?.Dispose();
+                htmlPresenter = null;
+                HtmlHost.Content = null;
+                if (_vm.UseHtml)
+                {
+                    try
+                    {
+                        var presenter = new EmailHtmlPresenter(_vm.HtmlSourcePath, _vm.FindHtmlImageAsync);
+                        htmlPresenter = presenter;
+                        presenter.Failed += () =>
+                        {
+                            if (ReferenceEquals(htmlPresenter, presenter)) _vm.UseTextFallback();
+                        };
+                        HtmlHost.Content = presenter.View;
+                        BodyHost.Content = null;
+                        presenter.Load();
+                    }
+                    catch (Exception) { _vm.UseTextFallback(); }
+                }
+                else BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
+            }
+            if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines) && !_vm.UseHtml)
+                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines);
         }
 
         private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);
@@ -50,6 +80,12 @@ namespace GmailMobile.Views
         {
             // Navigate back only after a successful deletion.
             if (Frame.CanGoBack) Frame.GoBack();
+        }
+
+        private void AttachmentToggle_Click(object sender, RoutedEventArgs e)
+        {
+            AttachmentTray.Visibility = AttachmentTray.Visibility == Visibility.Visible
+                ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void BackButton_Click(object sender, RoutedEventArgs e)
