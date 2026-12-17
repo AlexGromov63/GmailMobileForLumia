@@ -53,8 +53,10 @@ namespace GmailMobile.Localization
             ["Compose"] = "Compose",
             ["SignIn"] = "Sign In",
             ["SignOut"] = "Sign Out",
+            ["AddAccount"] = "Add account",
             ["SignOutConfirmTitle"] = "Sign out?",
             ["SignOutConfirmMessage"] = "Sign out of {0} on this device?",
+            ["SignOutFallbackConfirmMessage"] = "Sign out of {0}? Another saved account will become active on this device.",
             ["SignInButton"] = "Sign in",
             ["Settings"] = "Settings",
             ["Inbox"] = "Inbox",
@@ -68,6 +70,7 @@ namespace GmailMobile.Localization
             ["Forums"] = "Forums",
             ["SignInToGmail"] = "Sign in to Gmail",
             ["SignInPrompt"] = "Use the Sign In command below to connect your Gmail account.",
+            ["CredentialStoreUnavailable"] = "Windows could not read the saved Gmail accounts. Tap Refresh to try again.",
             ["CouldNotLoad"] = "Could not load",
             ["NoMessagesIn"] = "No messages in",
             ["NoMessagesCategory"] = "No messages in this category",
@@ -121,8 +124,56 @@ namespace GmailMobile.Localization
             ["SettingsSubtitle"] = "Personalize Gmail Mobile",
             ["LanguageTitle"] = "Language",
             ["LanguageDescription"] = "Choose the language used by the app. Message content is not translated.",
+            ["MailUpdatesTitle"] = "Mail updates",
+            ["MailUpdatesDescription"] = "Choose how new mail is checked and announced.",
+            ["MailUpdatesBackgroundTitle"] = "Check for new mail in the background",
+            ["MailUpdatesBackgroundDescription"] = "Windows periodically checks for new mail while the app is closed. Live delivery is a separate setting.",
+            ["MailUpdatesLiveTitle"] = "Live connection",
+            ["MailUpdatesLiveDescription"] = "Near-real-time delivery via IMAP IDLE and Windows socket activity when supported. If IDLE is unavailable, the open app falls back to checking every 5 minutes.",
+            ["MailUpdatesIntervalTitle"] = "Check every",
+            ["MailUpdatesIntervalDescription"] = "How often the fallback background check runs.",
+            ["MailUpdatesInterval15"] = "15 minutes",
+            ["MailUpdatesInterval30"] = "30 minutes",
+            ["MailUpdatesInterval60"] = "1 hour",
+            ["MailUpdatesNotificationsTitle"] = "Notifications",
+            ["MailUpdatesNotificationsDescription"] = "Show a notification when new mail arrives.",
+            ["MailUpdatesForegroundTitle"] = "Show notifications while Gmail Mobile is open",
+            ["MailUpdatesForegroundDescription"] = "Off by default. New mail already appears in the app.",
+            ["MailUpdatesDetailsTitle"] = "Show sender and subject",
+            ["MailUpdatesDetailsDescription"] = "Used in notifications and on the Live Tile.",
+            ["MailUpdatesTimingNote"] = "Windows controls the actual background timing; battery saver and power settings may delay checks. The interval applies only to fallback background checks, not to Live connection socket wakes. The shortest interval is 15 minutes.",
+            ["MailUpdatesBrokerAvailable"] = "Socket wake is available; periodic background checks remain the fallback.",
+            ["MailUpdatesBrokerFallback"] = "Socket wake is unavailable; use periodic background checks as the fallback.",
             ["AppearanceTitle"] = "Appearance",
             ["AppearanceDescription"] = "Follows your phone's light or dark theme and accent color automatically. High Contrast is supported.",
+            ["StorageTitle"] = "Storage",
+            ["StorageDescription"] = "Previews and opened originals are stored only on this phone to speed up startup and offline reading.",
+            ["StorageDownloadedMessagesLabel"] = "Downloaded messages",
+            ["StorageDownloadedMessagesNote"] = "Downloaded-message storage only, not total app storage.",
+            ["StorageCalculating"] = "Calculating…",
+            ["StorageUnavailable"] = "Unavailable",
+            ["StorageKiB"] = "KiB",
+            ["StorageMiB"] = "MiB",
+            ["StorageClearButton"] = "Clear cached mail",
+            ["StorageClearing"] = "Clearing…",
+            ["StorageClearDescription"] = "Deletes local preview and opened-message cache only. Gmail server mail, accounts, credentials and settings are not deleted. Cache may rebuild during normal use.",
+            ["StorageClearConfirmTitle"] = "Clear cached mail?",
+            ["StorageClearConfirmMessage"] = "This deletes local preview and opened-message cache only. It never deletes Gmail server mail, accounts, credentials or settings. The cache may rebuild during normal use.",
+            ["StorageClearConfirmAction"] = "Clear cache",
+            ["StorageClearSuccess"] = "Local cached mail cleared.",
+            ["StorageClearError"] = "Could not clear all cached mail. Some downloaded items may remain. Try again.",
+            ["StorageClearConfirmFailed"] = "Could not open the confirmation dialog. Try again.",
+            ["NotificationNewMessageTitle"] = "New message",
+            ["NotificationNewMessageBody"] = "{0}: {1}",
+            ["NotificationPrivateMessageBody"] = "New mail arrived in your inbox.",
+            ["NotificationMultipleTitle"] = "{0} new messages",
+            ["NotificationTapToOpenInbox"] = "Tap to open your inbox.",
+            ["NotificationAccessibilityUnread"] = "{0} unread messages",
+            ["TileUnreadLine"] = "{0} unread",
+            ["TileNoUnread"] = "No unread mail",
+            ["ToastActivationInvalid"] = "This notification link is no longer valid. Opening your inbox.",
+            ["ToastActivationAccountUnavailable"] = "This account is no longer available. Opening your inbox.",
+            ["ToastActivationMessageUnavailable"] = "This message is no longer available. Opening your inbox.",
             ["English"] = "English",
             ["Russian"] = "Русский"
         };
@@ -161,8 +212,10 @@ namespace GmailMobile.Localization
             ["Compose"] = "Написать",
             ["SignIn"] = "Войти",
             ["SignOut"] = "Выйти",
+            ["AddAccount"] = "Добавить аккаунт",
             ["SignOutConfirmTitle"] = "Выйти из аккаунта?",
             ["SignOutConfirmMessage"] = "Выйти из аккаунта {0} на этом устройстве?",
+            ["SignOutFallbackConfirmMessage"] = "Выйти из аккаунта {0}? После выхода будет активирован другой сохранённый аккаунт.",
             ["SignInButton"] = "Войти",
             ["Settings"] = "Параметры",
             ["Inbox"] = "Входящие",
@@ -176,6 +229,7 @@ namespace GmailMobile.Localization
             ["Forums"] = "Форумы",
             ["SignInToGmail"] = "Войдите в Gmail",
             ["SignInPrompt"] = "Используйте команду «Войти» ниже, чтобы подключить аккаунт Gmail.",
+            ["CredentialStoreUnavailable"] = "Windows не смогла прочитать сохранённые аккаунты Gmail. Нажмите «Обновить», чтобы повторить.",
             ["CouldNotLoad"] = "Не удалось загрузить",
             ["NoMessagesIn"] = "Нет писем:",
             ["NoMessagesCategory"] = "В этой категории нет писем",
@@ -229,8 +283,56 @@ namespace GmailMobile.Localization
             ["SettingsSubtitle"] = "Настройте Gmail Mobile",
             ["LanguageTitle"] = "Язык",
             ["LanguageDescription"] = "Выберите язык интерфейса. Содержимое писем не переводится.",
+            ["MailUpdatesTitle"] = "Обновления почты",
+            ["MailUpdatesDescription"] = "Выберите, как проверять новую почту и как о ней сообщать.",
+            ["MailUpdatesBackgroundTitle"] = "Проверять почту в фоне",
+            ["MailUpdatesBackgroundDescription"] = "Windows периодически проверяет новую почту, пока приложение закрыто. Живая доставка настраивается отдельно.",
+            ["MailUpdatesLiveTitle"] = "Живое подключение",
+            ["MailUpdatesLiveDescription"] = "Почти мгновенная доставка через IMAP IDLE и активность сокета Windows, когда они поддерживаются. Если IDLE недоступен, открытое приложение проверяет почту каждые 5 минут.",
+            ["MailUpdatesIntervalTitle"] = "Проверять каждые",
+            ["MailUpdatesIntervalDescription"] = "Как часто выполняется резервная фоновая проверка.",
+            ["MailUpdatesInterval15"] = "15 минут",
+            ["MailUpdatesInterval30"] = "30 минут",
+            ["MailUpdatesInterval60"] = "1 час",
+            ["MailUpdatesNotificationsTitle"] = "Уведомления",
+            ["MailUpdatesNotificationsDescription"] = "Показывать уведомление о новом письме.",
+            ["MailUpdatesForegroundTitle"] = "Показывать уведомления, когда Gmail Mobile открыт",
+            ["MailUpdatesForegroundDescription"] = "По умолчанию выключено. Новые письма уже видны в приложении.",
+            ["MailUpdatesDetailsTitle"] = "Показывать отправителя и тему",
+            ["MailUpdatesDetailsDescription"] = "Используется в уведомлениях и на плитке.",
+            ["MailUpdatesTimingNote"] = "Фактическое время фоновой проверки определяет Windows; экономия заряда и настройки питания могут отложить проверку. Интервал относится только к резервным фоновым проверкам и не действует на пробуждения живого подключения. Минимальный интервал — 15 минут.",
+            ["MailUpdatesBrokerAvailable"] = "Пробуждение по сокету доступно; периодические фоновые проверки остаются резервными.",
+            ["MailUpdatesBrokerFallback"] = "Пробуждение по сокету недоступно; используйте периодические фоновые проверки как резервные.",
             ["AppearanceTitle"] = "Оформление",
             ["AppearanceDescription"] = "Автоматически использует светлую или тёмную тему телефона и цвет акцента. Поддерживается режим высокой контрастности.",
+            ["StorageTitle"] = "Хранилище",
+            ["StorageDescription"] = "Предпросмотр и открытые оригиналы писем хранятся только на этом телефоне, чтобы ускорить запуск и чтение без подключения к сети.",
+            ["StorageDownloadedMessagesLabel"] = "Загруженные письма",
+            ["StorageDownloadedMessagesNote"] = "Размер хранилища загруженных писем, а не всего приложения.",
+            ["StorageCalculating"] = "Подсчёт…",
+            ["StorageUnavailable"] = "Недоступно",
+            ["StorageKiB"] = "КиБ",
+            ["StorageMiB"] = "МиБ",
+            ["StorageClearButton"] = "Очистить кэш писем",
+            ["StorageClearing"] = "Очистка…",
+            ["StorageClearDescription"] = "Удаляется только локальный кэш предпросмотра и открытых писем. Письма на сервере Gmail, аккаунты, учётные данные и настройки не удаляются. Кэш может снова заполниться при обычной работе.",
+            ["StorageClearConfirmTitle"] = "Очистить кэш писем?",
+            ["StorageClearConfirmMessage"] = "Будут удалены только локальный кэш предпросмотра и открытых писем. Письма на сервере Gmail, аккаунты, учётные данные и настройки не удаляются. Кэш может снова заполниться при обычной работе.",
+            ["StorageClearConfirmAction"] = "Очистить кэш",
+            ["StorageClearSuccess"] = "Локальный кэш писем очищен.",
+            ["StorageClearError"] = "Не удалось полностью очистить кэш писем. Часть загруженных данных могла остаться. Попробуйте снова.",
+            ["StorageClearConfirmFailed"] = "Не удалось открыть окно подтверждения. Попробуйте снова.",
+            ["NotificationNewMessageTitle"] = "Новое письмо",
+            ["NotificationNewMessageBody"] = "{0}: {1}",
+            ["NotificationPrivateMessageBody"] = "Новое письмо во входящих.",
+            ["NotificationMultipleTitle"] = "{0} новых писем",
+            ["NotificationTapToOpenInbox"] = "Нажмите, чтобы открыть входящие.",
+            ["NotificationAccessibilityUnread"] = "Непрочитанных писем: {0}",
+            ["TileUnreadLine"] = "Непрочитанных: {0}",
+            ["TileNoUnread"] = "Нет непрочитанных писем",
+            ["ToastActivationInvalid"] = "Ссылка из уведомления больше не работает. Открываю входящие.",
+            ["ToastActivationAccountUnavailable"] = "Этот аккаунт больше не доступен. Открываю входящие.",
+            ["ToastActivationMessageUnavailable"] = "Это письмо больше не доступно. Открываю входящие.",
             ["English"] = "English",
             ["Russian"] = "Русский"
         };
@@ -260,7 +362,9 @@ namespace GmailMobile.Localization
         public string SignIn => T("SignIn");
         public string SignOutConfirmTitle => T(nameof(SignOutConfirmTitle));
         public string SignOutConfirmMessage => T(nameof(SignOutConfirmMessage));
+        public string SignOutFallbackConfirmMessage => T(nameof(SignOutFallbackConfirmMessage));
         public string SignOut => T("SignOut");
+        public string AddAccount => T(nameof(AddAccount));
         public string SignInButton => T("SignInButton");
         public string Settings => T("Settings");
         public string Inbox => T("Inbox");
@@ -274,6 +378,7 @@ namespace GmailMobile.Localization
         public string Forums => T("Forums");
         public string SignInToGmail => T("SignInToGmail");
         public string SignInPrompt => T("SignInPrompt");
+        public string CredentialStoreUnavailable => T(nameof(CredentialStoreUnavailable));
         public string CouldNotLoad => T("CouldNotLoad");
         public string NoMessagesIn => T("NoMessagesIn");
         public string NoMessagesCategory => T("NoMessagesCategory");
@@ -327,8 +432,56 @@ namespace GmailMobile.Localization
         public string SettingsSubtitle => T("SettingsSubtitle");
         public string LanguageTitle => T("LanguageTitle");
         public string LanguageDescription => T("LanguageDescription");
+        public string MailUpdatesTitle => T("MailUpdatesTitle");
+        public string MailUpdatesDescription => T("MailUpdatesDescription");
+        public string MailUpdatesBackgroundTitle => T("MailUpdatesBackgroundTitle");
+        public string MailUpdatesBackgroundDescription => T("MailUpdatesBackgroundDescription");
+        public string MailUpdatesLiveTitle => T("MailUpdatesLiveTitle");
+        public string MailUpdatesLiveDescription => T("MailUpdatesLiveDescription");
+        public string MailUpdatesIntervalTitle => T("MailUpdatesIntervalTitle");
+        public string MailUpdatesIntervalDescription => T("MailUpdatesIntervalDescription");
+        public string MailUpdatesInterval15 => T("MailUpdatesInterval15");
+        public string MailUpdatesInterval30 => T("MailUpdatesInterval30");
+        public string MailUpdatesInterval60 => T("MailUpdatesInterval60");
+        public string MailUpdatesNotificationsTitle => T("MailUpdatesNotificationsTitle");
+        public string MailUpdatesNotificationsDescription => T("MailUpdatesNotificationsDescription");
+        public string MailUpdatesForegroundTitle => T("MailUpdatesForegroundTitle");
+        public string MailUpdatesForegroundDescription => T("MailUpdatesForegroundDescription");
+        public string MailUpdatesDetailsTitle => T("MailUpdatesDetailsTitle");
+        public string MailUpdatesDetailsDescription => T("MailUpdatesDetailsDescription");
+        public string MailUpdatesTimingNote => T("MailUpdatesTimingNote");
+        public string MailUpdatesBrokerAvailable => T(nameof(MailUpdatesBrokerAvailable));
+        public string MailUpdatesBrokerFallback => T(nameof(MailUpdatesBrokerFallback));
         public string AppearanceTitle => T("AppearanceTitle");
         public string AppearanceDescription => T("AppearanceDescription");
+        public string StorageTitle => T("StorageTitle");
+        public string StorageDescription => T("StorageDescription");
+        public string StorageDownloadedMessagesLabel => T("StorageDownloadedMessagesLabel");
+        public string StorageDownloadedMessagesNote => T("StorageDownloadedMessagesNote");
+        public string StorageCalculating => T("StorageCalculating");
+        public string StorageUnavailable => T("StorageUnavailable");
+        public string StorageKiB => T("StorageKiB");
+        public string StorageMiB => T("StorageMiB");
+        public string StorageClearButton => T("StorageClearButton");
+        public string StorageClearing => T("StorageClearing");
+        public string StorageClearDescription => T("StorageClearDescription");
+        public string StorageClearConfirmTitle => T("StorageClearConfirmTitle");
+        public string StorageClearConfirmMessage => T("StorageClearConfirmMessage");
+        public string StorageClearConfirmAction => T("StorageClearConfirmAction");
+        public string StorageClearSuccess => T("StorageClearSuccess");
+        public string StorageClearError => T("StorageClearError");
+        public string StorageClearConfirmFailed => T("StorageClearConfirmFailed");
+        public string NotificationNewMessageTitle => T(nameof(NotificationNewMessageTitle));
+        public string NotificationNewMessageBody => T(nameof(NotificationNewMessageBody));
+        public string NotificationPrivateMessageBody => T(nameof(NotificationPrivateMessageBody));
+        public string NotificationMultipleTitle => T(nameof(NotificationMultipleTitle));
+        public string NotificationTapToOpenInbox => T(nameof(NotificationTapToOpenInbox));
+        public string NotificationAccessibilityUnread => T(nameof(NotificationAccessibilityUnread));
+        public string TileUnreadLine => T(nameof(TileUnreadLine));
+        public string TileNoUnread => T(nameof(TileNoUnread));
+        public string ToastActivationInvalid => T(nameof(ToastActivationInvalid));
+        public string ToastActivationAccountUnavailable => T(nameof(ToastActivationAccountUnavailable));
+        public string ToastActivationMessageUnavailable => T(nameof(ToastActivationMessageUnavailable));
         public string English => T("English");
         public string Russian => T("Russian");
 
@@ -446,8 +599,10 @@ namespace GmailMobile.Localization
             Raise(nameof(Compose));
             Raise(nameof(SignIn));
             Raise(nameof(SignOut));
+            Raise(nameof(AddAccount));
             Raise(nameof(SignOutConfirmTitle));
             Raise(nameof(SignOutConfirmMessage));
+            Raise(nameof(SignOutFallbackConfirmMessage));
             Raise(nameof(SignInButton));
             Raise(nameof(Settings));
             Raise(nameof(Inbox));
@@ -461,6 +616,7 @@ namespace GmailMobile.Localization
             Raise(nameof(Forums));
             Raise(nameof(SignInToGmail));
             Raise(nameof(SignInPrompt));
+            Raise(nameof(CredentialStoreUnavailable));
             Raise(nameof(CouldNotLoad));
             Raise(nameof(NoMessagesIn));
             Raise(nameof(NoMessagesCategory));
@@ -514,8 +670,56 @@ namespace GmailMobile.Localization
             Raise(nameof(SettingsSubtitle));
             Raise(nameof(LanguageTitle));
             Raise(nameof(LanguageDescription));
+            Raise(nameof(MailUpdatesTitle));
+            Raise(nameof(MailUpdatesDescription));
+            Raise(nameof(MailUpdatesBackgroundTitle));
+            Raise(nameof(MailUpdatesBackgroundDescription));
+            Raise(nameof(MailUpdatesLiveTitle));
+            Raise(nameof(MailUpdatesLiveDescription));
+            Raise(nameof(MailUpdatesIntervalTitle));
+            Raise(nameof(MailUpdatesIntervalDescription));
+            Raise(nameof(MailUpdatesInterval15));
+            Raise(nameof(MailUpdatesInterval30));
+            Raise(nameof(MailUpdatesInterval60));
+            Raise(nameof(MailUpdatesNotificationsTitle));
+            Raise(nameof(MailUpdatesNotificationsDescription));
+            Raise(nameof(MailUpdatesForegroundTitle));
+            Raise(nameof(MailUpdatesForegroundDescription));
+            Raise(nameof(MailUpdatesDetailsTitle));
+            Raise(nameof(MailUpdatesDetailsDescription));
+            Raise(nameof(MailUpdatesTimingNote));
+            Raise(nameof(MailUpdatesBrokerAvailable));
+            Raise(nameof(MailUpdatesBrokerFallback));
             Raise(nameof(AppearanceTitle));
             Raise(nameof(AppearanceDescription));
+            Raise(nameof(StorageTitle));
+            Raise(nameof(StorageDescription));
+            Raise(nameof(StorageDownloadedMessagesLabel));
+            Raise(nameof(StorageDownloadedMessagesNote));
+            Raise(nameof(StorageCalculating));
+            Raise(nameof(StorageUnavailable));
+            Raise(nameof(StorageKiB));
+            Raise(nameof(StorageMiB));
+            Raise(nameof(StorageClearButton));
+            Raise(nameof(StorageClearing));
+            Raise(nameof(StorageClearDescription));
+            Raise(nameof(StorageClearConfirmTitle));
+            Raise(nameof(StorageClearConfirmMessage));
+            Raise(nameof(StorageClearConfirmAction));
+            Raise(nameof(StorageClearSuccess));
+            Raise(nameof(StorageClearError));
+            Raise(nameof(StorageClearConfirmFailed));
+            Raise(nameof(NotificationNewMessageTitle));
+            Raise(nameof(NotificationNewMessageBody));
+            Raise(nameof(NotificationPrivateMessageBody));
+            Raise(nameof(NotificationMultipleTitle));
+            Raise(nameof(NotificationTapToOpenInbox));
+            Raise(nameof(NotificationAccessibilityUnread));
+            Raise(nameof(TileUnreadLine));
+            Raise(nameof(TileNoUnread));
+            Raise(nameof(ToastActivationInvalid));
+            Raise(nameof(ToastActivationAccountUnavailable));
+            Raise(nameof(ToastActivationMessageUnavailable));
             Raise(nameof(English));
             Raise(nameof(Russian));
         }

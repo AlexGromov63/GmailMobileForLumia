@@ -6,7 +6,7 @@ Run from the source checkout with the .NET 8 SDK:
 dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj
 ```
 
-After the first restore, `--no-restore` can be added. The latest run passed all **19 groups**. Failures produce a nonzero exit code.
+After the first restore, `--no-restore` can be added. The current run passes all **77 groups** against the shipping `1.1.0.0` manifest version, including the Goal D manifest assertion. Failures produce a nonzero exit code.
 
 This standalone console program has no test-framework or NuGet package dependencies. It compiles the shipping mail services, reader, models, localization, commands, view models and both native/HTML body presenters with C# 7.3 enabled. Roslyn from the installed SDK also parses every application C# file, including the Windows-only pages.
 
@@ -17,13 +17,22 @@ The checks cover:
 - HTML layout/dimension retention, filtering, print/template/noscript handling, progressive CID resources, local-stream origin restrictions, readable image previews and safe links.
 - Deferred WebView navigation, both Loaded/Load request orders, initial about:blank suppression, readiness notifications and readable fallback. The substitutes intentionally omit IsLoaded to catch the reported SDK mismatch.
 - Scripted IMAP/SMTP operations, folder discovery, UID/UIDVALIDITY pagination, load-more retries, category cycling and independent bounded Pivot data.
+- Mail-update settings defaults, persistence, validation, independent Live-connection/timer toggles and string parity.
+- Multiple saved accounts: PasswordVault migration, add/duplicate update, switch, remove/sign-out fallback, wrong-account isolation and account picker/UI flows. Account-scoped caches, sync state, notifications and purge.
+- Incremental sync: STATUS parsing, first-run baseline, bounded new-UID header fetches, UIDVALIDITY reset, restart dedupe, shared gate, burst coalescing, active-only scope and sequential all-account timer runs.
+- Background TimeTrigger registration/interval changes/denied access, sign-in re-ensure after account activation and deferral/cancellation; foreground IMAP IDLE capability/protocol, keepalive re-IDLE, reconnect backoff, no-IDLE app-open status fallback and account-switch invalidation.
+- Optional socket broker: registration and wake/DoNotWake fallback, exact IDLE ownership transfer/reclaim, suspension/resume, SocketActivity/KeepAliveTimerExpired/SocketClosed activation handling, foreground handback, concurrent/cold ownership, stale-account discard, disable/sign-out disposal and power/network downgrade latch.
+- Persistent preview cache: exact Gmail-order newest-25 rows, account/folder/category isolation, first-page cursor and stale/offline restart, atomic writes/corruption recovery, dirty-event coalescing/selection priority, UIDVALIDITY/deletion/account purge, global clear failure reporting and scroll/deactivation bounds.
+- Opened-message cache: offline hit and progressive raw/attachment replay, integrity/corruption/partial-download rejection, 25 MiB per-message and 100 MiB global LRU limits, eviction preserving previews, Trash/UIDVALIDITY/account purge and index recovery.
+- Live tile/badge aggregate and private modes, zero/signed-out clear, XML escaping and account purge; single/summary toast content, foreground `SuppressPopup`, notifications-off/system-disabled behavior; cold/warm activation routing and malformed/stale/wrong-account/missing fallback; shared normal-launch/toast delivery startup and Goal D/E wiring, manifest and source checks.
+- Category collection identity, sequential bounded prefetch/cancellation and scroll-anchor lifecycle source checks.
 - Account restoration/rejection, the account subtitle, sign-out confirmation/cancellation, credential retention/removal, compose state and offline localization.
 - Source/project inclusion, XAML resources/string bindings, native Pivot markup, qualified asset-family references and the dimensions of all 44 PNG variants.
 
-`PlatformSubstitutes.cs` supplies local storage, a credential locker, scripted sockets and small XAML/WebView/dialog substitutes. No real Gmail account or network is used. Dialog choices and lifecycle events are simulated; the tests do not render HTML or animate a real Pivot.
+`PlatformSubstitutes.cs` supplies local storage, a credential locker, scripted sockets and small XAML/WebView/dialog/background/socket-activity/notification substitutes. No real Gmail account, network, Windows shell, Windows background/socket infrastructure, XAML rendering or .NET Native execution is used. Dialog choices and lifecycle events are simulated; the tests do not render HTML or animate a real Pivot.
 
-A passing portable run does not prove target-SDK API compatibility. The substitutes are deliberately small and may miss a Windows-only API mismatch; Windows restore/build is still required. TLS/certificate negotiation, EdgeHTML visual output, image latency, native file pickers/launchers, PRI asset selection, signing and .NET Native execution are not emulated. Verify those on Windows and the Lumia before distribution.
+A passing portable run does not prove target-SDK API compatibility. The substitutes are deliberately small and may miss a Windows-only API mismatch; Windows restore/build is still required. TLS/certificate negotiation, EdgeHTML visual output, image latency, native file pickers/launchers, PRI asset selection, signing and .NET Native execution are not emulated. Verify those on Windows and the Lumia before distribution; Release ARM build/sign/install, real Gmail app-password/IMAP IDLE, TimeTrigger scheduling, SocketActivity transfer/wake/recovery, toast/tile/Action Center activation and device memory/battery/timing remain unverified gates.
 
 The .NET 8 host supplies its own code-page provider. These checks do not restore the UWP dependency graph. The app uses the CodePages 4.0.1 dependency supplied by Microsoft.NETCore.UniversalWindowsPlatform 6.2.14 for minimum OS 15063, without a separate version override.
 
-The checks remain separate from the UWP build and add no dependencies to the app. TASK.md and PROGRESS.md are local ignored notes; public build and device acceptance steps are in [README](../../README.md) and [release notes](../../RELEASE.md).
+The checks remain separate from the UWP build and add no dependencies to the app. TASK.md and PROGRESS.md are local ignored notes; public build and device acceptance steps are in [README](../../README.md).

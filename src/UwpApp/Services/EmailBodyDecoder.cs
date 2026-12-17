@@ -192,11 +192,7 @@ namespace GmailMobile.Services
                         {
                             int start = f + 2;
                             int take = Math.Min(length, flags.Length - start);
-                            if (take > 0)
-                            {
-                                try { span.ImageAlt = Encoding.UTF8.GetString(Convert.FromBase64String(flags.Substring(start, take))); }
-                                catch (FormatException) { span.ImageAlt = ""; }
-                            }
+                            if (take > 0) span.ImageAlt = FlagText(flags.Substring(start, take));
                             f = start + take - 1;
                         }
                         else f = flags.Length;
@@ -211,11 +207,7 @@ namespace GmailMobile.Services
                         {
                             int start = f + 2;
                             int take = Math.Min(length, flags.Length - start);
-                            if (take > 0)
-                            {
-                                try { span.ImageSource = Encoding.UTF8.GetString(Convert.FromBase64String(flags.Substring(start, take))); }
-                                catch (FormatException) { span.ImageSource = ""; }
-                            }
+                            if (take > 0) span.ImageSource = FlagText(flags.Substring(start, take));
                             f = start + take - 1;
                         }
                         else f = flags.Length;
@@ -231,6 +223,15 @@ namespace GmailMobile.Services
             }
             span.Link = link;
             return span;
+        }
+
+        // Flags come from BodyRecordWriter, but a damaged page can still carry a
+        // truncated length or malformed payload. Decode through the validated
+        // Base64 path so a bad record fails quietly instead of raising.
+        private static string FlagText(string data)
+        {
+            byte[] bytes = MailMime.FromBase64(data);
+            return bytes == null || bytes.Length == 0 ? "" : Encoding.UTF8.GetString(bytes);
         }
 
         private static int TakeDigits(string flags, ref int index)

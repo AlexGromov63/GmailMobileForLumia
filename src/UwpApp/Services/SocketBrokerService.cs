@@ -1,0 +1,1534 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Windows.ApplicationModel.Background;
+using Windows.Foundation;
+using Windows.Networking.Sockets;
+using Windows.Networking.Connectivity;
+using Windows.Storage;
+using Windows.Storage.Streams;
+using Windows.System.Power;
+
+namespace GmailMobile.Services
+{
+    public enum SocketBrokerRegistrationStatus
+    {
+        Disabled = 0,
+        Registered = 1,
+        AlreadyRegistered = 2,
+        Denied = 3,
+        Unsupported = 4,
+        Failed = 5
+    }
+
+    public enum SocketBrokerActivationOutcome
+    {
+        None = 0,
+        Ignored = 1,
+        StaleDiscarded = 2,
+        Disabled = 3,
+        Processed = 4,
+        KeepAliveRenewed = 5,
+        Reconnected = 6,
+        ReconnectFailed = 7,
+        HandedBack = 8,
+        Cancelled = 9,
+        Failed = 10
+    }
+
+    public sealed class SocketBrokerStatusChangedEventArgs : EventArgs
+    {
+        internal SocketBrokerStatusChangedEventArgs(SocketBrokerRegistrationStatus status, string error)
+        {
+            Status = status;
+            Error = error;
+        }
+
+        public SocketBrokerRegistrationStatus Status { get; }
+        public string Error { get; }
+        public bool IsAvailable => Status == SocketBrokerRegistrationStatus.Registered ||
+            Status == SocketBrokerRegistrationStatus.AlreadyRegistered;
+        public bool UsesFallback => !IsAvailable;
+    }
+
+    internal sealed class SocketBrokerIdleState
+    {
+        internal string AccountKey;
+        internal string IdleTag;
+        internal int Sequence;
+    }
+
+    internal sealed class SocketBrokerReclaimResult
+    {
+        internal StreamSocket Socket;
+        internal SocketActivityInformation Information;
+        internal string SocketId;
+        internal string AccountKey;
+        internal string IdleTag;
+        internal int Sequence;
+        internal int DiscardedStale;
+        internal int DiscardedDuplicates;
+    }
+
+    /// <summary>
+    /// Optional Windows socket-broker enhancement for the active account. It
+    /// registers one in-process SocketActivityTrigger task (no TaskEntryPoint,
+    /// IsNetworkRequested=true), enables ownership transfer before Connect,
+    /// transfers at most one IDLE socket on suspension, and reclaims stale or
+    /// matching sockets on resume/activation. Every unsupported, denied or
+    /// broken broker path degrades cleanly to foreground IDLE and the existing
+    /// independent TimeTrigger.
+    /// </summary>
+    internal static class SocketBrokerService
+    {
+        public const string TaskName = "GmailMobile.SocketBroker";
+        internal const int WakeHResultElementNotFound = unchecked((int)0x80070490);
+
+        internal const string OwnershipSocketIdKey = "mail_socket_broker_socket_id";
+        internal const string OwnershipAccountKeyKey = "mail_socket_broker_account_key";
+        private const string FailureLatchKey = "mail_socket_broker_failure_latch";
+        private const string FailureStatusKey = "mail_socket_broker_failure_status";
+        private const string FailureReasonKey = "mail_socket_broker_failure_reason";
+        private const string FailureEnvironmentKey = "mail_socket_broker_failure_environment";
+        private const string ContextPrefix = "GMIDLE2\n";
+
+        private static readonly object Sync = new object();
+        private static SemaphoreSlim RegistrationGate = new SemaphoreSlim(1, 1);
+        private static SemaphoreSlim OwnershipGate = new SemaphoreSlim(1, 1);
+        private static readonly HashSet<string> ClaimedSocketIds =
+            new HashSet<string>(StringComparer.Ordinal);
+
+        private static bool registered;
+        private static bool brokerReady;
+        private static Guid taskId;
+        private static SocketBrokerRegistrationStatus lastStatus = SocketBrokerRegistrationStatus.Disabled;
+        private static string lastError;
+        private static bool wakeFromLowPowerSupported;
+        private static SocketActivityConnectedStandbyAction? lastStandbyAction;
+        private static string brokeredSocketId;
+        private static string brokeredAccountKey;
+        private static int transferCount;
+        private static int discardedSocketCount;
+        private static int reclaimCount;
+        private static int activationCount;
+
+        // Last activation diagnostics for tests/Settings status only.
+        private static SocketActivityTriggerReason lastActivationReason = SocketActivityTriggerReason.None;
+        private static SocketBrokerActivationOutcome lastActivationOutcome = SocketBrokerActivationOutcome.None;
+
+        public static SocketBrokerRegistrationStatus LastStatus
+        {
+            get { lock (Sync) { return lastStatus; } }
+        }
+        public static string LastError
+        {
+            get { lock (Sync) { return lastError; } }
+        }
+        internal static bool IsRegistered
+        {
+            get { lock (Sync) { return registered; } }
+        }
+        internal static bool IsBrokerReady
+        {
+            get { lock (Sync) { return brokerReady && registered && taskId != Guid.Empty; } }
+        }
+        internal static Guid TaskId
+        {
+            get { lock (Sync) { return taskId; } }
+        }
+        internal static bool WakeFromLowPowerSupported
+        {
+            get { lock (Sync) { return wakeFromLowPowerSupported; } }
+        }
+        internal static SocketActivityConnectedStandbyAction? LastStandbyAction
+        {
+            get { lock (Sync) { return lastStandbyAction; } }
+        }
+        internal static string BrokeredSocketId
+        {
+            get { lock (Sync) { return brokeredSocketId; } }
+        }
+        internal static string BrokeredAccountKey
+        {
+            get { lock (Sync) { return brokeredAccountKey; } }
+        }
+        internal static int TransferCount
+        {
+            get { lock (Sync) { return transferCount; } }
+        }
+        internal static int DiscardedSocketCount
+        {
+            get { lock (Sync) { return discardedSocketCount; } }
+        }
+        internal static int ReclaimCount
+        {
+            get { lock (Sync) { return reclaimCount; } }
+        }
+        internal static int ActivationCount
+        {
+            get { lock (Sync) { return activationCount; } }
+        }
+        internal static SocketBrokerActivationOutcome LastActivationOutcome
+        {
+            get { lock (Sync) { return lastActivationOutcome; } }
+        }
+        internal static SocketActivityTriggerReason LastActivationReason
+        {
+            get { lock (Sync) { return lastActivationReason; } }
+        }
+
+        /// <summary>One availability/fallback stream consumed by Settings.</summary>
+        public static event EventHandler<SocketBrokerStatusChangedEventArgs> StatusChanged;
+
+        internal static async Task<SocketBrokerRegistrationStatus> EnsureRegisteredAsync(bool force = false)
+        {
+            await RegistrationGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await EnsureRegisteredCoreAsync(force).ConfigureAwait(false);
+            }
+            finally
+            {
+                RegistrationGate.Release();
+            }
+        }
+
+        private static async Task<SocketBrokerRegistrationStatus> EnsureRegisteredCoreAsync(bool force)
+        {
+            try { MailUpdateSettings.Current.Reload(); }
+            catch (Exception) { }
+
+            if (!MailUpdateSettings.Current.LiveConnectionEnabled || !AuthService.IsAuthenticated)
+            {
+                InvalidateCore(null, unregisterTask: true);
+                return PublishStatus(SocketBrokerRegistrationStatus.Disabled, null);
+            }
+
+            SocketBrokerRegistrationStatus latchedStatus;
+            string latchedError;
+            bool environmentRecoverable;
+            bool latched = ReadFailureLatch(out latchedStatus, out latchedError,
+                out environmentRecoverable);
+            if (force) ResetFailureLatch();
+            else if (latched)
+            {
+                // Only wake/power/connectivity failures may auto-recover, and
+                // only after all three prerequisites are proven healthy. An API,
+                // registration or transfer failure requires explicit retry.
+                if (!environmentRecoverable)
+                    return PublishStatus(latchedStatus, latchedError);
+                SocketBrokerRegistrationStatus recoveredStatus;
+                string recoveredError;
+                if (!CheckEnvironment(out recoveredStatus, out recoveredError))
+                    return PublishStatus(latchedStatus, latchedError ?? recoveredError);
+                ResetFailureLatch();
+            }
+
+            SocketBrokerRegistrationStatus environmentStatus;
+            string environmentError;
+            if (!CheckEnvironment(out environmentStatus, out environmentError))
+            {
+                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
+                    environmentRecoverable: true);
+                return LastStatus;
+            }
+
+            BackgroundAccessStatus access;
+            try
+            {
+                access = await BackgroundExecutionManager.RequestAccessAsync().AsTask().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                DisableAfterFailure(ex, SocketBrokerRegistrationStatus.Failed);
+                return LastStatus;
+            }
+            if (access != BackgroundAccessStatus.AlwaysAllowed &&
+                access != BackgroundAccessStatus.AllowedSubjectToSystemPolicy)
+            {
+                InvalidateCore(null, unregisterTask: true);
+                return PublishStatus(SocketBrokerRegistrationStatus.Denied, access.ToString());
+            }
+
+            var existing = FindRegistrations();
+            if (existing.Count > 0 && !force)
+            {
+                var current = existing[0];
+                bool already = IsRegistered && TaskId == current.TaskId;
+                for (int i = 1; i < existing.Count; i++) Unregister(existing[i]);
+                AdoptExisting(current, true);
+                return already
+                    ? PublishStatus(SocketBrokerRegistrationStatus.AlreadyRegistered, null)
+                    : PublishStatus(SocketBrokerRegistrationStatus.Registered, null);
+            }
+
+            foreach (var registration in existing) Unregister(registration);
+
+            try
+            {
+                var trigger = new SocketActivityTrigger();
+                if (!trigger.IsWakeFromLowPowerSupported)
+                    throw new InvalidOperationException("Socket wake from low power is not supported.");
+                var builder = new BackgroundTaskBuilder { Name = TaskName };
+                // No TaskEntryPoint: App.OnBackgroundActivated routes
+                // SocketActivityTriggerDetails into this service in-process.
+                builder.SetTrigger(trigger);
+                builder.IsNetworkRequested = true;
+                var registration = builder.Register();
+                lock (Sync)
+                {
+                    registered = true;
+                    brokerReady = true;
+                    taskId = registration.TaskId;
+                    wakeFromLowPowerSupported = true;
+                    lastError = null;
+                }
+                return PublishStatus(SocketBrokerRegistrationStatus.Registered, null);
+            }
+            catch (Exception ex)
+            {
+                DisableAfterFailure(ex, SocketBrokerRegistrationStatus.Failed);
+                return LastStatus;
+            }
+        }
+
+        // Adopts an existing OS registration after a new app instance starts.
+        private static void AdoptExisting(IBackgroundTaskRegistration current,
+            bool wakeProperty)
+        {
+            lock (Sync)
+            {
+                registered = true;
+                brokerReady = true;
+                taskId = current.TaskId;
+                wakeFromLowPowerSupported = wakeProperty;
+                lastError = null;
+            }
+        }
+
+        private static SocketBrokerRegistrationStatus PublishStatus(SocketBrokerRegistrationStatus status, string error)
+        {
+            lock (Sync)
+            {
+                lastStatus = status;
+                lastError = error;
+            }
+            var handler = StatusChanged;
+            if (handler != null)
+            {
+                var args = new SocketBrokerStatusChangedEventArgs(status, error);
+                foreach (var subscriber in handler.GetInvocationList())
+                {
+                    try { ((EventHandler<SocketBrokerStatusChangedEventArgs>)subscriber)(null, args); }
+                    catch (Exception) { /* Settings cannot fail broker lifecycle. */ }
+                }
+            }
+            return status;
+        }
+
+        private static bool CheckEnvironment(out SocketBrokerRegistrationStatus status, out string error)
+        {
+            status = SocketBrokerRegistrationStatus.Failed;
+            error = null;
+            try
+            {
+                var trigger = new SocketActivityTrigger();
+                bool wake = trigger.IsWakeFromLowPowerSupported;
+                lock (Sync) { wakeFromLowPowerSupported = wake; }
+                if (!wake)
+                {
+                    status = SocketBrokerRegistrationStatus.Unsupported;
+                    error = "Socket wake from low power is not supported.";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                status = SocketBrokerRegistrationStatus.Unsupported;
+                error = ex.Message;
+                return false;
+            }
+
+            try
+            {
+                if (PowerManager.EnergySaverStatus == EnergySaverStatus.On)
+                {
+                    error = "Battery saver is on.";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+
+            try
+            {
+                var profile = NetworkInformation.GetInternetConnectionProfile();
+                if (profile == null || profile.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.InternetAccess)
+                {
+                    error = "Internet access is unavailable.";
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool ReadFailureLatch(out SocketBrokerRegistrationStatus status,
+            out string error, out bool environmentRecoverable)
+        {
+            status = SocketBrokerRegistrationStatus.Failed;
+            error = null;
+            environmentRecoverable = false;
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                object raw;
+                if (values == null || !values.TryGetValue(FailureLatchKey, out raw) || !(raw is bool) || !(bool)raw)
+                    return false;
+                object rawStatus;
+                if (values.TryGetValue(FailureStatusKey, out rawStatus) && rawStatus is int)
+                    status = (SocketBrokerRegistrationStatus)(int)rawStatus;
+                object rawError;
+                if (values.TryGetValue(FailureReasonKey, out rawError)) error = rawError as string;
+                object rawEnvironment;
+                if (values.TryGetValue(FailureEnvironmentKey, out rawEnvironment) && rawEnvironment is bool)
+                    environmentRecoverable = (bool)rawEnvironment;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static void SetFailureLatch(SocketBrokerRegistrationStatus status, string error,
+            bool environmentRecoverable)
+        {
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                values[FailureLatchKey] = true;
+                values[FailureStatusKey] = (int)status;
+                values[FailureReasonKey] = error ?? string.Empty;
+                values[FailureEnvironmentKey] = environmentRecoverable;
+            }
+            catch (Exception) { /* in-memory disablement still applies */ }
+        }
+
+        // Explicit settings retry only. Normal launch never calls this unless
+        // CheckEnvironment has independently proven recovery.
+        internal static void ResetFailureLatch()
+        {
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                values.Remove(FailureLatchKey);
+                values.Remove(FailureStatusKey);
+                values.Remove(FailureReasonKey);
+                values.Remove(FailureEnvironmentKey);
+            }
+            catch (Exception) { }
+        }
+
+        private static bool TryReadPersistedOwnership(out string socketId, out string accountKey)
+        {
+            socketId = null;
+            accountKey = null;
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                object rawId, rawKey;
+                if (values == null || !values.TryGetValue(OwnershipSocketIdKey, out rawId) ||
+                    !values.TryGetValue(OwnershipAccountKeyKey, out rawKey)) return false;
+                socketId = rawId as string;
+                accountKey = AccountStore.NormalizeKey(rawKey as string);
+                if (string.IsNullOrEmpty(socketId) || accountKey == null)
+                {
+                    socketId = null;
+                    accountKey = null;
+                    return false;
+                }
+                lock (Sync)
+                {
+                    brokeredSocketId = socketId;
+                    brokeredAccountKey = accountKey;
+                }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static bool PersistOwnership(string socketId, string accountKey)
+        {
+            if (string.IsNullOrEmpty(socketId) || AccountStore.NormalizeKey(accountKey) == null) return false;
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                values[OwnershipSocketIdKey] = socketId;
+                values[OwnershipAccountKeyKey] = AccountStore.NormalizeKey(accountKey);
+                lock (Sync)
+                {
+                    brokeredSocketId = socketId;
+                    brokeredAccountKey = accountKey;
+                }
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static void ClearPersistedOwnership(string socketId = null)
+        {
+            try
+            {
+                var values = ApplicationData.Current.LocalSettings.Values;
+                object existing;
+                if (socketId == null || (values.TryGetValue(OwnershipSocketIdKey, out existing) &&
+                    string.Equals(existing as string, socketId, StringComparison.Ordinal)))
+                {
+                    values.Remove(OwnershipSocketIdKey);
+                    values.Remove(OwnershipAccountKeyKey);
+                }
+            }
+            catch (Exception) { }
+            lock (Sync)
+            {
+                if (socketId == null || string.Equals(brokeredSocketId, socketId, StringComparison.Ordinal))
+                {
+                    brokeredSocketId = null;
+                    brokeredAccountKey = null;
+                }
+            }
+        }
+
+        private static List<IBackgroundTaskRegistration> FindRegistrations()
+        {
+            var found = new List<IBackgroundTaskRegistration>();
+            try
+            {
+                var all = BackgroundTaskRegistration.AllTasks;
+                if (all == null) return found;
+                foreach (var pair in all)
+                {
+                    if (pair.Value != null &&
+                        string.Equals(pair.Value.Name, TaskName, StringComparison.Ordinal))
+                        found.Add(pair.Value);
+                }
+            }
+            catch (Exception) { }
+            return found;
+        }
+
+        private static void Unregister(IBackgroundTaskRegistration registration)
+        {
+            try { registration?.Unregister(true); }
+            catch (Exception) { }
+        }
+
+        private static void UnregisterOwnRegistrations()
+        {
+            var own = FindRegistrations();
+            for (int i = 0; i < own.Count; i++) Unregister(own[i]);
+        }
+
+        private static void InvalidateCore(string reason, bool unregisterTask)
+        {
+            DiscardAllBrokeredSockets();
+            if (unregisterTask) UnregisterOwnRegistrations();
+            lock (Sync)
+            {
+                registered = false;
+                brokerReady = false;
+                taskId = Guid.Empty;
+                brokeredSocketId = null;
+                brokeredAccountKey = null;
+                lastStandbyAction = null;
+                if (reason != null) lastError = reason;
+            }
+        }
+
+        internal static async Task InvalidateAsync(string reason = null, bool unregisterTask = true)
+        {
+            await RegistrationGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                InvalidateCore(reason, unregisterTask);
+                PublishStatus(unregisterTask ? SocketBrokerRegistrationStatus.Disabled : LastStatus, reason);
+            }
+            finally
+            {
+                RegistrationGate.Release();
+            }
+        }
+
+        // Synchronous variant for auth/settings callbacks: closes and discards
+        // any brokered socket for the old account and unregisters only this
+        // broker task, never the independent TimeTrigger.
+        internal static void InvalidateForLifecycle(string reason, bool unregisterTask)
+        {
+            RegistrationGate.Wait();
+            try
+            {
+                InvalidateCore(reason, unregisterTask);
+                PublishStatus(unregisterTask ? SocketBrokerRegistrationStatus.Disabled : LastStatus, reason);
+            }
+            finally
+            {
+                RegistrationGate.Release();
+            }
+        }
+
+        internal static Task WaitForOwnershipAsync(CancellationToken cancellation)
+        {
+            return OwnershipGate.WaitAsync(cancellation);
+        }
+
+        internal static void ReleaseOwnership()
+        {
+            OwnershipGate.Release();
+        }
+
+        internal static bool CanHandBack(string socketId)
+        {
+            if (string.IsNullOrEmpty(socketId)) return true; // a new reconnect, not broker-claimed
+            lock (Sync) { return ClaimedSocketIds.Contains(socketId); }
+        }
+
+        internal static void ReleaseClaim(string socketId)
+        {
+            if (string.IsNullOrEmpty(socketId)) return;
+            lock (Sync) { ClaimedSocketIds.Remove(socketId); }
+        }
+
+        private static void DiscardAllBrokeredSockets()
+        {
+            OwnershipGate.Wait();
+            try { DiscardAllBrokeredSocketsCore(); }
+            finally { OwnershipGate.Release(); }
+            ClearPersistedOwnership();
+        }
+
+        private static void DiscardAllBrokeredSocketsCore()
+        {
+            foreach (var pair in SnapshotAllSockets())
+            {
+                var info = pair.Value;
+                if (info == null) continue;
+                if (!TryGetKind(info, out SocketActivityKind kind)) continue;
+                if (kind != SocketActivityKind.StreamSocket) continue;
+                string id = SafeInfoId(info) ?? pair.Key;
+                StreamSocket socket = null;
+                try { socket = info.StreamSocket; }
+                catch (Exception) { }
+                ReleaseClaim(id);
+                if (socket == null) continue;
+                try { socket.Dispose(); }
+                catch (Exception) { }
+                lock (Sync) { discardedSocketCount++; }
+            }
+        }
+
+        private static List<KeyValuePair<string, SocketActivityInformation>> SnapshotAllSockets()
+        {
+            var list = new List<KeyValuePair<string, SocketActivityInformation>>();
+            try
+            {
+                var all = SocketActivityInformation.AllSockets;
+                if (all == null) return list;
+                foreach (var pair in all) list.Add(pair);
+            }
+            catch (Exception) { }
+            return list;
+        }
+
+        private static bool TryGetKind(SocketActivityInformation info, out SocketActivityKind kind)
+        {
+            kind = SocketActivityKind.None;
+            try
+            {
+                kind = info.SocketKind;
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static bool TryEnableTransferOwnership(StreamSocket socket)
+        {
+            SocketBrokerRegistrationStatus environmentStatus;
+            string environmentError;
+            if (!CheckEnvironment(out environmentStatus, out environmentError))
+            {
+                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
+                    environmentRecoverable: true);
+                return false;
+            }
+
+            Guid id;
+            lock (Sync)
+            {
+                if (!registered || !brokerReady || taskId == Guid.Empty || socket == null) return false;
+                id = taskId;
+            }
+
+            try
+            {
+                socket.EnableTransferOwnership(id, SocketActivityConnectedStandbyAction.Wake);
+                lock (Sync) { lastStandbyAction = SocketActivityConnectedStandbyAction.Wake; }
+                return true;
+            }
+            catch (Exception wakeError)
+            {
+                // Connected standby wake is commonly unsupported (0x80070490)
+                // on devices without AOAC; the same socket broker works without
+                // low-power wake via DoNotWake when the platform allows it.
+                try
+                {
+                    socket.EnableTransferOwnership(id, SocketActivityConnectedStandbyAction.DoNotWake);
+                    lock (Sync)
+                    {
+                        lastStandbyAction = SocketActivityConnectedStandbyAction.DoNotWake;
+                        lastError = wakeError.Message;
+                    }
+                    return true;
+                }
+                catch (Exception doNotWakeError)
+                {
+                    DisableAfterFailure(doNotWakeError, SocketBrokerRegistrationStatus.Unsupported);
+                    return false;
+                }
+            }
+        }
+
+        private static void DisableAfterFailure(Exception error, SocketBrokerRegistrationStatus status,
+            bool environmentRecoverable = false)
+        {
+            string message = error == null ? null : error.Message;
+            UnregisterOwnRegistrations();
+            DiscardAllBrokeredSockets();
+            lock (Sync)
+            {
+                registered = false;
+                brokerReady = false;
+                taskId = Guid.Empty;
+                brokeredSocketId = null;
+                brokeredAccountKey = null;
+                lastStandbyAction = null;
+            }
+            SetFailureLatch(status, message, environmentRecoverable);
+            PublishStatus(status, message);
+        }
+
+        private static bool IsElementNotFound(Exception ex)
+        {
+            for (var current = ex; current != null; current = current.InnerException)
+            {
+                if (current.HResult == WakeHResultElementNotFound) return true;
+            }
+            return false;
+        }
+
+        internal static SocketActivityContext CreateContext(string accountKey)
+        {
+            // Test/adoption fixtures model the first IDLE command after the
+            // three-command connect sequence. Production transfers always pass
+            // their actual fresh tag and sequence explicitly.
+            return CreateContext(accountKey, "A4", 4);
+        }
+
+        internal static SocketActivityContext CreateContext(string accountKey,
+            string idleTag, int sequence)
+        {
+            string key = AccountStore.NormalizeKey(accountKey);
+            if (key == null || !IsExactIdleTag(idleTag, sequence)) return null;
+            string value = ContextPrefix + key + "\n" + idleTag + "\n" +
+                sequence.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            using (var writer = new DataWriter())
+            {
+                writer.WriteBytes(Encoding.UTF8.GetBytes(value));
+                return new SocketActivityContext(writer.DetachBuffer());
+            }
+        }
+
+        private static bool IsExactIdleTag(string tag, int sequence)
+        {
+            if (sequence <= 0 || string.IsNullOrEmpty(tag) || tag.Length < 2 || tag[0] != 'A') return false;
+            for (int i = 1; i < tag.Length; i++)
+                if (tag[i] < '0' || tag[i] > '9') return false;
+            int parsed;
+            if (!int.TryParse(tag.Substring(1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out parsed)) return false;
+            return parsed == sequence && string.Equals(tag, "A" + parsed.ToString(
+                System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        }
+
+        private static bool TryReadIdleContext(SocketActivityContext context, out SocketBrokerIdleState state)
+        {
+            state = null;
+            if (context == null) return false;
+            try
+            {
+                var buffer = context.Data;
+                if (buffer == null) return false;
+                int length = checked((int)buffer.Length);
+                if (length <= 0 || length > 4096) return false;
+                var bytes = new byte[length];
+                using (var reader = DataReader.FromBuffer(buffer))
+                    reader.ReadBytes(bytes);
+                string value = Encoding.UTF8.GetString(bytes, 0, bytes.Length);
+                if (!value.StartsWith(ContextPrefix, StringComparison.Ordinal)) return false;
+                string[] parts = value.Substring(ContextPrefix.Length).Split('\n');
+                if (parts.Length != 3) return false;
+                string key = AccountStore.NormalizeKey(parts[0]);
+                int sequence;
+                if (key == null || !int.TryParse(parts[2], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out sequence) ||
+                    !IsExactIdleTag(parts[1], sequence)) return false;
+                state = new SocketBrokerIdleState
+                {
+                    AccountKey = key,
+                    IdleTag = parts[1],
+                    Sequence = sequence
+                };
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static string ReadContext(SocketActivityContext context)
+        {
+            SocketBrokerIdleState state;
+            return TryReadIdleContext(context, out state) ? state.AccountKey : null;
+        }
+
+        // Suspension handoff: CancelIOAsync first, make sure the brokered socket
+        // is not accessed after success, and attach a unique id plus an
+        // account-key-only context and a keepalive matching 25 minute re-IDLE.
+        internal static async Task<bool> TransferOwnershipAsync(StreamSocket socket, string accountKey,
+            TimeSpan keepAlive, CancellationToken cancellation, string idleTag = null, int sequence = 0)
+        {
+            if (socket == null || !IsExactIdleTag(idleTag, sequence)) return false;
+            string key = AccountStore.NormalizeKey(accountKey);
+            var current = AuthService.Current;
+            if (key == null || current == null || current.Key != key ||
+                !MailUpdateSettings.Current.LiveConnectionEnabled)
+                return false;
+
+            SocketBrokerRegistrationStatus environmentStatus;
+            string environmentError;
+            if (!CheckEnvironment(out environmentStatus, out environmentError))
+            {
+                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
+                    environmentRecoverable: true);
+                return false;
+            }
+
+            string socketId = "gmail-idle-" + Guid.NewGuid().ToString("N");
+            Exception failure = null;
+            try
+            {
+                await OwnershipGate.WaitAsync(cancellation).ConfigureAwait(false);
+                try
+                {
+                    lock (Sync)
+                    {
+                        if (!registered || !brokerReady || taskId == Guid.Empty)
+                            throw new InvalidOperationException("Socket broker is unavailable.");
+                    }
+                    await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
+                    var context = CreateContext(key, idleTag, sequence);
+                    if (context == null) throw new IOException("Invalid IDLE transfer state.");
+                    socket.TransferOwnership(socketId, context, keepAlive);
+                    if (!PersistOwnership(socketId, key))
+                        throw new IOException("Could not persist socket ownership.");
+                    lock (Sync)
+                    {
+                        transferCount++;
+                        lastError = null;
+                    }
+                    return true;
+                }
+                finally
+                {
+                    OwnershipGate.Release();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+
+            ClearPersistedOwnership(socketId);
+            DisableAfterFailure(failure,
+                IsElementNotFound(failure) ? SocketBrokerRegistrationStatus.Unsupported : SocketBrokerRegistrationStatus.Failed);
+            return false;
+        }
+
+        private static async Task<bool> ReturnSocketAsync(StreamSocket socket, string accountKey,
+            string socketId, TimeSpan keepAlive, CancellationToken cancellation,
+            string idleTag, int sequence)
+        {
+            if (socket == null || !IsExactIdleTag(idleTag, sequence)) return false;
+            string key = AccountStore.NormalizeKey(accountKey);
+            var current = AuthService.Current;
+            if (key == null || current == null || current.Key != key) return false;
+            string id = string.IsNullOrEmpty(socketId)
+                ? "gmail-idle-" + Guid.NewGuid().ToString("N")
+                : socketId;
+
+            SocketBrokerRegistrationStatus environmentStatus;
+            string environmentError;
+            if (!CheckEnvironment(out environmentStatus, out environmentError))
+            {
+                ReleaseClaim(id);
+                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
+                    environmentRecoverable: true);
+                return false;
+            }
+
+            Exception failure = null;
+            bool returned = false;
+            try
+            {
+                await OwnershipGate.WaitAsync(cancellation).ConfigureAwait(false);
+                try
+                {
+                    lock (Sync)
+                    {
+                        if (!registered || !brokerReady || taskId == Guid.Empty)
+                            throw new InvalidOperationException("Socket broker is unavailable.");
+                    }
+                    await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
+                    var context = CreateContext(key, idleTag, sequence);
+                    if (context == null) throw new IOException("Invalid IDLE return state.");
+                    socket.TransferOwnership(id, context, keepAlive);
+                    if (!PersistOwnership(id, key))
+                        throw new IOException("Could not persist socket ownership.");
+                    lock (Sync) { transferCount++; }
+                    returned = true;
+                }
+                finally
+                {
+                    OwnershipGate.Release();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { failure = ex; }
+
+            ReleaseClaim(id);
+            if (returned) return true;
+            ClearPersistedOwnership(id);
+            if (failure != null)
+                DisableAfterFailure(failure,
+                    IsElementNotFound(failure) ? SocketBrokerRegistrationStatus.Unsupported : SocketBrokerRegistrationStatus.Failed);
+            return false;
+        }
+
+        internal static SocketBrokerReclaimResult ReclaimForActiveAccount()
+        {
+            OwnershipGate.Wait();
+            try
+            {
+                bool disabled;
+                return ReclaimCore(null, out disabled);
+            }
+            finally
+            {
+                OwnershipGate.Release();
+            }
+        }
+
+        // Caller holds OwnershipGate. expectedSocketId is non-null for a wake;
+        // null selects the one persisted record for resume/reconcile.
+        private static SocketBrokerReclaimResult ReclaimCore(string expectedSocketId, out bool disabled)
+        {
+            var result = new SocketBrokerReclaimResult();
+            var current = AuthService.Current;
+            string activeKey = current == null ? null : current.Key;
+            bool enabled = false;
+            try { enabled = MailUpdateSettings.Current.LiveConnectionEnabled; }
+            catch (Exception) { }
+            disabled = !enabled || activeKey == null;
+
+            string persistedId, persistedKey;
+            bool hasPersisted = TryReadPersistedOwnership(out persistedId, out persistedKey);
+            Guid currentTaskId;
+            lock (Sync) { currentTaskId = taskId; }
+
+            foreach (var pair in SnapshotAllSockets())
+            {
+                var info = pair.Value;
+                if (info == null) continue;
+                if (!TryGetKind(info, out SocketActivityKind kind)) continue;
+                if (kind != SocketActivityKind.StreamSocket) continue;
+                string socketId = SafeInfoId(info) ?? pair.Key;
+                SocketBrokerIdleState protocol = null;
+                try { TryReadIdleContext(info.Context, out protocol); }
+                catch (Exception) { protocol = null; }
+                bool sameAccount = enabled && activeKey != null && protocol != null &&
+                    string.Equals(protocol.AccountKey, activeKey, StringComparison.Ordinal);
+                Guid infoTaskId = Guid.Empty;
+                try { infoTaskId = info.TaskId; }
+                catch (Exception) { }
+
+                lock (Sync) { reclaimCount++; }
+                bool alreadyClaimed;
+                lock (Sync) { alreadyClaimed = ClaimedSocketIds.Contains(socketId); }
+                if (alreadyClaimed)
+                {
+                    // Another activation owns this exact socket. Never dispose
+                    // its reader from a duplicate wake or resume pass.
+                    if (sameAccount) result.DiscardedDuplicates++;
+                    continue;
+                }
+
+                // TaskId validation: after app updates, the background task gets a new
+                // TaskId but the OS still returns sockets from the old registration.
+                // Accept sockets with matching protocol context (account key + idle tag)
+                // regardless of TaskId, since the context is unique to our app.
+                // We still validate against the persisted ownership record for the
+                // resume/reconcile path (expectedSocketId == null).
+                bool taskIdMatches = currentTaskId != Guid.Empty && infoTaskId == currentTaskId;
+                bool valid = !disabled && hasPersisted && result.Socket == null &&
+                    string.Equals(socketId, persistedId, StringComparison.Ordinal) &&
+                    string.Equals(protocol == null ? null : protocol.AccountKey, persistedKey, StringComparison.Ordinal) &&
+                    string.Equals(persistedKey, activeKey, StringComparison.Ordinal) &&
+                    (taskIdMatches || protocol != null) && // Accept if protocol context validates
+                    (expectedSocketId == null || string.Equals(socketId, expectedSocketId, StringComparison.Ordinal));
+
+                StreamSocket socket = null;
+                try { socket = info.StreamSocket; }
+                catch (Exception) { }
+                if (socket == null)
+                {
+                    if (valid) ClearPersistedOwnership(socketId);
+                    continue;
+                }
+
+                if (!valid)
+                {
+                    try { socket.Dispose(); }
+                    catch (Exception) { }
+                    lock (Sync) { discardedSocketCount++; }
+                    ClearPersistedOwnership(socketId);
+                    if (sameAccount) result.DiscardedDuplicates++;
+                    else result.DiscardedStale++;
+                    continue;
+                }
+
+                lock (Sync) { ClaimedSocketIds.Add(socketId); }
+                result.Socket = socket;
+                result.Information = info;
+                result.SocketId = socketId;
+                result.AccountKey = protocol.AccountKey;
+                result.IdleTag = protocol.IdleTag;
+                result.Sequence = protocol.Sequence;
+                // Reclaim transfers ownership back to this process. A later
+                // ReturnSocketAsync persists the record again after transfer.
+                ClearPersistedOwnership(socketId);
+            }
+
+            if (result.Socket == null) ClearPersistedOwnership();
+            return result;
+        }
+
+        internal static async Task RunActivationAsync(IBackgroundTaskInstance instance,
+            BackgroundTaskDeferral deferral, SocketActivityTriggerDetails details)
+        {
+            if (instance == null)
+            {
+                if (deferral != null) deferral.Complete();
+                return;
+            }
+            if (deferral == null)
+            {
+                try { deferral = instance.GetDeferral(); }
+                catch (Exception) { }
+            }
+
+            AdoptActivationTask(instance.Task);
+            try { await AuthService.InitializeAsync().ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("SocketBrokerService account restore", ex);
+            }
+            try { MailUpdateSettings.Current.Reload(); }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("SocketBrokerService settings reload", ex);
+            }
+
+            var cancellation = new CancellationTokenSource();
+            BackgroundTaskCanceledEventHandler canceled = null;
+            canceled = (sender, reason) =>
+            {
+                try { cancellation.Cancel(); }
+                catch (Exception) { }
+            };
+            try
+            {
+                try { instance.Canceled += canceled; }
+                catch (Exception) { }
+                var options = InboxLiveService.Options;
+                if (options.ActivationTimeout > TimeSpan.Zero)
+                    cancellation.CancelAfter(options.ActivationTimeout);
+                await RunActivationCoreAsync(instance, details, cancellation.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
+            }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("SocketBrokerService activation", ex);
+                lock (Sync) { lastError = ex.Message; }
+                PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+            }
+            finally
+            {
+                try { instance.Canceled -= canceled; }
+                catch (Exception) { }
+                try { cancellation.Dispose(); }
+                catch (Exception) { }
+                if (deferral != null)
+                {
+                    try { deferral.Complete(); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        private static void AdoptActivationTask(IBackgroundTaskRegistration task)
+        {
+            if (task == null) return;
+            lock (Sync)
+            {
+                if (!registered || taskId == Guid.Empty)
+                {
+                    taskId = task.TaskId;
+                    registered = true;
+                    brokerReady = true;
+                }
+            }
+        }
+
+        private static void PublishActivation(SocketActivityTriggerDetails details,
+            SocketBrokerActivationOutcome outcome)
+        {
+            lock (Sync)
+            {
+                activationCount++;
+                lastActivationReason = details == null
+                    ? SocketActivityTriggerReason.None
+                    : details.Reason;
+                lastActivationOutcome = outcome;
+            }
+        }
+
+        private static async Task RunActivationCoreAsync(IBackgroundTaskInstance instance,
+            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        {
+            if (details == null)
+            {
+                PublishActivation(null, SocketBrokerActivationOutcome.Ignored);
+                return;
+            }
+            var reason = details.Reason;
+            switch (reason)
+            {
+                case SocketActivityTriggerReason.SocketActivity:
+                    await HandleSocketActivityAsync(instance, details, cancellation).ConfigureAwait(false);
+                    break;
+                case SocketActivityTriggerReason.KeepAliveTimerExpired:
+                    await HandleKeepAliveAsync(instance, details, cancellation).ConfigureAwait(false);
+                    break;
+                case SocketActivityTriggerReason.SocketClosed:
+                    await HandleSocketClosedAsync(instance, details, cancellation).ConfigureAwait(false);
+                    break;
+                case SocketActivityTriggerReason.ConnectionAccepted:
+                case SocketActivityTriggerReason.None:
+                default:
+                    PublishActivation(details, SocketBrokerActivationOutcome.Ignored);
+                    break;
+            }
+        }
+
+        private static bool TryClaimTriggerSocket(SocketActivityTriggerDetails details,
+            out SocketBrokerReclaimResult claim, out SocketBrokerActivationOutcome failure)
+        {
+            claim = null;
+            failure = SocketBrokerActivationOutcome.StaleDiscarded;
+            SocketActivityInformation triggerInfo = null;
+            try { triggerInfo = details == null ? null : details.SocketInformation; }
+            catch (Exception) { return false; }
+            string expectedId = SafeInfoId(triggerInfo);
+            if (triggerInfo == null || string.IsNullOrEmpty(expectedId)) return false;
+
+            OwnershipGate.Wait();
+            try
+            {
+                bool disabled;
+                claim = ReclaimCore(expectedId, out disabled);
+                if (claim.Socket != null) return true;
+                failure = disabled ? SocketBrokerActivationOutcome.Disabled : failure;
+                return false;
+            }
+            finally
+            {
+                OwnershipGate.Release();
+            }
+        }
+
+        private static async Task HandleSocketActivityAsync(IBackgroundTaskInstance instance,
+            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        {
+            SocketBrokerReclaimResult claim;
+            SocketBrokerActivationOutcome failure;
+            if (!TryClaimTriggerSocket(details, out claim, out failure))
+            {
+                PublishActivation(details, failure);
+                return;
+            }
+
+            string socketId = claim.SocketId;
+            string accountKey = claim.AccountKey;
+            try
+            {
+                var current = AuthService.Current;
+                if (current == null || current.Key != accountKey)
+                {
+                    DisposeQuietly(claim.Socket);
+                    PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
+                    return;
+                }
+
+                var session = AttachClaimedSession(current, claim, cancellation);
+                bool activity = false;
+                bool closed = false;
+                try
+                {
+                    activity = await session.ProcessAvailableAsync(cancellation).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    session.Dispose();
+                    PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
+                    return;
+                }
+                catch (IOException ex)
+                {
+                    PlatformDiagnostics.Failure("SocketBrokerService socket activity", ex);
+                    closed = true;
+                }
+                catch (Exception ex)
+                {
+                    PlatformDiagnostics.Failure("SocketBrokerService socket activity", ex);
+                    closed = true;
+                }
+
+                if (closed)
+                {
+                    session.Dispose();
+                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+                    return;
+                }
+
+                if (activity)
+                {
+                    try
+                    {
+                        await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                            MailSyncScope.ActiveOnly, accountKey, cancellation).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Caller cancellation stops only this wait. The shared
+                        // broker pass continues independently.
+                    }
+                    catch (Exception ex)
+                    {
+                        PlatformDiagnostics.Failure(
+                            "SocketBrokerService socket activation sync", ex);
+                        // A sync failure does not break the broker path.
+                    }
+                }
+
+                if (InboxLiveService.IsForegroundActiveFor(accountKey))
+                {
+                    if (await InboxLiveService.TryHandBackSessionAsync(session, accountKey, cancellation)
+                        .ConfigureAwait(false))
+                    {
+                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        return;
+                    }
+                }
+
+                string returnTag = session.IdleTag;
+                int returnSequence = session.IdleSequence;
+                var raw = session.DetachSocket();
+                session.Dispose();
+                if (raw == null)
+                {
+                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+                    return;
+                }
+                bool returned = await ReturnSocketAsync(raw, accountKey, socketId,
+                    InboxLiveService.Options.BrokerKeepAlive, cancellation,
+                    returnTag, returnSequence).ConfigureAwait(false);
+                if (!returned) DisposeQuietly(raw);
+                PublishActivation(details, SocketBrokerActivationOutcome.Processed);
+            }
+            finally
+            {
+                ReleaseClaim(socketId);
+            }
+        }
+
+        private static async Task HandleKeepAliveAsync(IBackgroundTaskInstance instance,
+            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        {
+            SocketBrokerReclaimResult claim;
+            SocketBrokerActivationOutcome failure;
+            if (!TryClaimTriggerSocket(details, out claim, out failure))
+            {
+                PublishActivation(details, failure);
+                return;
+            }
+
+            string socketId = claim.SocketId;
+            string accountKey = claim.AccountKey;
+            try
+            {
+                var current = AuthService.Current;
+                if (current == null || current.Key != accountKey)
+                {
+                    DisposeQuietly(claim.Socket);
+                    PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
+                    return;
+                }
+
+                var session = AttachClaimedSession(current, claim, cancellation);
+                try
+                {
+                    await session.RenewIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    session.Dispose();
+                    PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    PlatformDiagnostics.Failure("SocketBrokerService keepalive", ex);
+                    session.Dispose();
+                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+                    return;
+                }
+
+                if (session.ConsumePendingActivity())
+                {
+                    try
+                    {
+                        await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                            MailSyncScope.ActiveOnly, accountKey, cancellation).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex)
+                    {
+                        PlatformDiagnostics.Failure(
+                            "SocketBrokerService keepalive sync", ex);
+                    }
+                }
+
+                if (InboxLiveService.IsForegroundActiveFor(accountKey))
+                {
+                    if (await InboxLiveService.TryHandBackSessionAsync(session, accountKey, cancellation)
+                        .ConfigureAwait(false))
+                    {
+                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        return;
+                    }
+                }
+
+                string returnTag = session.IdleTag;
+                int returnSequence = session.IdleSequence;
+                var raw = session.DetachSocket();
+                session.Dispose();
+                if (raw == null)
+                {
+                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+                    return;
+                }
+                bool returned = await ReturnSocketAsync(raw, accountKey, socketId,
+                    InboxLiveService.Options.BrokerKeepAlive, cancellation,
+                    returnTag, returnSequence).ConfigureAwait(false);
+                if (!returned) DisposeQuietly(raw);
+                PublishActivation(details, returned
+                    ? SocketBrokerActivationOutcome.KeepAliveRenewed
+                    : SocketBrokerActivationOutcome.Failed);
+            }
+            finally
+            {
+                ReleaseClaim(socketId);
+            }
+        }
+
+        private static async Task HandleSocketClosedAsync(IBackgroundTaskInstance instance,
+            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        {
+            SocketBrokerReclaimResult claim;
+            SocketBrokerActivationOutcome claimFailure;
+            if (!TryClaimTriggerSocket(details, out claim, out claimFailure))
+            {
+                PublishActivation(details, claimFailure);
+                return;
+            }
+
+            string oldId = claim.SocketId;
+            DisposeQuietly(claim.Socket);
+            ReleaseClaim(oldId);
+            ClearPersistedOwnership(oldId);
+            lock (Sync) { discardedSocketCount++; }
+            var current = AuthService.Current;
+            if (current == null || current.Key != claim.AccountKey)
+            {
+                PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
+                return;
+            }
+
+            // At most one bounded reconnect attempt; after that the normal
+            // TimeTrigger/foreground path owns delivery.
+            GmailIdleSession replacement = null;
+            try
+            {
+                replacement = new GmailIdleSession(current, cancellation, InboxLiveService.Options,
+                    TryEnableTransferOwnership);
+                bool supportsIdle = await replacement.ConnectAsync(cancellation).ConfigureAwait(false);
+                if (!supportsIdle)
+                {
+                    replacement.Dispose();
+                    PublishActivation(details, SocketBrokerActivationOutcome.ReconnectFailed);
+                    return;
+                }
+                await replacement.EnterIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                if (InboxLiveService.IsForegroundActiveFor(current.Key))
+                {
+                    if (await InboxLiveService.TryHandBackSessionAsync(replacement, current.Key, cancellation)
+                        .ConfigureAwait(false))
+                    {
+                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        return;
+                    }
+                }
+                string transferTag = replacement.IdleTag;
+                int transferSequence = replacement.IdleSequence;
+                var raw = replacement.DetachSocket();
+                replacement.Dispose();
+                if (raw == null)
+                {
+                    PublishActivation(details, SocketBrokerActivationOutcome.ReconnectFailed);
+                    return;
+                }
+                bool transferred = await TransferOwnershipAsync(raw, current.Key,
+                    InboxLiveService.Options.BrokerKeepAlive, cancellation,
+                    transferTag, transferSequence).ConfigureAwait(false);
+                if (!transferred) DisposeQuietly(raw);
+                PublishActivation(details, transferred
+                    ? SocketBrokerActivationOutcome.Reconnected
+                    : SocketBrokerActivationOutcome.ReconnectFailed);
+            }
+            catch (OperationCanceledException)
+            {
+                replacement?.Dispose();
+                PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
+            }
+            catch (ObjectDisposedException)
+            {
+                replacement?.Dispose();
+                PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
+            }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("SocketBrokerService socket reconnect", ex);
+                replacement?.Dispose();
+                PublishActivation(details, SocketBrokerActivationOutcome.ReconnectFailed);
+            }
+        }
+
+        private static string SafeInfoId(SocketActivityInformation info)
+        {
+            if (info == null) return null;
+            try { return info.Id; }
+            catch (Exception) { return null; }
+        }
+
+        private static GmailIdleSession AttachClaimedSession(MailAccount account,
+            SocketBrokerReclaimResult claim, CancellationToken cancellation)
+        {
+            try
+            {
+                return GmailIdleSession.AttachToBrokerSocket(account, claim.Socket, cancellation,
+                    InboxLiveService.Options, claim.IdleTag, claim.Sequence, claim.SocketId);
+            }
+            catch (Exception)
+            {
+                DisposeQuietly(claim.Socket);
+                throw;
+            }
+        }
+
+        private static void DisposeQuietly(StreamSocket socket)
+        {
+            if (socket == null) return;
+            try { socket.Dispose(); }
+            catch (Exception) { }
+        }
+
+        internal static void ResetForTests(bool preservePersistedOwnership = false)
+        {
+            lock (Sync)
+            {
+                registered = false;
+                brokerReady = false;
+                taskId = Guid.Empty;
+                lastStatus = SocketBrokerRegistrationStatus.Disabled;
+                lastError = null;
+                wakeFromLowPowerSupported = false;
+                lastStandbyAction = null;
+                brokeredSocketId = null;
+                brokeredAccountKey = null;
+                transferCount = 0;
+                discardedSocketCount = 0;
+                reclaimCount = 0;
+                activationCount = 0;
+                lastActivationReason = SocketActivityTriggerReason.None;
+                lastActivationOutcome = SocketBrokerActivationOutcome.None;
+                ClaimedSocketIds.Clear();
+            }
+            RegistrationGate = new SemaphoreSlim(1, 1);
+            OwnershipGate = new SemaphoreSlim(1, 1);
+            ResetFailureLatch();
+            if (!preservePersistedOwnership) ClearPersistedOwnership();
+        }
+    }
+}

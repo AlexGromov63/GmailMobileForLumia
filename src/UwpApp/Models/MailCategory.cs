@@ -36,6 +36,19 @@ namespace GmailMobile.Models
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Emails)));
         }
 
+        // The view owns these UI-only values. Email.Id remains valid when a
+        // virtualized container is recycled, unlike an index or VerticalOffset.
+        internal string ScrollAnchorId { get; set; }
+        internal double ScrollAnchorTop { get; set; }
+        internal double ScrollVerticalOffset { get; set; }
+
+        internal void ResetScrollPosition()
+        {
+            ScrollAnchorId = null;
+            ScrollAnchorTop = 0;
+            ScrollVerticalOffset = 0;
+        }
+
         public MailCategory(string id, Symbol symbol, Color color)
         {
             Id = id;

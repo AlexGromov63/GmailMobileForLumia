@@ -1,12 +1,28 @@
+using System;
+using System.Threading.Tasks;
+using Windows.UI.Core;
 using Windows.UI.Xaml;
+using Windows.UI.Xaml.Automation;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.Localization;
+using GmailMobile.Services;
 
 namespace GmailMobile.Views
 {
     public sealed partial class SettingsPage : Page
     {
+        // Guards the Toggled/SelectionChanged handlers while the page pushes saved
+        // values into the controls, so opening Settings never rewrites settings.
+        private bool _isApplyingMailUpdateSettings;
+
+        private bool _isClearingCache;
+        private bool _isClearConfirmOpen;
+        private int _cacheSizeVersion;
+        private bool _hasCacheSize;
+        private bool _cacheSizeUnavailable;
+        private long _lastCacheSizeBytes;
+
         public SettingsPage()
         {
             this.InitializeComponent();
@@ -17,13 +33,339 @@ namespace GmailMobile.Views
             base.OnNavigatedTo(e);
             EnglishRadio.IsChecked = !AppStrings.Current.IsRussian;
             RussianRadio.IsChecked = AppStrings.Current.IsRussian;
+            ApplyMailUpdateSettings();
+            SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
+            SocketBrokerService.StatusChanged += OnBrokerStatusChanged;
+            AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
+            AppStrings.Current.LanguageChanged += OnBrokerLanguageChanged;
+            RefreshBrokerStatus();
+            UpdateClearCacheButtonState();
+            _ = RefreshCacheSizeAsync();
         }
 
-        private void EnglishRadio_Click(object sender, RoutedEventArgs e) =>
-            AppStrings.Current.SetLanguage("en");
+        protected override void OnNavigatedFrom(NavigationEventArgs e)
+        {
+            SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
+            AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
+            base.OnNavigatedFrom(e);
+        }
 
-        private void RussianRadio_Click(object sender, RoutedEventArgs e) =>
+        private void OnBrokerStatusChanged(object sender, SocketBrokerStatusChangedEventArgs e)
+        {
+            try { _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, RefreshBrokerStatus); }
+            catch (Exception) { }
+        }
+
+        private void OnBrokerLanguageChanged(object sender, EventArgs e)
+        {
+            RefreshBrokerStatus();
+        }
+
+        private void RefreshBrokerStatus()
+        {
+            if (MailUpdatesBrokerStatusText == null) return;
+            var strings = AppStrings.Current;
+            var status = SocketBrokerService.LastStatus;
+            bool available = SocketBrokerService.IsRegistered &&
+                (status == SocketBrokerRegistrationStatus.Registered ||
+                 status == SocketBrokerRegistrationStatus.AlreadyRegistered);
+            MailUpdatesBrokerStatusText.Text = available
+                ? strings.MailUpdatesBrokerAvailable
+                : strings.MailUpdatesBrokerFallback;
+        }
+
+        private void EnglishRadio_Click(object sender, RoutedEventArgs e)
+        {
+            AppStrings.Current.SetLanguage("en");
+            RefreshCacheSizeLabel();
+            UpdateClearCacheButtonState();
+        }
+
+        private void RussianRadio_Click(object sender, RoutedEventArgs e)
+        {
             AppStrings.Current.SetLanguage("ru");
+            RefreshCacheSizeLabel();
+            UpdateClearCacheButtonState();
+        }
+
+        private void ApplyMailUpdateSettings()
+        {
+            var settings = MailUpdateSettings.Current;
+            _isApplyingMailUpdateSettings = true;
+            try
+            {
+                BackgroundChecksToggle.IsOn = settings.BackgroundChecksEnabled;
+                BackgroundIntervalBox.SelectedIndex =
+                    MailUpdateSettings.IntervalIndex(settings.BackgroundIntervalMinutes);
+                LiveConnectionToggle.IsOn = settings.LiveConnectionEnabled;
+                NotificationsToggle.IsOn = settings.NotificationsEnabled;
+                NotifyWhileForegroundToggle.IsOn = settings.NotifyWhileForeground;
+                MessageDetailsToggle.IsOn = settings.ShowMessageDetails;
+                UpdateMailUpdateControlStates();
+            }
+            finally
+            {
+                _isApplyingMailUpdateSettings = false;
+            }
+        }
+
+        private void UpdateMailUpdateControlStates()
+        {
+            BackgroundIntervalBox.IsEnabled = BackgroundChecksToggle.IsOn;
+            NotifyWhileForegroundToggle.IsEnabled = NotificationsToggle.IsOn;
+        }
+
+        private void BackgroundChecksToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            UpdateMailUpdateControlStates();
+            if (_isApplyingMailUpdateSettings) return;
+            MailUpdateSettings.Current.BackgroundChecksEnabled = BackgroundChecksToggle.IsOn;
+        }
+
+        private void BackgroundIntervalBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isApplyingMailUpdateSettings) return;
+            int index = BackgroundIntervalBox.SelectedIndex;
+            if (index < 0 || index >= MailUpdateSettings.AllowedIntervals.Count) return;
+            MailUpdateSettings.Current.BackgroundIntervalMinutes = MailUpdateSettings.AllowedIntervals[index];
+        }
+
+        private void LiveConnectionToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isApplyingMailUpdateSettings) return;
+            if (LiveConnectionToggle.IsOn) SocketBrokerService.ResetFailureLatch();
+            MailUpdateSettings.Current.LiveConnectionEnabled = LiveConnectionToggle.IsOn;
+            RefreshBrokerStatus();
+        }
+
+        private void NotificationsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            UpdateMailUpdateControlStates();
+            if (_isApplyingMailUpdateSettings) return;
+            MailUpdateSettings.Current.NotificationsEnabled = NotificationsToggle.IsOn;
+        }
+
+        private void NotifyWhileForegroundToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isApplyingMailUpdateSettings) return;
+            MailUpdateSettings.Current.NotifyWhileForeground = NotifyWhileForegroundToggle.IsOn;
+        }
+
+        private void MessageDetailsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isApplyingMailUpdateSettings) return;
+            MailUpdateSettings.Current.ShowMessageDetails = MessageDetailsToggle.IsOn;
+        }
+
+        private async Task RefreshCacheSizeAsync()
+        {
+            int version = ++_cacheSizeVersion;
+            _hasCacheSize = false;
+            _cacheSizeUnavailable = false;
+            _lastCacheSizeBytes = 0;
+            try
+            {
+                RefreshCacheSizeLabel();
+                long bytes = await MessageCacheService.GetCacheSizeAsync();
+                if (version != _cacheSizeVersion) return;
+                _lastCacheSizeBytes = bytes < 0 ? 0 : bytes;
+                _hasCacheSize = true;
+                _cacheSizeUnavailable = false;
+                RefreshCacheSizeLabel();
+            }
+            catch (Exception)
+            {
+                if (version != _cacheSizeVersion) return;
+                _hasCacheSize = false;
+                _cacheSizeUnavailable = true;
+                try { RefreshCacheSizeLabel(); }
+                catch (Exception) { }
+            }
+        }
+
+        private void RefreshCacheSizeLabel()
+        {
+            if (CacheSizeValueText == null) return;
+            var strings = AppStrings.Current;
+            if (_hasCacheSize)
+                CacheSizeValueText.Text = FormatCacheSize(_lastCacheSizeBytes, strings);
+            else if (_cacheSizeUnavailable)
+                CacheSizeValueText.Text = strings.StorageUnavailable;
+            else
+                CacheSizeValueText.Text = strings.StorageCalculating;
+        }
+
+        private static string FormatCacheSize(long bytes, AppStrings strings)
+        {
+            if (bytes < 0) bytes = 0;
+            const long kibibyte = 1024L;
+            const long mebibyte = 1024L * 1024L;
+            if (bytes >= mebibyte)
+            {
+                double mebibytes = bytes / (double)mebibyte;
+                return string.Format(strings.Culture, "{0:0.0} {1}", mebibytes, strings.StorageMiB);
+            }
+            if (bytes == 0)
+                return string.Format(strings.Culture, "0 {0}", strings.StorageKiB);
+            double kibibytes = Math.Ceiling(bytes / (double)kibibyte);
+            return string.Format(strings.Culture, "{0:0} {1}", kibibytes, strings.StorageKiB);
+        }
+
+        private async void ClearCacheButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isClearingCache || _isClearConfirmOpen) return;
+            _isClearConfirmOpen = true;
+
+            bool confirmed = false;
+            bool confirmFailed = false;
+            try
+            {
+                UpdateClearCacheButtonState();
+                confirmed = await ConfirmClearCacheAsync();
+            }
+            catch (Exception)
+            {
+                confirmFailed = true;
+            }
+            finally
+            {
+                _isClearConfirmOpen = false;
+                try { UpdateClearCacheButtonState(); }
+                catch (Exception) { }
+            }
+
+            if (confirmFailed)
+            {
+                try { ShowClearConfirmFailed(); }
+                catch (Exception) { }
+                return;
+            }
+            if (!confirmed) return;
+
+            try
+            {
+                await ClearCachedMailAsync();
+            }
+            catch (Exception)
+            {
+                _isClearingCache = false;
+                try { UpdateClearCacheButtonState(); }
+                catch (Exception) { }
+                try { ShowClearCacheError(); }
+                catch (Exception) { }
+            }
+        }
+
+        private static async Task<bool> ConfirmClearCacheAsync()
+        {
+            var strings = AppStrings.Current;
+            var message = new TextBlock
+            {
+                Text = strings.StorageClearConfirmMessage,
+                TextWrapping = TextWrapping.Wrap
+            };
+            var dialog = new ContentDialog
+            {
+                Title = strings.StorageClearConfirmTitle,
+                Content = message,
+                PrimaryButtonText = strings.StorageClearConfirmAction,
+                CloseButtonText = strings.Cancel,
+                DefaultButton = ContentDialogButton.Close
+            };
+            ContentDialogResult result = await dialog.ShowAsync();
+            return result == ContentDialogResult.Primary;
+        }
+
+        private async Task ClearCachedMailAsync()
+        {
+            _isClearingCache = true;
+            // Cancel any size request started before the clear so it cannot
+            // publish a stale value afterwards.
+            _cacheSizeVersion++;
+            HideClearCacheStatus();
+            UpdateClearCacheButtonState();
+
+            bool fullMessageCacheCleared = false;
+            bool previewCacheCleared = false;
+            try
+            {
+                try
+                {
+                    fullMessageCacheCleared = await MessageCacheService.ClearAllAsync();
+                }
+                catch (Exception)
+                {
+                    fullMessageCacheCleared = false;
+                }
+                try
+                {
+                    previewCacheCleared = await PreviewCacheService.ClearAllAsync();
+                }
+                catch (Exception)
+                {
+                    previewCacheCleared = false;
+                }
+            }
+            catch (Exception)
+            {
+                fullMessageCacheCleared = false;
+                previewCacheCleared = false;
+            }
+            finally
+            {
+                try { await RefreshCacheSizeAsync(); }
+                catch (Exception) { }
+                try
+                {
+                    if (fullMessageCacheCleared && previewCacheCleared) ShowClearCacheSuccess();
+                    else ShowClearCacheError();
+                }
+                catch (Exception) { }
+                _isClearingCache = false;
+                try { UpdateClearCacheButtonState(); }
+                catch (Exception) { }
+            }
+        }
+
+        private void UpdateClearCacheButtonState()
+        {
+            if (ClearCacheButton == null) return;
+            bool busy = _isClearingCache;
+            ClearCacheButton.IsEnabled = !busy && !_isClearConfirmOpen;
+            ClearCacheProgressRing.IsActive = busy;
+            ClearCacheProgressRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            ClearCacheButtonLabel.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            ClearCacheBusyLabel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            var strings = AppStrings.Current;
+            AutomationProperties.SetName(
+                ClearCacheButton,
+                busy ? strings.StorageClearing : strings.StorageClearButton);
+        }
+
+        private void HideClearCacheStatus()
+        {
+            if (ClearCacheSuccessText != null) ClearCacheSuccessText.Visibility = Visibility.Collapsed;
+            if (ClearCacheErrorText != null) ClearCacheErrorText.Visibility = Visibility.Collapsed;
+            if (ClearCacheConfirmFailedText != null) ClearCacheConfirmFailedText.Visibility = Visibility.Collapsed;
+        }
+
+        private void ShowClearCacheSuccess()
+        {
+            HideClearCacheStatus();
+            if (ClearCacheSuccessText != null) ClearCacheSuccessText.Visibility = Visibility.Visible;
+        }
+
+        private void ShowClearCacheError()
+        {
+            HideClearCacheStatus();
+            if (ClearCacheErrorText != null) ClearCacheErrorText.Visibility = Visibility.Visible;
+        }
+
+        private void ShowClearConfirmFailed()
+        {
+            HideClearCacheStatus();
+            if (ClearCacheConfirmFailedText != null) ClearCacheConfirmFailedText.Visibility = Visibility.Visible;
+        }
 
         private void BackButton_Click(object sender, RoutedEventArgs e)
         {

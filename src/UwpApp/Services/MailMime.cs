@@ -40,15 +40,8 @@ namespace GmailMobile.Services
             byte[] bytes;
             if (transfer == "base64")
             {
-                // FromBase64String ignores MIME whitespace. Only make a cleaned
-                // copy for a truncated or otherwise invalid preview.
-                try { bytes = Convert.FromBase64String(text); }
-                catch (FormatException)
-                {
-                    string data = Regex.Replace(text, @"\s", "");
-                    try { bytes = Convert.FromBase64String(data.Substring(0, data.Length / 4 * 4)); }
-                    catch (FormatException) { return ""; }
-                }
+                bytes = FromBase64(text);
+                if (bytes == null) return "";
             }
             else
             {
@@ -68,6 +61,40 @@ namespace GmailMobile.Services
                 catch (NotSupportedException) { }
             }
             return Encoding.UTF8.GetString(bytes);
+        }
+
+        // MIME previews stop at the fetch boundary and real headers carry stray
+        // whitespace or damaged padding. Whitespace is removed and only
+        // complete, alphabet-valid quartets reach Convert.FromBase64String, so a
+        // cut preview cannot raise (and log) a first-chance FormatException on
+        // every list and reader load. Returns null when nothing is decodable;
+        // valid Base64 keeps its exact bytes and padding.
+        internal static byte[] FromBase64(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return new byte[0];
+            var clean = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+                if (!char.IsWhiteSpace(text[i])) clean.Append(text[i]);
+            // Bits of an incomplete trailing quartet cannot be recovered.
+            int length = clean.Length - clean.Length % 4;
+            if (length == 0) return new byte[0];
+            int padding = 0;
+            for (int i = 0; i < length; i++)
+            {
+                char c = clean[i];
+                if (c == '=')
+                {
+                    // Padding is legal only in the last two positions.
+                    if (i < length - 2 || ++padding > 2) return null;
+                    continue;
+                }
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '+' || c == '/')) return null;
+            }
+            // A single '=' must close the final quartet ("ABC=" not "AB=C").
+            if (padding > 0 && clean[length - 1] != '=') return null;
+            try { return Convert.FromBase64String(clean.ToString(0, length)); }
+            catch (FormatException) { return null; }
         }
 
         private static string Words(string value)

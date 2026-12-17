@@ -3,7 +3,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:GmailMobile.Views"
-    Background="{ThemeResource AppPageBackgroundBrush}">
+    Background="{ThemeResource AppPageBackgroundBrush}"
+    LayoutUpdated="MainPage_LayoutUpdated">
 
     <Page.Resources>
         <DataTemplate x:Key="MailboxListTemplate">
@@ -13,6 +14,9 @@
                       IsItemClickEnabled="True"
                       IsSwipeEnabled="False"
                       ItemClick="EmailList_ItemClick"
+                      Loaded="MailboxList_Loaded"
+                      Unloaded="MailboxList_Unloaded"
+                      LayoutUpdated="MailboxList_LayoutUpdated"
                       Style="{StaticResource AppMessageListStyle}"
                       ItemContainerStyle="{StaticResource AppMessageListItemStyle}">
                 <ListView.Footer>
@@ -25,7 +29,7 @@
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <!-- Keep UI virtualization explicit for low-memory phones. -->
-                        <ItemsStackPanel />
+                        <ItemsStackPanel ItemsUpdatingScrollMode="KeepItemsInView" />
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
                 <ListView.ItemTemplate>
@@ -123,11 +127,44 @@
                                   Margin="10,4,0,0"
                                   Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </StackPanel>
-                <TextBlock Text="{Binding AccountSubtitle}"
-                           Style="{StaticResource AppSecondaryTextStyle}"
-                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.Name="{Binding AccountSubtitle}"
-                           Margin="0,1,0,0" />
+                <Grid Margin="0,1,0,0">
+                    <TextBlock Text="{Binding AccountSubtitle}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.Name="{Binding AccountSubtitle}"
+                               Visibility="{Binding ShowSignInSubtitle, Converter={StaticResource BooleanVisibilityConverter}}" />
+                    <Grid Visibility="{Binding ShowAccountPicker, Converter={StaticResource BooleanVisibilityConverter}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="AccountPicker"
+                                  Grid.Column="0"
+                                  ItemsSource="{Binding SavedAccounts}"
+                                  SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                                  IsEnabled="{Binding CanChangeAccount}"
+                                  MinWidth="0"
+                                  MinHeight="40"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="{Binding AccountSubtitle}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Address}"
+                                               TextWrapping="NoWrap"
+                                               TextTrimming="CharacterEllipsis" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Button Grid.Column="1"
+                                Content="{Binding AddAccount, Source={StaticResource Strings}}"
+                                Command="{Binding AddAccountCommand}"
+                                MinHeight="40"
+                                Margin="8,0,0,0"
+                                Padding="10,4"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding AddAccount, Source={StaticResource Strings}}" />
+                    </Grid>
+                </Grid>
             </StackPanel>
 
             <ComboBox x:Name="FolderPicker"
@@ -190,6 +227,7 @@
                    HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
                    ItemTemplate="{StaticResource MailboxListTemplate}"
                    SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
+                   SelectionChanged="MailboxPivot_SelectionChanged"
                    Padding="0" Margin="0"
                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
                 <Pivot.ItemContainerStyle>

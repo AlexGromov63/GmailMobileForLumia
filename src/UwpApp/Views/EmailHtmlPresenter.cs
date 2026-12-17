@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Foundation;
+using Windows.Storage;
 using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI.Xaml;
@@ -15,7 +16,9 @@ namespace GmailMobile.Views
 {
     // A single WebView owns scrolling, CSS layout and cached remote images.
     // It is never rebuilt for download progress, language changes or reflow.
-    internal sealed class EmailHtmlPresenter : IUriToStreamResolver, IDisposable
+    // Public because the WebView receives this instance as a native WinRT
+    // IUriToStreamResolver; only the interface member is public.
+    public sealed class EmailHtmlPresenter : IUriToStreamResolver, IDisposable
     {
         internal WebView View { get; }
         internal event Action Failed;
@@ -62,7 +65,11 @@ namespace GmailMobile.Views
             started = true;
             loadTimeout.Start();
             try { View.NavigateToLocalStreamUri(documentUri, this); }
-            catch (Exception) { loadTimeout.Stop(); Failed?.Invoke(); }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation start", ex);
+                loadTimeout.Stop(); Failed?.Invoke();
+            }
         }
         private bool IsDocumentUri(Uri uri) => uri != null && uri.Scheme == documentUri.Scheme &&
             uri.Host == documentUri.Host && uri.AbsolutePath == "/index.html";
@@ -78,7 +85,12 @@ namespace GmailMobile.Views
         private void OnLoadTimeout(object sender, object args)
         {
             loadTimeout.Stop();
-            if (!disposed && !ready) Failed?.Invoke();
+            if (!disposed && !ready)
+            {
+                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation timeout",
+                    new TimeoutException("The HTML reader WebView navigation timed out."));
+                Failed?.Invoke();
+            }
         }
 
         public IAsyncOperation<IInputStream> UriToStreamAsync(Uri uri) => OpenAsync(uri).AsAsyncOperation();
@@ -90,20 +102,86 @@ namespace GmailMobile.Views
                 throw new UnauthorizedAccessException();
             if (uri.AbsolutePath == "/index.html")
             {
-                Task<string> read;
-                lock (htmlGate) read = html ?? (html = Task.Run(() => HtmlEmailDocument.Read(sourcePath)));
-                string content = await read;
-                token.ThrowIfCancellationRequested();
-                return new MemoryStream(Encoding.UTF8.GetBytes(content), false).AsInputStream();
+                try
+                {
+                    Task<string> read;
+                    lock (htmlGate) read = html ?? (html = Task.Run(() => HtmlEmailDocument.Read(sourcePath)));
+                    string content = await read;
+                    token.ThrowIfCancellationRequested();
+                    return await Utf8Stream(Encoding.UTF8.GetBytes(content), token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (FileNotFoundException) { throw; }
+                catch (Exception ex)
+                {
+                    PlatformDiagnostics.Failure("EmailHtmlPresenter document resource", ex);
+                    throw;
+                }
             }
             bool cid = uri.AbsolutePath.StartsWith("/cid/", StringComparison.Ordinal);
             if (!cid && !uri.AbsolutePath.StartsWith("/part/", StringComparison.Ordinal))
                 throw new FileNotFoundException();
             string reference = Uri.UnescapeDataString(uri.AbsolutePath.Substring(cid ? 5 : 6));
-            string path = await findImage(reference, cid, token);
+            string path;
+            try
+            {
+                path = await findImage(reference, cid, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (FileNotFoundException) { throw; }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("EmailHtmlPresenter image lookup " + (cid ? "cid" : "relative"), ex);
+                throw;
+            }
             token.ThrowIfCancellationRequested();
             if (path == null) throw new FileNotFoundException();
-            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384).AsInputStream();
+            try
+            {
+                // The WebView resolves this resource in native code, so the
+                // stream must be a real WinRT object. A managed FileStream
+                // wrapped with AsInputStream fails interface marshalling with
+                // InvalidCastException in InterfaceMarshaler.ConvertToNative.
+                StorageFile file = await StorageFile.GetFileFromPathAsync(path).AsTask(token);
+                IRandomAccessStream stream = await file.OpenAsync(FileAccessMode.Read).AsTask(token);
+                if (token.IsCancellationRequested)
+                {
+                    stream.Dispose();
+                    token.ThrowIfCancellationRequested();
+                }
+                return stream.GetInputStreamAt(0);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (FileNotFoundException) { throw; }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("EmailHtmlPresenter image open " + (cid ? "cid" : "relative"), ex);
+                throw;
+            }
+        }
+
+        // Native WinRT in-memory stream holding the sanitized HTML document.
+        // The writer closes its target when disposed, so the stream is detached
+        // before the writer goes out of scope and rewound for the reader.
+        private static async Task<IInputStream> Utf8Stream(byte[] bytes, CancellationToken token)
+        {
+            var stream = new InMemoryRandomAccessStream();
+            try
+            {
+                using (var writer = new DataWriter(stream))
+                {
+                    writer.WriteBytes(bytes);
+                    await writer.StoreAsync().AsTask(token);
+                    writer.DetachStream();
+                }
+                stream.Seek(0);
+                return stream.GetInputStreamAt(0);
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
         }
         private void OnNavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args)
         {
@@ -115,7 +193,12 @@ namespace GmailMobile.Views
         {
             if (disposed || !IsDocumentUri(args.Uri)) return;
             loadTimeout.Stop();
-            if (!args.IsSuccess) Failed?.Invoke();
+            if (!args.IsSuccess)
+            {
+                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation completed",
+                    new IOException("The HTML reader WebView navigation failed."));
+                Failed?.Invoke();
+            }
             else MarkReady();
         }
         private void OnFrameNavigationStarting(WebView sender, WebViewNavigationStartingEventArgs args) => args.Cancel = true;
@@ -134,7 +217,7 @@ namespace GmailMobile.Views
         {
             if (uri == null || (uri.Scheme != "http" && uri.Scheme != "https" && uri.Scheme != "mailto")) return;
             try { await Launcher.LaunchUriAsync(uri); }
-            catch (Exception) { }
+            catch (Exception ex) { PlatformDiagnostics.Failure("EmailHtmlPresenter external link", ex); }
         }
         public void Dispose()
         {

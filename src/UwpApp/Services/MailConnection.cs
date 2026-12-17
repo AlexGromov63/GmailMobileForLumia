@@ -19,33 +19,68 @@ namespace GmailMobile.Services
     // IMAP literal sizes count bytes. Never let a text reader prefetch a MIME body.
     internal sealed class MailConnection : IDisposable
     {
-        private readonly StreamSocket socket = new StreamSocket();
-        private readonly CancellationTokenSource timeout;
+        private readonly StreamSocket socket;
+        private CancellationToken lifetime;
+        private CancellationTokenSource timeout;
 
         internal MailConnection(CancellationToken cancellation = default(CancellationToken))
         {
+            socket = new StreamSocket();
+            lifetime = cancellation;
             timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        }
+
+        // Adopts a socket whose ownership was reclaimed from the socket broker.
+        // The original socket still has its TLS session and broker binding.
+        internal MailConnection(StreamSocket existingSocket, CancellationToken cancellation = default(CancellationToken))
+        {
+            socket = existingSocket ?? throw new ArgumentNullException(nameof(existingSocket));
+            lifetime = cancellation;
+            timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            InitStreams();
+        }
+
+        // Replaces the lifetime/command cancellation link when a brokered
+        // socket session is handed from a completed background activation to
+        // the foreground live runtime. Call only between operations, with no
+        // pending I/O on this wrapper.
+        internal void UpdateLifetime(CancellationToken cancellation)
+        {
+            lifetime = cancellation;
+            var previous = timeout;
+            timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            try { previous?.Dispose(); }
+            catch (Exception) { }
         }
         private readonly byte[] buffer = new byte[16384];
         private DataReader input;
         private Stream output;
         private int position, end;
+        private bool released;
+        private bool disposed;
 
         internal static bool IsAddress(string address) =>
             address != null && address.Length <= 254 &&
             Regex.IsMatch(address, @"\A[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\z");
 
-        internal async Task ConnectAsync(bool smtp)
+        private void InitStreams()
         {
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
-            await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
-                smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
             input = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
             output = socket.OutputStream.AsStreamForWrite();
         }
 
+        internal async Task ConnectAsync(bool smtp, Action<StreamSocket> beforeConnect = null)
+        {
+            beforeConnect?.Invoke(socket);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
+                smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
+            InitStreams();
+        }
+
         internal async Task WriteAsync(string line)
         {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
             byte[] data = Encoding.UTF8.GetBytes(line + "\r\n");
             await output.WriteAsync(data, 0, data.Length, timeout.Token);
@@ -55,8 +90,30 @@ namespace GmailMobile.Services
         private async Task FillAsync()
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            int loaded = (int)await input.LoadAsync((uint)buffer.Length).AsTask(timeout.Token);
             position = 0;
-            end = (int)await input.LoadAsync((uint)buffer.Length).AsTask(timeout.Token);
+            end = loaded;
+            if (end == buffer.Length) input.ReadBytes(buffer);
+            else if (end > 0)
+            {
+                var partial = new byte[end];
+                input.ReadBytes(partial);
+                System.Buffer.BlockCopy(partial, 0, buffer, 0, end);
+            }
+            if (end == 0) throw new IOException("Gmail closed the connection.");
+        }
+
+        // Healthy IDLE waits are governed by cancellation, the server and the
+        // socket lifecycle rather than the ordinary 60 second command timeout.
+        private async Task FillUntimedAsync(CancellationToken cancellation)
+        {
+            int loaded;
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, cancellation))
+            {
+                loaded = (int)await input.LoadAsync((uint)buffer.Length).AsTask(linked.Token);
+            }
+            position = 0;
+            end = loaded;
             if (end == buffer.Length) input.ReadBytes(buffer);
             else if (end > 0)
             {
@@ -69,6 +126,7 @@ namespace GmailMobile.Services
 
         internal async Task<string> LineAsync(int maxLength = 65536)
         {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
             var line = new StringBuilder();
             while (true)
             {
@@ -80,8 +138,48 @@ namespace GmailMobile.Services
             }
         }
 
+        internal async Task<string> LineUntimedAsync(CancellationToken cancellation, int maxLength = 65536)
+        {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
+            var line = new StringBuilder();
+            while (true)
+            {
+                if (position == end) await FillUntimedAsync(cancellation);
+                byte b = buffer[position++];
+                if (b == 10) return line.ToString().TrimEnd('\r');
+                if (line.Length >= maxLength) throw new IOException("Gmail response line too long.");
+                line.Append((char)b);
+            }
+        }
+
+        // Parses a complete line already present in the receive buffer without
+        // issuing another read. Used to drain pending traffic before brokering.
+        internal bool TryReadBufferedLine(out string line, int maxLength = 65536)
+        {
+            line = null;
+            if (position >= end) return false;
+            var text = new StringBuilder();
+            int cursor = position;
+            while (cursor < end)
+            {
+                byte b = buffer[cursor++];
+                if (b == 10)
+                {
+                    position = cursor;
+                    line = text.ToString().TrimEnd('\r');
+                    return true;
+                }
+                if (text.Length >= maxLength) throw new IOException("Gmail response line too long.");
+                text.Append((char)b);
+            }
+            return false;
+        }
+
+        internal bool HasBufferedBytes => position < end;
+
         internal async Task<byte[]> ReadAsync(int size)
         {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
             if (size < 0 || size > 4194304) throw new IOException("Message part too large.");
             var result = new byte[size];
             int offset = 0;
@@ -96,12 +194,64 @@ namespace GmailMobile.Services
             return result;
         }
 
+        internal async Task CancelPendingIoAsync()
+        {
+            if (released || disposed) return;
+            try { await socket.CancelIOAsync(); }
+            catch (Exception) { /* already closed or cancelled */ }
+        }
+
+        // Cancels a pending WinRT read and gives the connection a fresh
+        // DataReader on the same underlying input stream. Already-buffered
+        // complete lines remain available through TryReadBufferedLine.
+        internal void ResetInputAfterCancel()
+        {
+            if (released || disposed) return;
+            try { input?.Dispose(); }
+            catch (Exception) { }
+            input = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
+        }
+
+        // Transfers raw socket ownership to the caller (the socket broker).
+        // Disposing this wrapper afterwards must not close the socket.
+        internal StreamSocket ReleaseSocket()
+        {
+            if (released) return null;
+
+            // The raw socket is moving to another owner, but every wrapper and
+            // cancellation resource created for this MailConnection still
+            // belongs here. Dispose them now; Dispose() later remains a safe
+            // no-op for the detached socket and cannot leak per-handoff state.
+            try { input?.Dispose(); }
+            catch (Exception) { }
+            try { output?.Dispose(); }
+            catch (Exception) { }
+            try { timeout?.Dispose(); }
+            catch (Exception) { }
+            input = null;
+            output = null;
+            released = true;
+            return socket;
+        }
+
         public void Dispose()
         {
-            timeout.Dispose();
-            input?.Dispose();
-            output?.Dispose();
-            socket.Dispose();
+            if (disposed) return;
+            disposed = true;
+            try { timeout.Dispose(); }
+            catch (Exception) { }
+            if (released)
+            {
+                input?.Dispose();
+                output?.Dispose();
+                return;
+            }
+            try { input?.Dispose(); }
+            catch (Exception) { }
+            try { output?.Dispose(); }
+            catch (Exception) { }
+            try { socket.Dispose(); }
+            catch (Exception) { }
         }
     }
 }

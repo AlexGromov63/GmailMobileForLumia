@@ -3,6 +3,7 @@ using System.ComponentModel;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
+using GmailMobile.Services;
 using GmailMobile.ViewModels;
 
 namespace GmailMobile.Views
@@ -60,16 +61,28 @@ namespace GmailMobile.Views
                         htmlPresenter = presenter;
                         presenter.Failed += () =>
                         {
-                            if (ReferenceEquals(htmlPresenter, presenter)) _vm.UseTextFallback();
+                            if (ReferenceEquals(htmlPresenter, presenter))
+                            {
+                                PlatformDiagnostics.Failure("EmailDetailPage HTML presenter fallback",
+                                    new InvalidOperationException("HTML presenter failed; using readable fallback."));
+                                _vm.UseTextFallback();
+                            }
                         };
                         presenter.Ready += () =>
                         {
-                            if (ReferenceEquals(htmlPresenter, presenter)) { _vm.MarkHtmlReady(); BodyHost.Content = null; }
+                            // Keep readable text when readiness is rejected (closed/obsolete
+                            // session or text fallback); clear it only after HTML is selected.
+                            if (ReferenceEquals(htmlPresenter, presenter) && _vm.MarkHtmlReady())
+                                BodyHost.Content = null;
                         };
                         HtmlHost.Content = presenter.View;
                         presenter.Load();
                     }
-                    catch (Exception) { _vm.UseTextFallback(); }
+                    catch (Exception ex)
+                    {
+                        PlatformDiagnostics.Failure("EmailDetailPage HTML presenter setup", ex);
+                        _vm.UseTextFallback();
+                    }
                 }
                 else BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
             }
