@@ -140,8 +140,11 @@ namespace GmailMobile.Services
                     return HandleResultCore(result);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                // Toast delivery must never fail the mail sync, but do retain a
+                // useful diagnostic instead of silently losing the notification.
+                PlatformDiagnostics.Failure("MailNotificationService.HandleResult", ex);
                 return 0;
             }
         }
@@ -386,7 +389,12 @@ namespace GmailMobile.Services
         private static MailUpdateSettings CurrentSettings()
         {
             var settings = MailUpdateSettings.Current;
-            try { settings.Reload(); } catch (Exception) { /* in-memory values stand */ }
+            try { settings.Reload(); }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("MailNotificationService settings reload", ex);
+                // Keep the last known values; notification work remains best-effort.
+            }
             return settings;
         }
 

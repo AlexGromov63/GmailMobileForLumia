@@ -6,6 +6,11 @@ using GmailMobile.Localization;
 
 namespace GmailMobile.Services
 {
+    internal sealed class AttachmentTooLargeException : IOException
+    {
+        internal AttachmentTooLargeException() : base("The selected attachment exceeds the remaining attachment limit.") { }
+    }
+
     public sealed class OutgoingAttachment
     {
         internal OutgoingAttachment(string name, string contentType, byte[] bytes)
@@ -21,11 +26,17 @@ namespace GmailMobile.Services
         internal byte[] Bytes { get; }
         public string DisplayName => Name + " \u2014 " + FormatSize(Size);
 
-        internal static async Task<OutgoingAttachment> CreateAsync(StorageFile file)
+        internal static async Task<OutgoingAttachment> CreateAsync(StorageFile file, long maxBytes)
         {
             if (file == null) throw new ArgumentNullException(nameof(file));
+            if (maxBytes < 0 || maxBytes > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(maxBytes));
             var properties = await file.GetBasicPropertiesAsync().AsTask();
-            if (properties.Size > int.MaxValue) throw new IOException("Attachment is too large.");
+            // Reject from metadata before allocating or opening the picker file.
+            // The stream is checked again below because a file can change after
+            // this snapshot has been read.
+            if (properties.Size > (ulong)maxBytes || properties.Size > int.MaxValue)
+                throw new AttachmentTooLargeException();
             int expected = (int)properties.Size;
             var bytes = new byte[expected];
             using (var input = await file.OpenStreamForReadAsync())
@@ -37,8 +48,9 @@ namespace GmailMobile.Services
                     if (read <= 0) throw new EndOfStreamException("Attachment changed while being read.");
                     offset += read;
                 }
-                // A growing picker source must not be silently truncated.
-                if (input.ReadByte() >= 0) throw new IOException("Attachment changed while being read.");
+                // A growing picker source must not be silently truncated or
+                // allowed to bypass the aggregate size cap.
+                if (input.ReadByte() >= 0) throw new AttachmentTooLargeException();
             }
             return new OutgoingAttachment(file.Name, file.ContentType, bytes);
         }

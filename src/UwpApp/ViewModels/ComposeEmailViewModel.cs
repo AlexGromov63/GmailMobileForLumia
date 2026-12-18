@@ -139,15 +139,16 @@ namespace GmailMobile.ViewModels
             {
                 foreach (var file in selected)
                 {
-                    var attachment = await OutgoingAttachment.CreateAsync(file);
+                    long remaining = MaxAttachmentBytes - total;
+                    var attachment = await OutgoingAttachment.CreateAsync(file, remaining);
                     total += attachment.Size;
-                    if (total > MaxAttachmentBytes)
-                    {
-                        LastError = AppStrings.Current.AttachmentTooLarge;
-                        return false;
-                    }
                     loaded.Add(attachment);
                 }
+            }
+            catch (AttachmentTooLargeException)
+            {
+                LastError = AppStrings.Current.AttachmentTooLarge;
+                return false;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {

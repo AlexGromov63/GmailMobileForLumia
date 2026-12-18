@@ -99,6 +99,34 @@ namespace GmailMobile.Services
             await output.FlushAsync(timeout.Token);
         }
 
+        // Writes a raw SMTP DATA fragment without appending a command CRLF.
+        // Callers can stream MIME in bounded pieces and flush once after the
+        // complete message instead of allocating one giant UTF-8 byte array.
+        internal async Task WriteRawAsync(byte[] data, int offset, int count, bool flush = false)
+        {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (offset < 0 || count < 0 || offset > data.Length - count)
+                throw new ArgumentOutOfRangeException();
+            ArmTimeout();
+            await output.WriteAsync(data, offset, count, timeout.Token);
+            if (flush) await output.FlushAsync(timeout.Token);
+        }
+
+        internal Task WriteRawAsync(string text, bool flush = false)
+        {
+            if (text == null) throw new ArgumentNullException(nameof(text));
+            byte[] data = Encoding.UTF8.GetBytes(text);
+            return WriteRawAsync(data, 0, data.Length, flush);
+        }
+
+        internal async Task FlushAsync()
+        {
+            if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
+            ArmTimeout();
+            await output.FlushAsync(timeout.Token);
+        }
+
         private async Task FillAsync()
         {
             ArmTimeout();

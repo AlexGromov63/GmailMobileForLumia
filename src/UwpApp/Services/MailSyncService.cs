@@ -841,6 +841,10 @@ namespace GmailMobile.Services
 
             result.IsSuccess = true;
             result.CompletedUtc = DateTime.UtcNow;
+            PlatformDiagnostics.Step("mail sync completed: trigger=" + trigger +
+                "; baseline=" + baseline + "; unread=" + snapshot.UnreadCount +
+                "; new UIDs=" + (baseline ? 0 : snapshot.NewMessageCount) +
+                "; fetched previews=" + (baseline ? 0 : snapshot.NewMessages.Length));
             return result;
         }
 

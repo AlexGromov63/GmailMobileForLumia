@@ -859,14 +859,20 @@ internal static class Program
         string decoded = string.Concat(Regex.Matches(header, @"=\?UTF-8\?B\?([^?]*)\?=").Cast<Match>().Select(m => Encoding.UTF8.GetString(Convert.FromBase64String(m.Groups[1].Value))));
         Equal(subject, decoded, "Subject encoding");
 
-        byte[] attachmentBytes = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        // Cross the SMTP bounded-encoding chunk boundary as well as several
+        // Base64 line boundaries; verify that the streamed payload is byte-exact.
+        byte[] attachmentBytes = Enumerable.Range(0, 60000).Select(i => (byte)(i % 251)).ToArray();
         Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n250 queued\r\n");
         await GmailSmtp.SendAsync(Account, "a@example.com", "with file", "body",
             new[] { new OutgoingAttachment("тест.bin", "application/octet-stream", attachmentBytes) });
         string multipart = StreamSocket.Connections.Last().Written;
         Assert(multipart.Contains("Content-Type: multipart/mixed; boundary=") &&
             multipart.Contains("Content-Disposition: attachment; filename=") &&
-            multipart.Contains("application/octet-stream"), "Attachment multipart headers missing");
+            multipart.Contains("filename*0*=utf-8''%D1%82%D0%B5%D1%81%D1%82.bin") &&
+            multipart.Contains("name*0*=utf-8''%D1%82%D0%B5%D1%81%D1%82.bin") &&
+            multipart.Contains("application/octet-stream"), "Attachment multipart or RFC 2231 filename headers missing");
+        Assert(!multipart.Contains("filename=\"=?UTF-8?B?"),
+            "RFC 2047 encoded-word was incorrectly used in a MIME filename parameter");
         int attachmentHeader = multipart.IndexOf("Content-Disposition: attachment;", StringComparison.Ordinal);
         int attachmentStart = multipart.IndexOf("\r\n\r\n", attachmentHeader, StringComparison.Ordinal) + 4;
         int attachmentEnd = multipart.IndexOf("\r\n--gmail-mobile-", attachmentStart, StringComparison.Ordinal);
@@ -1632,6 +1638,20 @@ internal static class Program
         string attachmentPath = Path.Combine(ApplicationData.Current.TemporaryFolder.Path, "compose-attachment.bin");
         File.WriteAllBytes(attachmentPath, new byte[] { 1, 2, 3, 4 });
         var attachmentFile = await StorageFile.GetFileFromPathAsync(attachmentPath);
+        bool oversizedFileOpened = false;
+        StorageFile.SizeOverride = _ => (ulong)ComposeEmailViewModel.MaxAttachmentBytes + 1;
+        StorageFile.BeforeOpenReadAsync = _ => { oversizedFileOpened = true; return Task.CompletedTask; };
+        try
+        {
+            Assert(!await vm.AddAttachmentsAsync(new[] { attachmentFile }) &&
+                vm.LastError == AppStrings.Current.AttachmentTooLarge && !oversizedFileOpened,
+                "Oversized attachment was opened before the limit was enforced");
+        }
+        finally
+        {
+            StorageFile.SizeOverride = null;
+            StorageFile.BeforeOpenReadAsync = null;
+        }
         Assert(await vm.AddAttachmentsAsync(new[] { attachmentFile }) && vm.HasAttachments &&
             vm.Attachments.Single().Size == 4, "Composer did not read the selected attachment");
         Assert(!await vm.AddAttachmentsAsync(Enumerable.Repeat(attachmentFile, 5)) &&
@@ -6925,7 +6945,8 @@ internal static class Program
         var manifest = XDocument.Load(Path.Combine(root, "Package.appxmanifest"));
         XNamespace uap = "http://schemas.microsoft.com/appx/manifest/uap/windows10";
         var visual = manifest.Descendants(uap + "VisualElements").FirstOrDefault();
-        Assert(visual != null && (string)visual.Attribute("ToastCapable") == "true", "Manifest ToastCapable missing");
+        Assert(visual != null && visual.Attribute("ToastCapable") == null,
+            "Deprecated ToastCapable attribute must not appear on uap:VisualElements");
         var identity = manifest.Descendants().First(e => e.Name.LocalName == "Identity");
         Assert((string)identity.Attribute("Publisher") == "CN=GmailMobile Lumia", "Manifest publisher changed");
         Assert((string)identity.Attribute("Version") == "1.1.0.0", "Manifest version changed");
