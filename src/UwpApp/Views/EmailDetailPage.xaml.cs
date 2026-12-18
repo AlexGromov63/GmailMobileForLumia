@@ -28,7 +28,9 @@ namespace GmailMobile.Views
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
-            if (e.Parameter is GmailMobile.Models.Email email)
+            if (e.Parameter is GmailMobile.Models.EmailOpenRequest request && request.Email != null)
+                await _vm.OpenAsync(request.Email, request.AccountKey);
+            else if (e.Parameter is GmailMobile.Models.Email email)
                 await _vm.OpenAsync(email);
         }
 
@@ -90,7 +92,11 @@ namespace GmailMobile.Views
                 BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
         }
 
-        private void OnPageChanged() => MessageScroll.ChangeView(null, 0, null, true);
+        private void OnPageChanged()
+        {
+            bool changed;
+            SafeVisualTree.TryChangeView(MessageScroll, null, 0, null, true, out changed);
+        }
 
         private void OnDeleteSucceeded()
         {
@@ -99,6 +105,14 @@ namespace GmailMobile.Views
         }
 
         private void ReadableView_Click(object sender, RoutedEventArgs e) => _vm.UseTextFallback();
+
+        private void OriginalView_Click(object sender, RoutedEventArgs e) => _vm.RestoreHtmlView();
+
+        private async void ReturnToTop_Click(object sender, RoutedEventArgs e)
+        {
+            if (_vm.UseHtml) htmlPresenter?.ReturnToTop();
+            else await _vm.ReturnToTopAsync();
+        }
 
         private void AttachmentToggle_Click(object sender, RoutedEventArgs e)
         {

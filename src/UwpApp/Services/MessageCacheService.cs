@@ -331,19 +331,21 @@ namespace GmailMobile.Services
             try
             {
                 var file = await ApplicationData.Current.LocalCacheFolder.GetFileAsync(IndexFileName).AsTask().ConfigureAwait(false);
+                CacheIndex index;
                 using (var input = await file.OpenStreamForReadAsync().ConfigureAwait(false))
                 {
                     var serializer = new DataContractJsonSerializer(typeof(CacheIndex));
-                    var index = serializer.ReadObject(input) as CacheIndex;
-                    if (!ValidIndex(index)) throw new InvalidDataException("Invalid message cache index.");
-                    return await MergePendingIndexAsync(index).ConfigureAwait(false);
+                    index = serializer.ReadObject(input) as CacheIndex;
                 }
+                if (!ValidIndex(index)) throw new InvalidDataException("Invalid message cache index.");
+                return await MergePendingIndexAsync(index).ConfigureAwait(false);
             }
             catch (FileNotFoundException) { return await MergePendingIndexAsync(NewIndex()).ConfigureAwait(false); }
-            catch (Exception)
+            catch (Exception ex) when (ex is SerializationException || ex is InvalidDataException || ex is FormatException)
             {
-                // No active entry can be trusted. Preserve every original as
-                // pending deletion so locked files are retried instead of orphaned.
+                // Only proven malformed metadata is corruption. An IOException,
+                // sharing violation or permission failure must leave the entire
+                // offline cache untouched and surface a retryable miss instead.
                 return await RebuildCorruptIndexAsync().ConfigureAwait(false);
             }
         }
@@ -351,6 +353,7 @@ namespace GmailMobile.Services
         private static async Task<CacheIndex> RebuildCorruptIndexAsync()
         {
             var index = NewIndex();
+            bool durable = false;
             try
             {
                 var files = await ApplicationData.Current.LocalCacheFolder.GetFilesAsync().AsTask().ConfigureAwait(false);
@@ -358,10 +361,16 @@ namespace GmailMobile.Services
                     if (IsTrackedRawFile(file.Name)) index.PendingOrphans.Add(file.Name);
                 index.PendingOrphans = index.PendingOrphans.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 await SaveIndexAsync(index).ConfigureAwait(false);
+                durable = true;
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine("MessageCache index rebuild: " + ex); }
-            try { await RetryPendingDeletionsAsync(index).ConfigureAwait(false); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("MessageCache index cleanup: " + ex); }
+            // Never let an in-memory rebuild authorize cross-account deletion
+            // when its pending-delete record could not be saved durably.
+            if (durable)
+            {
+                try { await RetryPendingDeletionsAsync(index).ConfigureAwait(false); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine("MessageCache index cleanup: " + ex); }
+            }
             return index;
         }
 
@@ -393,14 +402,16 @@ namespace GmailMobile.Services
                 }
                 await temp.CopyAndReplaceAsync(target).AsTask().ConfigureAwait(false);
             }
-            catch
+            finally
             {
+                // WinRT leaves the temporary source after a successful copy.
+                // Delete it on every path; an already-moved test double simply
+                // reports a contained missing-file failure.
                 if (temp != null)
                 {
                     try { await temp.DeleteAsync().AsTask().ConfigureAwait(false); }
                     catch (Exception) { }
                 }
-                throw;
             }
         }
 
@@ -752,7 +763,7 @@ namespace GmailMobile.Services
                     await SaveIndexAsync(index).ConfigureAwait(false);
                     return null;
                 }
-                catch (Exception ex)
+                catch (InvalidDataException ex)
                 {
                     cancellation.ThrowIfCancellationRequested();
                     entry.PendingDelete = true;

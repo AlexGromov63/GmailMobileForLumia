@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
+using Windows.Storage;
 using GmailMobile.Helpers;
 using GmailMobile.Localization;
 using GmailMobile.Services;
@@ -52,6 +56,19 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        internal const int MaxAttachments = 5;
+        internal const long MaxAttachmentBytes = 10L * 1024 * 1024;
+
+        public ObservableCollection<OutgoingAttachment> Attachments { get; } =
+            new ObservableCollection<OutgoingAttachment>();
+        public bool HasAttachments => Attachments.Count > 0;
+        private OutgoingAttachment _selectedAttachment;
+        public OutgoingAttachment SelectedAttachment
+        {
+            get => _selectedAttachment;
+            set { _selectedAttachment = value; OnPropertyChanged(); RemoveAttachmentCommand.RaiseCanExecuteChanged(); }
+        }
+
         private bool _isReady;
         public bool IsReady
         {
@@ -61,6 +78,7 @@ namespace GmailMobile.ViewModels
                 _isReady = value;
                 OnPropertyChanged();
                 SendCommand.RaiseCanExecuteChanged();
+                RemoveAttachmentCommand.RaiseCanExecuteChanged();
             }
         }
 
@@ -73,6 +91,7 @@ namespace GmailMobile.ViewModels
                 _isSending = value;
                 OnPropertyChanged();
                 SendCommand.RaiseCanExecuteChanged();
+                RemoveAttachmentCommand.RaiseCanExecuteChanged();
             }
         }
 
@@ -87,11 +106,58 @@ namespace GmailMobile.ViewModels
         public event Action SendSucceeded;
 
         public RelayCommand SendCommand { get; }
+        public RelayCommand RemoveAttachmentCommand { get; }
 
         public ComposeEmailViewModel()
         {
             SendCommand = new RelayCommand(async () => await SendAsync(),
                 () => IsReady && !IsSending && !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
+            RemoveAttachmentCommand = new RelayCommand(() =>
+            {
+                if (SelectedAttachment == null || !Attachments.Remove(SelectedAttachment)) return;
+                SelectedAttachment = null;
+                OnPropertyChanged(nameof(HasAttachments));
+            }, () => IsReady && !IsSending && SelectedAttachment != null);
+        }
+
+        public async Task<bool> AddAttachmentsAsync(IEnumerable<StorageFile> files)
+        {
+            if (!IsReady || IsSending || files == null) return false;
+            LastError = null;
+            var selected = new List<StorageFile>(files);
+            if (selected.Count == 0) return true;
+            if (Attachments.Count + selected.Count > MaxAttachments)
+            {
+                LastError = AppStrings.Current.AttachmentLimit;
+                return false;
+            }
+            var loaded = new List<OutgoingAttachment>(selected.Count);
+            long total = 0;
+            foreach (var existing in Attachments) total += existing.Size;
+            try
+            {
+                foreach (var file in selected)
+                {
+                    var attachment = await OutgoingAttachment.CreateAsync(file);
+                    total += attachment.Size;
+                    if (total > MaxAttachmentBytes)
+                    {
+                        LastError = AppStrings.Current.AttachmentTooLarge;
+                        return false;
+                    }
+                    loaded.Add(attachment);
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                LastError = AppStrings.Current.AttachmentReadFailed;
+                return false;
+            }
+            if (IsSending) return false;
+            foreach (var attachment in loaded) Attachments.Add(attachment);
+            if (Attachments.Count > 0) SelectedAttachment = Attachments[Attachments.Count - 1];
+            OnPropertyChanged(nameof(HasAttachments));
+            return true;
         }
 
         public async Task<bool> SendAsync()
@@ -107,10 +173,12 @@ namespace GmailMobile.ViewModels
             LastError = null;
             try
             {
-                var ok = await EmailService.SendEmailAsync(To, Subject, Body);
+                var ok = await EmailService.SendEmailAsync(To, Subject, Body, Attachments);
                 if (!ok)
                 {
-                    LastError = EmailService.LastSendError ?? AppStrings.Current.SendingFailed;
+                    LastError = EmailService.LastSendMayHaveBeenAccepted
+                        ? AppStrings.Current.SendingOutcomeUnknown
+                        : EmailService.LastSendError ?? AppStrings.Current.SendingFailed;
                     return false;
                 }
                 SendSucceeded?.Invoke();

@@ -405,10 +405,10 @@ namespace GmailMobile.Services
                 // If vault was unavailable during init, clear the error state now that we have a working credential
                 wasCredentialStoreUnavailable = _credentialStoreUnavailable;
                 
-                // A tombstoned exact secret is never reactivated, even if a
-                // mocked/remote verification unexpectedly accepts it. Only a
-                // different/new verified secret removes the old tombstones.
-                if (AccountStore.IsTombstoned(account.Address, account.Password))
+                // Server-rejected/removed exact secrets stay blocked. Ordinary
+                // sign-out markers are different: explicit verification may
+                // reactivate the same password, while automatic restore cannot.
+                if (AccountStore.IsRejectedTombstoned(account.Address, account.Password))
                 {
                     _lastError = AppStrings.Current.SignInRejected;
                     rejectedTombstone = true;
@@ -623,6 +623,24 @@ namespace GmailMobile.Services
             }
         }
 
+        // Fresh exact-credential validation for committing captured background
+        // work. Unlike picker fallback snapshots, a vault read failure returns
+        // false so stale credentials can never republish private data.
+        internal static bool IsAccountUsable(MailAccount account)
+        {
+            if (account == null || account.Key == null) return false;
+            lock (AccountStore.SyncRoot)
+            {
+                VaultSnapshot vault = AccountStore.ReadVault();
+                if (vault.ReadFailed || vault.Accounts == null) return false;
+                foreach (var candidate in vault.Accounts)
+                    if (candidate.Key == account.Key &&
+                        string.Equals(candidate.Password, account.Password, StringComparison.Ordinal))
+                        return true;
+                return false;
+            }
+        }
+
         internal static void Reject(MailAccount account)
         {
             if (account == null || account.Key == null) return;
@@ -641,8 +659,14 @@ namespace GmailMobile.Services
                 var removed = AccountStore.RemoveCredential(account.Address, account.Password);
                 // Regardless of whether the vault removal succeeded, the exact
                 // rejected secret must never be resurrected by a stale copy or
-                // a later launch. A different/new verified secret clears it.
-                AccountStore.AddTombstone(account.Address, account.Password);
+                // a later launch. If both deletion and durable marking failed,
+                // refuse the transition instead of reporting a safe sign-out.
+                bool tombstoned = AccountStore.AddTombstone(account.Address, account.Password);
+                if (!removed && !tombstoned)
+                {
+                    if (matchesCurrent) _lastError = AppStrings.Current.CredentialStoreUnavailable;
+                    return;
+                }
                 if (!removed && !matchesCurrent) return;
 
                 if (!matchesCurrent)
@@ -682,15 +706,20 @@ namespace GmailMobile.Services
         /// account if one remains. With no current account this is a no-op
         /// (other saved accounts are preserved). The signed-out account's
         /// cached previews are purged; other accounts' caches are untouched.
+        /// Returns false when the durable sign-out marker could not be
+        /// persisted: Current, the active-address preference, the mailbox and
+        /// AuthChanged then stay untouched and LastError carries the localized
+        /// credential-store error, so a caller can never present the failed
+        /// sign-out as a success. Returns true otherwise.
         /// </summary>
-        public static async Task SignOutAsync()
+        public static async Task<bool> SignOutAsync()
         {
             AuthChangedEventArgs pending = null;
             string purgeKey = null;
             lock (AccountStore.SyncRoot)
             {
                 _lastError = null;
-                if (_current == null) return;
+                if (_current == null) return true;
 
                 var previousAddress = _current.Address;
                 var signedOutAddress = _current.Address;
@@ -698,10 +727,19 @@ namespace GmailMobile.Services
                 // Captured before the fallback runs so only the account the
                 // user signed out of is purged, never the fallback account.
                 purgeKey = _current.Key;
+                // Persist the reversible sign-out marker before deleting the
+                // credential. If neither operation can be made durable, leave
+                // Current untouched and report an incomplete sign-out instead
+                // of letting the next process silently restore the account.
+                if (!AccountStore.AddSignOutTombstone(signedOutAddress, signedOutPassword))
+                {
+                    purgeKey = null;
+                    _lastError = AppStrings.Current.CredentialStoreUnavailable;
+                    return false;
+                }
                 AccountStore.RemoveCredential(_current.Address, _current.Password);
-                // Sign-out is explicit: even if the vault read/removal failed,
-                // the exact signed-out secret must never be restored later.
-                AccountStore.AddTombstone(signedOutAddress, signedOutPassword);
+                // Even when the vault removal failed, the durable marker keeps
+                // the exact signed-out secret out of automatic restoration.
                 // Even when the vault removal failed, never fall back to the
                 // account being signed out; sign out when it is the only one.
                 ActivateFirstRemainingLocked(_current.Key, _current.Password);
@@ -714,6 +752,7 @@ namespace GmailMobile.Services
             // State and fallback are settled; cache I/O runs outside the lock
             // and cannot fail the sign-out the user already completed.
             if (purgeKey != null) await PurgeCachesAsync(purgeKey).ConfigureAwait(false);
+            return true;
         }
 
         private static async Task CleanupAfterLastAccountAsync()

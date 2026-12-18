@@ -71,6 +71,23 @@ namespace GmailMobile.Views
                 loadTimeout.Stop(); Failed?.Invoke();
             }
         }
+        internal void ReturnToTop()
+        {
+            if (disposed || !ready) return;
+            // Reload the already-cached sanitized document through its original
+            // local resolver. This resets WebView scrolling without enabling JS
+            // or handing an email-controlled script to InvokeScriptAsync.
+            ready = false;
+            loadTimeout.Start();
+            try { View.NavigateToLocalStreamUri(documentUri, this); }
+            catch (Exception ex)
+            {
+                loadTimeout.Stop();
+                PlatformDiagnostics.Failure("EmailHtmlPresenter return to top", ex);
+                Failed?.Invoke();
+            }
+        }
+
         private bool IsDocumentUri(Uri uri) => uri != null && uri.Scheme == documentUri.Scheme &&
             uri.Host == documentUri.Host && uri.AbsolutePath == "/index.html";
         private void OnDomLoaded(WebView sender, WebViewDOMContentLoadedEventArgs args)
@@ -87,6 +104,9 @@ namespace GmailMobile.Views
             loadTimeout.Stop();
             if (!disposed && !ready)
             {
+                // Stop sanitizer/file work as well as changing presentation; the
+                // readable fallback must not leave a dense HTML task running.
+                lifetime.Cancel();
                 PlatformDiagnostics.Failure("EmailHtmlPresenter navigation timeout",
                     new TimeoutException("The HTML reader WebView navigation timed out."));
                 Failed?.Invoke();
@@ -105,7 +125,8 @@ namespace GmailMobile.Views
                 try
                 {
                     Task<string> read;
-                    lock (htmlGate) read = html ?? (html = Task.Run(() => HtmlEmailDocument.Read(sourcePath)));
+                    lock (htmlGate) read = html ?? (html = Task.Run(
+                        () => HtmlEmailDocument.Read(sourcePath, token), token));
                     string content = await read;
                     token.ThrowIfCancellationRequested();
                     return await Utf8Stream(Encoding.UTF8.GetBytes(content), token);

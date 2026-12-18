@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
@@ -173,6 +174,7 @@ namespace GmailMobile
         {
             Frame rootFrame = EnsureRootFrame();
             Window.Current.Activate();
+            CaptureNotificationVisibility();
             // Window activation guarantees the foreground dispatcher exists;
             // capture it before any worker-thread sync can complete.
             CaptureInboxDispatcher();
@@ -262,6 +264,7 @@ namespace GmailMobile
 
         private sealed class ToastNavigator : Services.IToastActivationNavigator
         {
+            private static readonly SemaphoreSlim NavigationGate = new SemaphoreSlim(1, 1);
             private readonly App _app;
             private readonly CoreDispatcher _dispatcher;
 
@@ -271,39 +274,65 @@ namespace GmailMobile
                 _dispatcher = CoreWindow.GetForCurrentThread()?.Dispatcher;
             }
 
-            public Task<bool> ShowInboxAsync()
+            public Task<bool> ShowInboxAsync(string accountKey)
             {
-                return RunOnDispatcherAsync(ShowInboxCoreAsync);
+                return RunOnDispatcherAsync(() => ShowInboxCoreAsync(accountKey));
             }
 
-            public Task<bool> ShowMessageAsync(Models.Email email)
+            public Task<bool> ShowMessageAsync(string accountKey, Models.Email email)
             {
-                return RunOnDispatcherAsync(() => ShowMessageCoreAsync(email));
+                return RunOnDispatcherAsync(() => ShowMessageCoreAsync(accountKey, email));
             }
 
             private async Task<bool> RunOnDispatcherAsync(Func<Task<bool>> navigation)
             {
                 if (_dispatcher == null) return false;
-                if (_dispatcher.HasThreadAccess) return await navigation();
+                if (_dispatcher.HasThreadAccess) return await RunSerializedAsync(navigation);
                 Task<bool> pending = null;
                 await _dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
                 {
                     // Starting the operation here also captures the UI context
                     // for its cleanup/frame awaits; no accidental worker-thread
                     // navigation is left to router continuation scheduling.
-                    pending = navigation();
+                    pending = RunSerializedAsync(navigation);
                 });
                 return pending != null && await pending.ConfigureAwait(false);
             }
 
-            private async Task<bool> ShowInboxCoreAsync()
+            private static async Task<bool> RunSerializedAsync(Func<Task<bool>> navigation)
+            {
+                await NavigationGate.WaitAsync();
+                try { return await navigation(); }
+                finally { NavigationGate.Release(); }
+            }
+
+            private static bool IsTargetAccountCurrent(string accountKey)
+            {
+                if (accountKey == null) return true;
+                var current = Services.AuthService.Current;
+                return current != null && string.Equals(current.Key,
+                    Services.AccountStore.NormalizeKey(accountKey), StringComparison.Ordinal);
+            }
+
+            private async Task<bool> ShowInboxCoreAsync(string accountKey)
             {
                 try
                 {
                     if (IsBusyPage()) return false;
                     Frame frame = await _app.EnsureStartupReadyAsync();
-                    if (frame.Content is Views.MainPage) return true;
-                    return frame.Navigate(typeof(Views.MainPage), null);
+                    if (!IsTargetAccountCurrent(accountKey)) return false;
+                    var main = frame.Content as Views.MainPage;
+                    if (main == null)
+                    {
+                        if (!frame.Navigate(typeof(Views.MainPage), null)) return false;
+                        main = frame.Content as Views.MainPage;
+                    }
+                    if (main == null || !main.TryShowInbox(accountKey)) return false;
+                    // A toast starts a fresh target-account INBOX root. Back can
+                    // never resurrect an earlier reader or another account page.
+                    frame.BackStack.Clear();
+                    frame.ForwardStack.Clear();
+                    return true;
                 }
                 catch (Exception ex)
                 {
@@ -312,19 +341,17 @@ namespace GmailMobile
                 }
             }
 
-            private async Task<bool> ShowMessageCoreAsync(Models.Email email)
+            private async Task<bool> ShowMessageCoreAsync(string accountKey, Models.Email email)
             {
                 try
                 {
-                    if (email == null || IsBusyPage()) return false;
-                    Frame frame = await _app.EnsureStartupReadyAsync();
-                    // Land on the inbox first so Back from the reader returns
-                    // there, including on a cold start with no back stack.
-                    if (!(frame.Content is Views.MainPage))
-                    {
-                        if (!frame.Navigate(typeof(Views.MainPage), null)) return false;
-                    }
-                    return frame.Navigate(typeof(Views.EmailDetailPage), email);
+                    if (email == null) return false;
+                    if (!await ShowInboxCoreAsync(accountKey)) return false;
+                    if (!IsTargetAccountCurrent(accountKey)) return false;
+                    Frame frame = Window.Current.Content as Frame;
+                    if (frame == null || !(frame.Content is Views.MainPage)) return false;
+                    return frame.Navigate(typeof(Views.EmailDetailPage),
+                        new Models.EmailOpenRequest(accountKey, email));
                 }
                 catch (Exception ex)
                 {
@@ -634,8 +661,38 @@ namespace GmailMobile
             }
         }
 
+        private Window notificationWindow;
+
+        private void CaptureNotificationVisibility()
+        {
+            try
+            {
+                var window = Window.Current;
+                if (!ReferenceEquals(notificationWindow, window))
+                {
+                    if (notificationWindow != null)
+                        notificationWindow.VisibilityChanged -= OnNotificationVisibilityChanged;
+                    notificationWindow = window;
+                    if (notificationWindow != null)
+                        notificationWindow.VisibilityChanged += OnNotificationVisibilityChanged;
+                }
+                Services.MailNotificationService.SetAppForeground(window != null && window.Visible);
+            }
+            catch (Exception ex)
+            {
+                Services.MailNotificationService.SetAppForeground(false);
+                StartupTrace.Failure("notification visibility capture", ex);
+            }
+        }
+
+        private void OnNotificationVisibilityChanged(object sender, VisibilityChangedEventArgs e)
+        {
+            Services.MailNotificationService.SetAppForeground(e.Visible);
+        }
+
         private void OnResuming(object sender, object e)
         {
+            CaptureNotificationVisibility();
             CaptureInboxDispatcher();
             // Reclaim a brokered IDLE socket (if any) and resume foreground IDLE.
             Observe(Services.InboxLiveService.ResumeAsync(), "live resume");
@@ -651,6 +708,7 @@ namespace GmailMobile
 
         private async void OnSuspending(object sender, SuspendingEventArgs e)
         {
+            Services.MailNotificationService.SetAppForeground(false);
             var deferral = e.SuspendingOperation.GetDeferral();
             try
             {

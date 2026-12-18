@@ -31,7 +31,11 @@ namespace GmailMobile.Services
         internal static readonly IReadOnlyList<Email> NoMessages = new System.Collections.ObjectModel.ReadOnlyCollection<Email>(new Email[0]);
 
         internal MailSyncResult(MailSyncTrigger trigger, string accountKey, string address)
+            : this(AccountStore.Find(address), trigger, accountKey, address) { }
+
+        internal MailSyncResult(MailAccount account, MailSyncTrigger trigger, string accountKey, string address)
         {
+            Account = account;
             Trigger = trigger;
             AccountKey = accountKey;
             Address = address;
@@ -42,6 +46,9 @@ namespace GmailMobile.Services
         public MailSyncTrigger Trigger { get; }
         public string AccountKey { get; }
         public string Address { get; }
+        // Internal exact snapshot used only to revalidate publication. It is
+        // never serialized or exposed through the public result surface.
+        internal MailAccount Account { get; }
 
         /// <summary>INBOX UIDVALIDITY reported by STATUS.</summary>
         public string UidValidity { get; internal set; }
@@ -323,6 +330,7 @@ namespace GmailMobile.Services
             internal MailSyncScope Scope;
             internal string AccountKey;
             private List<CancellationToken> foregroundTokens;
+            private List<CancellationToken> backgroundTokens;
 
             internal SyncRequest(MailSyncTrigger trigger, MailSyncScope scope, string accountKey,
                 CancellationToken callerCancellation)
@@ -335,6 +343,16 @@ namespace GmailMobile.Services
                     foregroundTokens = new List<CancellationToken>(1);
                     foregroundTokens.Add(callerCancellation);
                 }
+                else if (callerCancellation.CanBeCanceled)
+                {
+                    backgroundTokens = new List<CancellationToken>(1);
+                    backgroundTokens.Add(callerCancellation);
+                }
+            }
+
+            internal CancellationToken[] BackgroundTokens()
+            {
+                return backgroundTokens == null ? new CancellationToken[0] : backgroundTokens.ToArray();
             }
 
             // A foreground trigger whose only caller already cancelled its wait
@@ -360,6 +378,12 @@ namespace GmailMobile.Services
                     if (foregroundTokens == null)
                         foregroundTokens = new List<CancellationToken>(later.foregroundTokens.Count);
                     foregroundTokens.AddRange(later.foregroundTokens);
+                }
+                if (later.backgroundTokens != null)
+                {
+                    if (backgroundTokens == null)
+                        backgroundTokens = new List<CancellationToken>(later.backgroundTokens.Count);
+                    backgroundTokens.AddRange(later.backgroundTokens);
                 }
                 if (Trigger == MailSyncTrigger.Background || later.Trigger == MailSyncTrigger.Background)
                     Trigger = MailSyncTrigger.Background;
@@ -561,59 +585,72 @@ namespace GmailMobile.Services
             }
             else
             {
-                try
-                {
-                    ordered = OrderAccounts(AuthService.GetAllAccounts());
-                }
-                catch (Exception)
-                {
-                    ordered = new List<MailAccount>();
-                }
+                try { ordered = OrderAccounts(AuthService.GetAllAccounts()); }
+                catch (Exception) { ordered = new List<MailAccount>(); }
             }
 
             var results = new List<MailSyncResult>(ordered.Count);
             bool cancelled = false;
-            
-            // Create a cancellation token that fires when the active account generation changes
-            var accountGenerationCts = new CancellationTokenSource();
-            var accountGenerationToken = accountGenerationCts.Token;
-            
-            for (int i = 0; i < ordered.Count; i++)
+            var backgroundTokens = request.BackgroundTokens();
+            using (var work = backgroundTokens.Length == 0
+                ? new CancellationTokenSource()
+                : CancellationTokenSource.CreateLinkedTokenSource(backgroundTokens))
             {
-                // Check if account generation changed (indicates account switch)
-                if (request.Scope == MailSyncScope.ActiveOnly && 
-                    (AuthService.Generation != capturedGeneration || !IsCapturedAccountCurrent(capturedActive)))
+                EventHandler<AuthChangedEventArgs> invalidate = null;
+                if (request.Scope == MailSyncScope.ActiveOnly)
                 {
-                    cancelled = true;
-                    break;
+                    invalidate = (sender, args) =>
+                    {
+                        if (AuthService.Generation != capturedGeneration ||
+                            !IsCapturedAccountCurrent(capturedActive))
+                        {
+                            try { work.Cancel(); } catch (ObjectDisposedException) { }
+                        }
+                    };
+                    AuthService.AuthChanged += invalidate;
                 }
-
-                MailSyncResult result;
                 try
                 {
-                    // Pass the account generation token so long IMAP operations can be cancelled
-                    result = await SyncAccountAsync(ordered[i], request.Trigger, accountGenerationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    cancelled = true;
-                    break;
-                }
+                    for (int i = 0; i < ordered.Count; i++)
+                    {
+                        if (request.Scope == MailSyncScope.ActiveOnly &&
+                            (AuthService.Generation != capturedGeneration ||
+                             !IsCapturedAccountCurrent(capturedActive)))
+                        {
+                            cancelled = true;
+                            break;
+                        }
 
-                if (request.Scope == MailSyncScope.ActiveOnly && !result.IsRejected &&
-                    !IsCapturedAccountCurrent(capturedActive))
-                {
-                    // Never publish a result for a live session whose account
-                    // changed while its network operation was in flight.
-                    results.Clear();
-                    cancelled = true;
-                    break;
+                        MailSyncResult result;
+                        try
+                        {
+                            result = await SyncAccountAsync(ordered[i], request.Trigger, work.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            cancelled = true;
+                            break;
+                        }
+                        // A captured account removed during its network pass is
+                        // skipped without stopping the remaining saved accounts.
+                        if (result == null) continue;
+
+                        if (request.Scope == MailSyncScope.ActiveOnly && !result.IsRejected &&
+                            !IsCapturedAccountCurrent(capturedActive))
+                        {
+                            results.Clear();
+                            cancelled = true;
+                            break;
+                        }
+                        results.Add(result);
+                    }
                 }
-                results.Add(result);
+                finally
+                {
+                    if (invalidate != null) AuthService.AuthChanged -= invalidate;
+                }
             }
-            
-            accountGenerationCts.Dispose();
 
             var run = new MailSyncRun(request.Trigger, request.Scope, request.AccountKey,
                 new System.Collections.ObjectModel.ReadOnlyCollection<MailSyncResult>(results.ToArray()),
@@ -673,10 +710,14 @@ namespace GmailMobile.Services
         private static async Task<MailSyncResult> SyncAccountAsync(MailAccount account,
             MailSyncTrigger trigger, CancellationToken cancellation)
         {
-            var result = new MailSyncResult(trigger, account.Key, account.Address);
+            if (!AuthService.IsAccountUsable(account)) return null;
+            var result = new MailSyncResult(account, trigger, account.Key, account.Address);
             var state = SyncStateStore.Load(account.Key);
             var expectedUidValidity = state.IsBaselineInitialized ? state.UidValidity : null;
             long afterUid = state.IsBaselineInitialized ? state.HighWaterUid : 0;
+            if (state.IsBaselineInitialized && state.NotificationRetryUid > 0 &&
+                string.Equals(state.NotificationRetryUidValidity, state.UidValidity, StringComparison.Ordinal))
+                afterUid = Math.Min(afterUid, state.NotificationRetryUid - 1);
 
             InboxSyncSnapshot snapshot;
             try
@@ -715,7 +756,8 @@ namespace GmailMobile.Services
                 return result;
             }
 
-            bool baseline = string.IsNullOrEmpty(expectedUidValidity) ||
+            if (!AuthService.IsAccountUsable(account)) return null;
+            bool baseline = snapshot.IsBaseline || string.IsNullOrEmpty(expectedUidValidity) ||
                 !string.Equals(expectedUidValidity, snapshot.UidValidity, StringComparison.Ordinal);
             if (baseline && snapshot.UidNext <= 0)
             {
@@ -766,9 +808,20 @@ namespace GmailMobile.Services
                 // with the rest of the record.
                 NotifiedUidValidity = snapshot.UidValidity,
                 LastNotifiedUid = baseline ? highWater : state.LastNotifiedUid,
-                LastNotificationUtc = baseline ? default(DateTime) : state.LastNotificationUtc
+                LastNotificationUtc = baseline ? default(DateTime) : state.LastNotificationUtc,
+                NotificationRetryUid = baseline ? 0 : state.NotificationRetryUid,
+                NotificationRetryUidValidity = baseline ? null : state.NotificationRetryUidValidity
             };
-            if (!SyncStateStore.Save(next))
+            bool stateSaved;
+            lock (AccountStore.SyncRoot)
+            {
+                // Removal uses this same gate and purges only after changing
+                // auth state. Therefore a stale pass either saves before that
+                // purge or fails this exact-credential check and saves nothing.
+                if (!AuthService.IsAccountUsable(account)) return null;
+                stateSaved = SyncStateStore.Save(next);
+            }
+            if (!stateSaved)
             {
                 // A failed state write is recoverable: the previous stored
                 // state remains the source of truth and the next run retries.

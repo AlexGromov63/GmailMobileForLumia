@@ -1,11 +1,13 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Threading;
-using Windows.Data.Json;
-using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.Localization;
+using GmailMobile.Services;
 using GmailMobile.ViewModels;
 
 namespace GmailMobile.Views
@@ -13,9 +15,6 @@ namespace GmailMobile.Views
     public sealed partial class ComposeEmailPage : Page
     {
         private static readonly SemaphoreSlim DraftLock = new SemaphoreSlim(1, 1);
-        private const string DraftToKey = "draft_to";
-        private const string DraftSubjectKey = "draft_subject";
-        private const string DraftBodyKey = "draft_body";
 
         private readonly ComposeEmailViewModel _vm;
         private readonly string _draftFile = Services.AuthService.DraftFileName;
@@ -35,10 +34,13 @@ namespace GmailMobile.Views
             try
             {
                 ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = false;
+                AttachButton.IsEnabled = false;
+                _restoreFailed = false;
                 await RestoreDraftAsync();
             }
             catch (Exception)
             {
+                _restoreFailed = true;
                 DraftStatus.Text = AppStrings.Current.DraftRestoreError;
             }
             finally
@@ -46,6 +48,7 @@ namespace GmailMobile.Views
                 _restoring = false;
                 _vm.IsReady = true;
                 ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = true;
+                AttachButton.IsEnabled = true;
             }
         }
 
@@ -69,13 +72,24 @@ namespace GmailMobile.Views
                 ToTextBox.IsEnabled = enabled;
                 SubjectTextBox.IsEnabled = enabled;
                 BodyEditor.IsEnabled = enabled;
+                AttachButton.IsEnabled = enabled;
             }
+        }
+
+        private async void AttachButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_vm.IsReady || _vm.IsSending) return;
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+            picker.FileTypeFilter.Add("*");
+            var files = await picker.PickMultipleFilesAsync();
+            if (files != null) await _vm.AddAttachmentsAsync(files);
         }
 
         private async void OnSendSucceeded()
         {
             _sent = true;
             SendButton.IsEnabled = false;
+            AttachButton.IsEnabled = false;
             try { await ClearDraftAsync(); }
             catch (Exception) { DraftStatus.Text = AppStrings.Current.DraftRemoveError; }
             // Navigate back only when SendEmailAsync actually returned true.
@@ -89,27 +103,23 @@ namespace GmailMobile.Views
         internal bool IsSending => _vm.IsSending;
         private bool _restoring = true;
         private bool _sent;
+        private bool _restoreFailed;
 
         public async Task SaveDraftAsync()
         {
-            if (_restoring || _sent) return;
+            // Fail closed for this entire page instance, including suspension.
+            // An unreadable original must never be replaced by blank/partial UI.
+            if (_restoring || _sent || _restoreFailed) return;
             await DraftLock.WaitAsync();
             try
             {
-                if (_sent) return;
-                var draft = new JsonObject();
-                draft.SetNamedValue(DraftToKey, JsonValue.CreateStringValue(_vm.To ?? ""));
-                draft.SetNamedValue(DraftSubjectKey, JsonValue.CreateStringValue(_vm.Subject ?? ""));
-                draft.SetNamedValue(DraftBodyKey, JsonValue.CreateStringValue(_vm.Body ?? ""));
-                var folder = ApplicationData.Current.LocalFolder;
-                var file = await folder.CreateFileAsync(_draftFile + ".tmp", CreationCollisionOption.ReplaceExisting);
-                await FileIO.WriteTextAsync(file, draft.Stringify());
-                if (!_sent)
+                if (_restoring || _sent || _restoreFailed) return;
+                await ComposeDraftStore.SaveAsync(_draftFile, new ComposeDraftContent
                 {
-                    await file.RenameAsync(_draftFile, NameCollisionOption.ReplaceExisting);
-                    if (_sent) await file.DeleteAsync();
-                }
-                else await file.DeleteAsync();
+                    To = _vm.To ?? "",
+                    Subject = _vm.Subject ?? "",
+                    Body = _vm.Body ?? ""
+                }, BodyEditor.MaxLength);
             }
             catch (Exception)
             {
@@ -123,18 +133,16 @@ namespace GmailMobile.Views
             await DraftLock.WaitAsync();
             try
             {
-                var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile) as StorageFile;
-                if (file != null)
+                var draft = await ComposeDraftStore.LoadAsync(_draftFile, BodyEditor.MaxLength);
+                if (draft != null)
                 {
-                    var draft = JsonObject.Parse(await FileIO.ReadTextAsync(file));
-                    _vm.To = draft.GetNamedString(DraftToKey);
-                    _vm.Subject = draft.GetNamedString(DraftSubjectKey);
-                    _vm.Body = draft.GetNamedString(DraftBodyKey);
-                    // Drafts written before the composer had a length cap could exceed
-                    // the TextBox limit; trim so restoring never overflows the control.
-                    if (_vm.Body.Length > BodyEditor.MaxLength)
-                        _vm.Body = _vm.Body.Substring(0, BodyEditor.MaxLength);
-                    BodyEditor.Text = _vm.Body;
+                    // The store has already parsed and validated every field.
+                    // If a control assignment fails, OnNavigatedTo still marks
+                    // the original read-only for the rest of this page instance.
+                    _vm.To = draft.To;
+                    _vm.Subject = draft.Subject;
+                    _vm.Body = draft.Body;
+                    BodyEditor.Text = draft.Body;
                 }
             }
             finally { DraftLock.Release(); }
@@ -142,11 +150,12 @@ namespace GmailMobile.Views
 
         private async Task ClearDraftAsync()
         {
+            if (_restoreFailed) throw new InvalidDataException("The original draft was not restored.");
             await DraftLock.WaitAsync();
             try
             {
-                var file = await ApplicationData.Current.LocalFolder.TryGetItemAsync(_draftFile);
-                if (file != null) await file.DeleteAsync();
+                if (_restoreFailed) throw new InvalidDataException("The original draft was not restored.");
+                await ComposeDraftStore.ClearAsync(_draftFile);
             }
             finally { DraftLock.Release(); }
         }

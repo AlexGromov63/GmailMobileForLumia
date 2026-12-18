@@ -57,6 +57,11 @@ namespace GmailMobile.Services
 
         /// <summary>UTC time a later surface last recorded a notification.</summary>
         public DateTime LastNotificationUtc { get; internal set; }
+
+        // Oldest UID whose toast was not accepted. Independent of HighWaterUid,
+        // so the next sync can rediscover it without replaying successful work.
+        public long NotificationRetryUid { get; internal set; }
+        public string NotificationRetryUidValidity { get; internal set; }
     }
 
     /// <summary>
@@ -92,6 +97,8 @@ namespace GmailMobile.Services
             [DataMember(Name = "notified_uid")] public long LastNotifiedUid { get; set; }
             [DataMember(Name = "new_count")] public int LastNewMessageCount { get; set; }
             [DataMember(Name = "notified_ticks")] public long LastNotificationTicks { get; set; }
+            [DataMember(Name = "retry_uid")] public long NotificationRetryUid { get; set; }
+            [DataMember(Name = "retry_validity")] public string NotificationRetryUidValidity { get; set; }
         }
 
         /// <summary>
@@ -166,6 +173,25 @@ namespace GmailMobile.Services
                 state.LastNotifiedUid = Math.Max(0L, lastUid);
                 state.LastNotificationUtc = DateTime.UtcNow;
                 state.LastNewMessageCount = Math.Max(0, count);
+                state.NotificationRetryUid = 0;
+                state.NotificationRetryUidValidity = null;
+                return SaveLocked(normalized, state);
+            }
+        }
+
+        public static bool SetNotificationRetry(string accountKey, string uidValidity, long firstUid)
+        {
+            var normalized = AccountStore.NormalizeKey(accountKey);
+            if (normalized == null || firstUid <= 0) return false;
+            lock (Sync)
+            {
+                var state = LoadLocked(normalized);
+                if (!state.IsBaselineInitialized) return false;
+                if (state.NotificationRetryUid > 0 &&
+                    string.Equals(state.NotificationRetryUidValidity, uidValidity, StringComparison.Ordinal))
+                    state.NotificationRetryUid = Math.Min(state.NotificationRetryUid, firstUid);
+                else state.NotificationRetryUid = firstUid;
+                state.NotificationRetryUidValidity = uidValidity ?? state.UidValidity;
                 return SaveLocked(normalized, state);
             }
         }
@@ -200,7 +226,9 @@ namespace GmailMobile.Services
                     NotifiedUidValidity = dto.NotifiedUidValidity,
                     LastNotifiedUid = dto.LastNotifiedUid,
                     LastNewMessageCount = dto.LastNewMessageCount,
-                    LastNotificationUtc = ToUtc(dto.LastNotificationTicks)
+                    LastNotificationUtc = ToUtc(dto.LastNotificationTicks),
+                    NotificationRetryUid = dto.NotificationRetryUid,
+                    NotificationRetryUidValidity = dto.NotificationRetryUidValidity
                 };
             }
             catch (Exception)
@@ -226,7 +254,9 @@ namespace GmailMobile.Services
                     NotifiedUidValidity = state.NotifiedUidValidity,
                     LastNotifiedUid = state.LastNotifiedUid,
                     LastNewMessageCount = state.LastNewMessageCount,
-                    LastNotificationTicks = ToTicks(state.LastNotificationUtc)
+                    LastNotificationTicks = ToTicks(state.LastNotificationUtc),
+                    NotificationRetryUid = state.NotificationRetryUid,
+                    NotificationRetryUidValidity = state.NotificationRetryUidValidity
                 };
                 var json = Serialize(dto);
                 if (string.IsNullOrEmpty(json) || json.Length > MaxJsonBytes) return false;

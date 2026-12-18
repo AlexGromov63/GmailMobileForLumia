@@ -334,6 +334,35 @@
                        TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite" />
 
+            <Button x:Name="TestNotificationButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    MinHeight="44"
+                    Margin="0,14,0,0"
+                    Padding="12,8"
+                    Click="TestNotificationButton_Click"
+                    AutomationProperties.Name="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                    AutomationProperties.HelpText="{Binding MailUpdatesTestDescription, Source={StaticResource Strings}}">
+                <TextBlock Text="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center"
+                           VerticalAlignment="Center" />
+            </Button>
+            <TextBlock x:Name="TestNotificationStatusText"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="2,8,0,0"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <TextBlock x:Name="TestNotificationErrorText"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Foreground="{ThemeResource AppErrorTextBrush}"
+                       Margin="2,8,0,0"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+
             <Border Height="1"
                     Background="{ThemeResource AppDividerBrush}"
                     Margin="0,20,0,18" />

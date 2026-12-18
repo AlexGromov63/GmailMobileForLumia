@@ -25,6 +25,7 @@ namespace GmailMobile.ViewModels
         private Task loadTask = Task.CompletedTask;
         private MessageDocument document;
         private DocumentLoadSession documentSession;
+        private string expectedAccountKey;
         private bool closed, busy, markingStarted, canRetry, accountChanged;
         private int generation, markGeneration, documentGeneration;
         private long page, availablePages = 1;
@@ -42,13 +43,15 @@ namespace GmailMobile.ViewModels
         public bool IsReaderBusy => IsLoading || IsHtmlLoading;
         public string ReaderStatus => IsLoading ? LoadStatus : IsHtmlLoading ? AppStrings.Current.ReaderRendering : "";
         public bool ShowTextPager => !UseHtml;
+        public bool CanRestoreHtml => !closed && !HasHtmlSource &&
+            !string.IsNullOrEmpty(failedHtmlPath) && documentSession?.IsCurrent == true;
         private void SetHtmlSource(string path)
         {
             if (path == failedHtmlPath) path = null;
             if (HtmlSourcePath == path) return;
             HtmlSourcePath = path;
             htmlReady = false;
-            Notify(nameof(HtmlSourcePath)); Notify(nameof(HasHtmlSource)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus));
+            Notify(nameof(HtmlSourcePath)); Notify(nameof(CanRestoreHtml)); Notify(nameof(HasHtmlSource)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus));
             UpdateCommands();
         }
         internal bool MarkHtmlReady()
@@ -83,11 +86,29 @@ namespace GmailMobile.ViewModels
         }
         internal void UseTextFallback()
         {
-            failedHtmlPath = HtmlSourcePath;
+            if (closed) return;
+            // Repeated native failure/readable requests must keep the original
+            // source available for the user's explicit switch back to HTML.
+            if (HasHtmlSource) failedHtmlPath = HtmlSourcePath;
             SetHtmlSource(null);
             if (document?.Complete == true) PopulateAttachments();
             Notify(nameof(BodyLines));
         }
+        internal void RestoreHtmlView()
+        {
+            if (!CanRestoreHtml || busy) return;
+            string path = failedHtmlPath;
+            failedHtmlPath = null;
+            SetHtmlSource(path);
+        }
+
+        internal async Task ReturnToTopAsync()
+        {
+            if (closed || busy || IsLoading || !HasCurrentDocument) return;
+            if (page == 0) { PageChanged?.Invoke(); return; }
+            await ReadPageAsync(0);
+        }
+
         private void PopulateAttachments()
         {
             Attachments.Clear(); SelectedAttachment = null;
@@ -146,6 +167,7 @@ namespace GmailMobile.ViewModels
         public RelayCommand RetryCommand { get; }
         public RelayCommand CancelLoadCommand { get; }
         public RelayCommand DeleteEmailCommand { get; }
+        public RelayCommand MarkSpamCommand { get; }
         public event Action DeleteSucceeded;
 
         private bool HasCurrentDocument => documentSession?.IsCurrent == true && document?.Complete == true;
@@ -180,6 +202,10 @@ namespace GmailMobile.ViewModels
             OpenAttachmentCommand = new RelayCommand(async () => await OpenAttachmentAsync(), () => CanUseFiles && SelectedAttachment != null);
             RetryCommand = new RelayCommand(async () => await StartAsync(), () => !closed && !IsLoading && !busy && !IsDeleting && !accountChanged && SelectedEmail != null);
             CancelLoadCommand = new RelayCommand(() => attempt?.Cancel(), () => !closed && IsLoading);
+            MarkSpamCommand = new RelayCommand(async () => await MarkSelectedAsSpamAsync(),
+                () => !closed && !busy && !IsLoading && !IsDeleting && HasCurrentDocument &&
+                    SelectedEmail != null && !string.IsNullOrEmpty(SelectedEmail.Id) &&
+                    !SelectedEmail.Id.StartsWith("SPAM:", StringComparison.Ordinal));
             DeleteEmailCommand = new RelayCommand(async () => await DeleteSelectedEmailAsync(),
                 () => !closed && !busy && !IsLoading && !IsDeleting && HasCurrentDocument && SelectedEmail != null && !SelectedEmail.IsInTrash && !string.IsNullOrEmpty(SelectedEmail.Id));
         }
@@ -222,8 +248,11 @@ namespace GmailMobile.ViewModels
             finally { fileGate.Release(); }
         }
 
-        public Task OpenAsync(Email preview)
+        public Task OpenAsync(Email preview) => OpenAsync(preview, null);
+
+        internal Task OpenAsync(Email preview, string accountKey)
         {
+            expectedAccountKey = AccountStore.NormalizeKey(accountKey) ?? AuthService.Current?.Key;
             SelectedEmail = preview;
             Notify(nameof(SelectedEmail));
             Notify(nameof(AvatarInitial));
@@ -289,7 +318,7 @@ namespace GmailMobile.ViewModels
                     if (document != null) { await document.DeleteAsync(); document = null; }
                 }
                 finally { fileGate.Release(); }
-                var load = EmailService.BeginDocumentLoad(SelectedEmail.Id);
+                var load = EmailService.BeginDocumentLoad(SelectedEmail.Id, expectedAccountKey);
                 // Bind the display session before any progressive progress can
                 // publish HTML, so readiness/images are accepted while loading.
                 documentSession = load;
@@ -428,9 +457,10 @@ namespace GmailMobile.ViewModels
                 }
             }
         }
-        private async Task ChangePageAsync(int direction)
+        private Task ChangePageAsync(int direction) => ReadPageAsync(page + direction);
+
+        private async Task ReadPageAsync(long target)
         {
-            long target = page + direction;
             if (closed || busy || IsLoading || !HasCurrentDocument || target < 0 || target >= availablePages) return;
             busy = true; UpdateCommands();
             await fileGate.WaitAsync();
@@ -439,7 +469,7 @@ namespace GmailMobile.ViewModels
                 // Decode into temporary state. A failed read must not advance
                 // the page number or corrupt the shared holdback.
                 var decoder = bodyDecoder;
-                if (direction < 0)
+                if (target < page)
                 {
                     // Moving backwards re-reads a complete page. Its first
                     // record may have started on the previous page, so prime
@@ -449,6 +479,7 @@ namespace GmailMobile.ViewModels
                         decoder.Decode(await document.ReadPageAsync(target - 1), flush: false);
                 }
                 string raw = await document.ReadPageAsync(target);
+                if (closed || !HasCurrentDocument) return;
                 var lines = decoder.Decode(raw, flush: target + 1 >= availablePages && document.Complete);
 
                 bodyDecoder = decoder;
@@ -465,6 +496,9 @@ namespace GmailMobile.ViewModels
         }
         public event Action PageChanged;
 
+        private bool IsFileSessionCurrent(DocumentLoadSession session) =>
+            !closed && session != null && session.IsCurrent && ReferenceEquals(session, documentSession);
+
         private async Task SaveAsync(MessageAttachment attachment)
         {
             if (!CanUseFiles) return;
@@ -473,19 +507,29 @@ namespace GmailMobile.ViewModels
             await fileGate.WaitAsync();
             try
             {
-                if (session == null || !session.IsCurrent || !ReferenceEquals(session, documentSession)) return;
+                if (!IsFileSessionCurrent(session)) return;
                 string name = attachment?.Name ?? "message.eml";
                 string extension = System.IO.Path.GetExtension(name);
                 var picker = new FileSavePicker { SuggestedFileName = name };
                 picker.FileTypeChoices.Add(AppStrings.Current.ReaderFile, new[] { string.IsNullOrEmpty(extension) ? ".bin" : extension });
-                var target = await picker.PickSaveFileAsync().AsTask().ConfigureAwait(false);
-                if (target != null && !closed && session.IsCurrent && ReferenceEquals(session, documentSession))
+                // These awaits intentionally preserve the UI context. Pickers,
+                // command notifications and every session check stay UI-affine.
+                var target = await picker.PickSaveFileAsync().AsTask();
+                if (target == null || !IsFileSessionCurrent(session)) return;
+                var source = await StorageFile.GetFileFromPathAsync(attachment?.Path ?? document.RawPath).AsTask();
+                if (!IsFileSessionCurrent(session)) return;
+                await source.CopyAndReplaceAsync(target).AsTask();
+                if (!IsFileSessionCurrent(session))
                 {
-                    var source = await StorageFile.GetFileFromPathAsync(attachment?.Path ?? document.RawPath).AsTask().ConfigureAwait(false);
-                    await source.CopyAndReplaceAsync(target).AsTask().ConfigureAwait(false);
+                    try { await target.DeleteAsync().AsTask(); }
+                    catch (Exception cleanup) { ReportFailure("stale save cleanup", cleanup); }
                 }
             }
-            catch (Exception ex) { ReportFailure(attachment == null ? "save original" : "save attachment", ex); LastError = ex.Message; Notify(nameof(LastError)); }
+            catch (Exception ex)
+            {
+                ReportFailure(attachment == null ? "save original" : "save attachment", ex);
+                if (IsFileSessionCurrent(session)) { LastError = ex.Message; Notify(nameof(LastError)); }
+            }
             finally { fileGate.Release(); busy = false; UpdateCommands(); }
         }
         private async Task OpenAttachmentAsync()
@@ -495,21 +539,36 @@ namespace GmailMobile.ViewModels
             var attachment = SelectedAttachment;
             busy = true; UpdateCommands();
             await fileGate.WaitAsync();
+            StorageFolder folder = null;
             try
             {
-                if (session == null || !session.IsCurrent || !ReferenceEquals(session, documentSession)) return;
-                // The exported copy outlives the reader while the receiving app opens it.
-                var folder = await ApplicationData.Current.TemporaryFolder.CreateFolderAsync("opened-" + Guid.NewGuid().ToString("N")).AsTask().ConfigureAwait(false);
-                var source = await StorageFile.GetFileFromPathAsync(attachment.Path).AsTask().ConfigureAwait(false);
-                var exported = await source.CopyAsync(folder, attachment.Name, NameCollisionOption.GenerateUniqueName).AsTask().ConfigureAwait(false);
-                if (!await Launcher.LaunchFileAsync(exported, new LauncherOptions { TreatAsUntrusted = true }).AsTask().ConfigureAwait(false))
+                if (!IsFileSessionCurrent(session)) return;
+                // A successful export outlives the reader for the receiving app.
+                folder = await ApplicationData.Current.TemporaryFolder.CreateFolderAsync(
+                    "opened-" + Guid.NewGuid().ToString("N")).AsTask();
+                if (!IsFileSessionCurrent(session)) { await folder.DeleteAsync().AsTask(); return; }
+                var source = await StorageFile.GetFileFromPathAsync(attachment.Path).AsTask();
+                if (!IsFileSessionCurrent(session)) { await folder.DeleteAsync().AsTask(); return; }
+                var exported = await source.CopyAsync(folder, attachment.Name, NameCollisionOption.GenerateUniqueName).AsTask();
+                if (!IsFileSessionCurrent(session)) { await folder.DeleteAsync().AsTask(); return; }
+                // Launcher and the result notification must remain on the UI thread.
+                bool launched = await Launcher.LaunchFileAsync(exported,
+                    new LauncherOptions { TreatAsUntrusted = true }).AsTask();
+                if (!launched && IsFileSessionCurrent(session))
                 {
                     LastError = AppStrings.Current.ReaderNoHandler; Notify(nameof(LastError));
-                    try { await folder.DeleteAsync().AsTask().ConfigureAwait(false); }
-                    catch (Exception cleanup) { ReportFailure("open attachment cleanup", cleanup); /* Startup cleanup will retry the temporary copy. */ }
+                }
+                if (!launched)
+                {
+                    try { await folder.DeleteAsync().AsTask(); }
+                    catch (Exception cleanup) { ReportFailure("open attachment cleanup", cleanup); }
                 }
             }
-            catch (Exception ex) { ReportFailure("open attachment", ex); LastError = ex.Message; Notify(nameof(LastError)); }
+            catch (Exception ex)
+            {
+                ReportFailure("open attachment", ex);
+                if (IsFileSessionCurrent(session)) { LastError = ex.Message; Notify(nameof(LastError)); }
+            }
             finally { fileGate.Release(); busy = false; UpdateCommands(); }
         }
         public async Task CloseAsync()
@@ -546,10 +605,28 @@ namespace GmailMobile.ViewModels
             finally { IsDeleting = false; Update(); }
             return false;
         }
+        private async Task MarkSelectedAsSpamAsync()
+        {
+            if (!MarkSpamCommand.CanExecute(null)) return;
+            var session = documentSession;
+            IsDeleting = true; LastError = null; Update();
+            try
+            {
+                if (session == null || !session.IsCurrent) return;
+                if (await EmailService.MarkSpamAsync(session)) DeleteSucceeded?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                ReportFailure("mark spam", ex);
+                LastError = AppStrings.Current.SpamFailed;
+            }
+            finally { IsDeleting = false; Update(); }
+        }
+
         private void Update()
         {
             Notify(nameof(IsLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); Notify(nameof(IsDeleting)); Notify(nameof(CanRetry));
-            Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus));
+            Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus)); Notify(nameof(CanRestoreHtml));
             Notify(nameof(LastError)); Notify(nameof(PageInfo)); UpdateCommands();
         }
         private void UpdateCommands()
@@ -557,7 +634,7 @@ namespace GmailMobile.ViewModels
             NextPageCommand.RaiseCanExecuteChanged(); PreviousPageCommand.RaiseCanExecuteChanged();
             SaveOriginalCommand.RaiseCanExecuteChanged(); SaveAttachmentCommand.RaiseCanExecuteChanged();
             OpenAttachmentCommand.RaiseCanExecuteChanged(); RetryCommand.RaiseCanExecuteChanged();
-            CancelLoadCommand.RaiseCanExecuteChanged(); DeleteEmailCommand.RaiseCanExecuteChanged();
+            CancelLoadCommand.RaiseCanExecuteChanged(); DeleteEmailCommand.RaiseCanExecuteChanged(); MarkSpamCommand.RaiseCanExecuteChanged();
         }
         public event PropertyChangedEventHandler PropertyChanged;
         private void Notify([CallerMemberName] string name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

@@ -77,6 +77,37 @@
                           Visibility="{Binding ShowTextPager, Converter={StaticResource BooleanVisibilityConverter}}">
                 <ContentControl x:Name="BodyHost" Margin="12,8" HorizontalContentAlignment="Stretch" />
             </ScrollViewer>
+            <Button x:Name="ReturnToTopButton" Width="44" Height="44" Padding="0"
+                    Margin="0,0,16,16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Background="{ThemeResource AppPageBackgroundBrush}"
+                    Foreground="{ThemeResource AppPrimaryTextBrush}"
+                    AutomationProperties.Name="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    ToolTipService.ToolTip="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    Click="ReturnToTop_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TopButtonBorder" CornerRadius="22" Background="{TemplateBinding Background}"
+                                BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.85" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.65" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.4" /></VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+                <SymbolIcon Symbol="Up" />
+            </Button>
         </Grid>
         <StackPanel Grid.Row="3">
             <StackPanel Orientation="Horizontal" Margin="12,4"
@@ -101,6 +132,8 @@
     </Grid>
     <Page.BottomAppBar>
         <CommandBar>
+            <AppBarButton Icon="Reply" Label="{Binding Reply, Source={StaticResource Strings}}"
+                          Click="Reply_Click" />
             <AppBarButton Icon="Download" Label="{Binding ReaderSaveOriginal, Source={StaticResource Strings}}"
                           Command="{Binding SaveOriginalCommand}" />
             <AppBarButton Icon="Attach" Label="{Binding ReaderAttachments, Source={StaticResource Strings}}"
@@ -109,9 +142,16 @@
             <AppBarButton Icon="AlignLeft" Label="{Binding ReaderReadableView, Source={StaticResource Strings}}"
                           Visibility="{Binding HasHtmlSource, Converter={StaticResource BooleanVisibilityConverter}}"
                           Click="ReadableView_Click" />
+            <AppBarButton Icon="ViewAll" Label="{Binding ReaderOriginalView, Source={StaticResource Strings}}"
+                          Visibility="{Binding CanRestoreHtml, Converter={StaticResource BooleanVisibilityConverter}}"
+                          Click="OriginalView_Click" />
             <AppBarButton Icon="Delete" Label="{Binding MoveToTrash, Source={StaticResource Strings}}"
                           Command="{Binding DeleteEmailCommand}" />
             <AppBarButton Icon="Back" Label="{Binding Back, Source={StaticResource Strings}}" Click="BackButton_Click" />
+            <CommandBar.SecondaryCommands>
+                <AppBarButton Icon="ReportHacked" Label="{Binding MarkSpam, Source={StaticResource Strings}}"
+                              Command="{Binding MarkSpamCommand}" />
+            </CommandBar.SecondaryCommands>
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

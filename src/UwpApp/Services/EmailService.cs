@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -57,11 +58,16 @@ namespace GmailMobile.Services
         public static event Action<string> EmailDeleted;
         public static event EventHandler<EmailChangeEventArgs> EmailChanged;
         public static string LastSendError { get; private set; }
+        public static bool LastSendMayHaveBeenAccepted { get; private set; }
 
         // Capture the account on the UI thread. Run protocol and MIME work off it.
-        private static async Task<T> RunAsync<T>(Func<MailAccount, Task<T>> operation, CancellationToken cancellation = default(CancellationToken))
+        private static Task<T> RunAsync<T>(Func<MailAccount, Task<T>> operation,
+            CancellationToken cancellation = default(CancellationToken)) =>
+            RunAsync(AuthService.Current, operation, cancellation);
+
+        private static async Task<T> RunAsync<T>(MailAccount account, Func<MailAccount, Task<T>> operation,
+            CancellationToken cancellation = default(CancellationToken))
         {
-            var account = AuthService.Current;
             if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
             try
             {
@@ -98,10 +104,14 @@ namespace GmailMobile.Services
                     return await imap.FetchPageAsync(account, folder, category, cursor);
             }, cancellation);
 
-        internal static DocumentLoadSession BeginDocumentLoad(string id)
+        internal static DocumentLoadSession BeginDocumentLoad(string id, string expectedAccountKey = null)
         {
             var account = AuthService.Current;
             if (account == null) throw new InvalidOperationException(AppStrings.Current.SignInRequired);
+            string expected = AccountStore.NormalizeKey(expectedAccountKey);
+            if (expectedAccountKey != null &&
+                (expected == null || !string.Equals(expected, account.Key, StringComparison.Ordinal)))
+                throw new MessageAccountChangedException();
             return new DocumentLoadSession(account, id);
         }
 
@@ -183,7 +193,11 @@ namespace GmailMobile.Services
         public static Task<bool> DeleteEmailAsync(string emailId) =>
             DeleteEmailAsync(BeginDocumentLoad(emailId));
 
-        internal static async Task<bool> DeleteEmailAsync(DocumentLoadSession session)
+        internal static Task<bool> DeleteEmailAsync(DocumentLoadSession session) => MoveEmailAsync(session, false);
+
+        internal static Task<bool> MarkSpamAsync(DocumentLoadSession session) => MoveEmailAsync(session, true);
+
+        private static async Task<bool> MoveEmailAsync(DocumentLoadSession session, bool spam)
         {
             session.EnsureCurrent();
             try
@@ -192,7 +206,10 @@ namespace GmailMobile.Services
                 {
                     session.EnsureCurrent();
                     using (var imap = new GmailImap())
-                        await imap.TrashAsync(session.Account, session.Id);
+                    {
+                        if (spam) await imap.SpamAsync(session.Account, session.Id);
+                        else await imap.TrashAsync(session.Account, session.Id);
+                    }
                 });
             }
             catch (MailLoginException) { AuthService.Reject(session.Account); throw; }
@@ -210,19 +227,30 @@ namespace GmailMobile.Services
             return true;
         }
 
-        public static async Task<bool> SendEmailAsync(string to, string subject, string body)
+        public static async Task<bool> SendEmailAsync(string to, string subject, string body,
+            IReadOnlyList<OutgoingAttachment> attachments = null)
         {
             LastSendError = null;
+            LastSendMayHaveBeenAccepted = false;
             var account = AuthService.Current;
             try
             {
-                bool sent = await RunAsync(async current =>
+                // The exact captured account is used for SMTP AUTH, MAIL FROM,
+                // rejection handling and the completion revision check. A
+                // concurrent account switch can never redirect this message.
+                bool sent = await RunAsync(account, async current =>
                 {
-                    await GmailSmtp.SendAsync(current, to, subject ?? "", body ?? "");
+                    await GmailSmtp.SendAsync(current, to, subject ?? "", body ?? "", attachments);
                     return true;
                 });
                 if (ReferenceEquals(AuthService.Current, account)) Interlocked.Increment(ref _revision);
                 return sent;
+            }
+            catch (SmtpDeliveryUnknownException ex)
+            {
+                LastSendMayHaveBeenAccepted = true;
+                LastSendError = ex.Message;
+                return false;
             }
             catch (Exception ex)
             {

@@ -69,10 +69,22 @@ namespace GmailMobile.Services
             output = socket.OutputStream.AsStreamForWrite();
         }
 
+        private void ArmTimeout()
+        {
+            // CancelAfter is permanent. Each new socket operation needs a fresh
+            // linked source because a healthy untimed IDLE read can outlive the
+            // ordinary command timeout that preceded it.
+            var previous = timeout;
+            timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            try { previous?.Dispose(); }
+            catch (Exception) { }
+        }
+
         internal async Task ConnectAsync(bool smtp, Action<StreamSocket> beforeConnect = null)
         {
             beforeConnect?.Invoke(socket);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            ArmTimeout();
             await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
                 smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
             InitStreams();
@@ -81,7 +93,7 @@ namespace GmailMobile.Services
         internal async Task WriteAsync(string line)
         {
             if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            ArmTimeout();
             byte[] data = Encoding.UTF8.GetBytes(line + "\r\n");
             await output.WriteAsync(data, 0, data.Length, timeout.Token);
             await output.FlushAsync(timeout.Token);
@@ -89,7 +101,7 @@ namespace GmailMobile.Services
 
         private async Task FillAsync()
         {
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            ArmTimeout();
             int loaded = (int)await input.LoadAsync((uint)buffer.Length).AsTask(timeout.Token);
             position = 0;
             end = loaded;
@@ -135,6 +147,30 @@ namespace GmailMobile.Services
                 if (b == 10) return line.ToString().TrimEnd('\r');
                 if (line.Length >= maxLength) throw new IOException("Gmail response line too long.");
                 line.Append((char)b);
+            }
+        }
+
+        // Streams one response line in bounded chunks. SEARCH responses can
+        // contain every UID in a large mailbox and must not be materialized as
+        // one multi-megabyte string merely to retain a single page of IDs.
+        internal async Task StreamLineAsync(Action<string> receive)
+        {
+            if (receive == null) throw new ArgumentNullException(nameof(receive));
+            var chunk = new char[4096];
+            int count = 0;
+            while (true)
+            {
+                if (position == end) await FillAsync();
+                byte b = buffer[position++];
+                if (b == 10)
+                {
+                    if (count > 0) receive(new string(chunk, 0, count));
+                    return;
+                }
+                chunk[count++] = (char)b;
+                if (count != chunk.Length) continue;
+                receive(new string(chunk, 0, count));
+                count = 0;
             }
         }
 
@@ -207,7 +243,14 @@ namespace GmailMobile.Services
         internal void ResetInputAfterCancel()
         {
             if (released || disposed) return;
-            try { input?.Dispose(); }
+            try
+            {
+                // DataReader otherwise owns and closes its input stream. Detach
+                // before disposal so the same socket remains usable for DONE,
+                // re-IDLE, or a later broker handoff.
+                input?.DetachStream();
+                input?.Dispose();
+            }
             catch (Exception) { }
             input = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
         }
@@ -222,7 +265,11 @@ namespace GmailMobile.Services
             // cancellation resource created for this MailConnection still
             // belongs here. Dispose them now; Dispose() later remains a safe
             // no-op for the detached socket and cannot leak per-handoff state.
-            try { input?.Dispose(); }
+            try
+            {
+                input?.DetachStream();
+                input?.Dispose();
+            }
             catch (Exception) { }
             try { output?.Dispose(); }
             catch (Exception) { }

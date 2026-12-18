@@ -127,44 +127,13 @@
                                   Margin="10,4,0,0"
                                   Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </StackPanel>
-                <Grid Margin="0,1,0,0">
-                    <TextBlock Text="{Binding AccountSubtitle}"
-                               Style="{StaticResource AppSecondaryTextStyle}"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                               AutomationProperties.Name="{Binding AccountSubtitle}"
-                               Visibility="{Binding ShowSignInSubtitle, Converter={StaticResource BooleanVisibilityConverter}}" />
-                    <Grid Visibility="{Binding ShowAccountPicker, Converter={StaticResource BooleanVisibilityConverter}}">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="AccountPicker"
-                                  Grid.Column="0"
-                                  ItemsSource="{Binding SavedAccounts}"
-                                  SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
-                                  IsEnabled="{Binding CanChangeAccount}"
-                                  MinWidth="0"
-                                  MinHeight="40"
-                                  VerticalAlignment="Center"
-                                  AutomationProperties.Name="{Binding AccountSubtitle}">
-                            <ComboBox.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding Address}"
-                                               TextWrapping="NoWrap"
-                                               TextTrimming="CharacterEllipsis" />
-                                </DataTemplate>
-                            </ComboBox.ItemTemplate>
-                        </ComboBox>
-                        <Button Grid.Column="1"
-                                Content="{Binding AddAccount, Source={StaticResource Strings}}"
-                                Command="{Binding AddAccountCommand}"
-                                MinHeight="40"
-                                Margin="8,0,0,0"
-                                Padding="10,4"
-                                VerticalAlignment="Center"
-                                AutomationProperties.Name="{Binding AddAccount, Source={StaticResource Strings}}" />
-                    </Grid>
-                </Grid>
+                <!-- Read-only identity line: full account management lives in
+                     the bottom Account button's dialog, never in the header. -->
+                <TextBlock Margin="0,1,0,0"
+                           Text="{Binding AccountSubtitle}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.Name="{Binding AccountSubtitle}" />
             </StackPanel>
 
             <ComboBox x:Name="FolderPicker"
@@ -284,9 +253,12 @@
             <AppBarButton Icon="Setting"
                           Label="{Binding Settings, Source={StaticResource Strings}}"
                           Click="SettingsButton_Click" />
+            <!-- One account entry point: opens the management dialog when
+                 signed in, the normal sign-in flow when signed out. The short
+                 localized label keeps a long address from reflowing the bar. -->
             <AppBarButton Icon="Contact"
-                          Label="{Binding SignInOutText}"
-                          Command="{Binding SignInOutCommand}" />
+                          Label="{Binding AccountButtonText}"
+                          Command="{Binding AccountCommand}" />
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

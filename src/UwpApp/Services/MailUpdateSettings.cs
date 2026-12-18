@@ -61,6 +61,8 @@ namespace GmailMobile.Services
         private bool _notificationsEnabled;
         private bool _notifyWhileForeground;
         private bool _showMessageDetails;
+        private readonly System.Collections.Generic.HashSet<string> _pendingWrites =
+            new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
 
         private MailUpdateSettings()
         {
@@ -71,7 +73,9 @@ namespace GmailMobile.Services
             _liveConnectionEnabled = true;
             _notificationsEnabled = true;
             _notifyWhileForeground = false;
-            _showMessageDetails = true;
+            // Fail closed until the first successful read. Missing keys still
+            // receive the documented detailed default during that read.
+            _showMessageDetails = false;
         }
 
         public event PropertyChangedEventHandler PropertyChanged;
@@ -191,12 +195,22 @@ namespace GmailMobile.Services
         /// </summary>
         public void Reload()
         {
-            bool backgroundChecks = ReadBool(BackgroundChecksKey, true);
-            int interval = ReadInterval();
-            bool liveConnection = ReadBool(LiveConnectionKey, true);
-            bool notifications = ReadBool(NotificationsKey, true);
-            bool notifyForeground = ReadBool(NotifyWhileForegroundKey, false);
-            bool messageDetails = ReadBool(ShowMessageDetailsKey, true);
+            bool readFailed = false;
+            bool backgroundChecks = _pendingWrites.Contains(BackgroundChecksKey)
+                ? _backgroundChecksEnabled : ReadBool(BackgroundChecksKey, true, ref readFailed);
+            int interval = _pendingWrites.Contains(BackgroundIntervalKey)
+                ? _backgroundIntervalMinutes : ReadInterval(ref readFailed);
+            bool liveConnection = _pendingWrites.Contains(LiveConnectionKey)
+                ? _liveConnectionEnabled : ReadBool(LiveConnectionKey, true, ref readFailed);
+            bool notifications = _pendingWrites.Contains(NotificationsKey)
+                ? _notificationsEnabled : ReadBool(NotificationsKey, true, ref readFailed);
+            bool notifyForeground = _pendingWrites.Contains(NotifyWhileForegroundKey)
+                ? _notifyWhileForeground : ReadBool(NotifyWhileForegroundKey, false, ref readFailed);
+            bool messageDetails = _pendingWrites.Contains(ShowMessageDetailsKey)
+                ? _showMessageDetails : ReadBool(ShowMessageDetailsKey, true, ref readFailed);
+            // A storage outage is not permission to restore detailed rendering
+            // or undo another in-memory preference. Retry on the next reload.
+            if (readFailed) return;
 
             if (_backgroundChecksEnabled != backgroundChecks)
             {
@@ -230,10 +244,10 @@ namespace GmailMobile.Services
             }
         }
 
-        private static int ReadInterval()
+        private static int ReadInterval(ref bool readFailed)
         {
             object raw;
-            if (!TryRead(BackgroundIntervalKey, out raw)) return DefaultBackgroundIntervalMinutes;
+            if (!TryRead(BackgroundIntervalKey, out raw, ref readFailed)) return DefaultBackgroundIntervalMinutes;
             if (raw is int) return IsAllowedInterval((int)raw) ? (int)raw : DefaultBackgroundIntervalMinutes;
             if (raw is string)
             {
@@ -243,42 +257,45 @@ namespace GmailMobile.Services
             return DefaultBackgroundIntervalMinutes;
         }
 
-        private static bool ReadBool(string key, bool fallback)
+        private static bool ReadBool(string key, bool fallback, ref bool readFailed)
         {
             object raw;
-            if (!TryRead(key, out raw)) return fallback;
+            if (!TryRead(key, out raw, ref readFailed)) return fallback;
             return raw is bool ? (bool)raw : fallback;
         }
 
-        private static bool TryRead(string key, out object value)
+        private static bool TryRead(string key, out object value, ref bool readFailed)
         {
             value = null;
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
-                if (values == null || !values.ContainsKey(key)) return false;
+                if (values == null) { readFailed = true; return false; }
+                if (!values.ContainsKey(key)) return false;
                 value = values[key];
                 return value != null;
             }
             catch (Exception ex)
             {
+                readFailed = true;
                 PlatformDiagnostics.Failure("MailUpdateSettings.ApplicationData read: " + key, ex);
-                // Local settings can be unavailable in design-time hosts or when
-                // the app container is restricted; defaults keep the app usable.
                 return false;
             }
         }
 
-        private static void TryWrite(string key, object value)
+        private void TryWrite(string key, object value)
         {
             try
             {
                 ApplicationData.Current.LocalSettings.Values[key] = value;
+                _pendingWrites.Remove(key);
             }
             catch (Exception ex)
             {
+                // Reload must not replace this session's choice with the stale
+                // persisted value, especially when privacy was just enabled.
+                _pendingWrites.Add(key);
                 PlatformDiagnostics.Failure("MailUpdateSettings.ApplicationData write: " + key, ex);
-                // The in-memory value still applies for this session.
             }
         }
 

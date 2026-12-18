@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Automation;
+using Windows.UI.Notifications;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.Localization;
@@ -16,6 +17,7 @@ namespace GmailMobile.Views
         // values into the controls, so opening Settings never rewrites settings.
         private bool _isApplyingMailUpdateSettings;
 
+        private bool _isTestingNotification;
         private bool _isClearingCache;
         private bool _isClearConfirmOpen;
         private int _cacheSizeVersion;
@@ -72,6 +74,60 @@ namespace GmailMobile.Views
             MailUpdatesBrokerStatusText.Text = available
                 ? strings.MailUpdatesBrokerAvailable
                 : strings.MailUpdatesBrokerFallback;
+        }
+
+        private void TestNotificationButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isTestingNotification) return;
+            _isTestingNotification = true;
+            TestNotificationButton.IsEnabled = false;
+
+            var strings = AppStrings.Current;
+            try
+            {
+                var notifier = ToastNotificationManager.CreateToastNotifier();
+                if (notifier == null || notifier.Setting != NotificationSetting.Enabled)
+                {
+                    ShowTestNotificationStatus(strings.MailUpdatesTestDisabled, true);
+                }
+                else
+                {
+                    var xml = MailNotificationService.BuildToastXml(
+                        strings.MailUpdatesTestButton,
+                        strings.MailUpdatesTestDescription,
+                        strings.NotificationTapToOpenInbox,
+                        string.Empty);
+                    var toast = new ToastNotification(xml)
+                    {
+                        Tag = "gmail-mobile-test",
+                        Group = "gmail-mobile-test",
+                        SuppressPopup = false
+                    };
+                    notifier.Show(toast);
+                    ShowTestNotificationStatus(strings.MailUpdatesTestSent, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("Settings test notification", ex);
+                ShowTestNotificationStatus(strings.MailUpdatesTestError, true);
+            }
+            finally
+            {
+                _isTestingNotification = false;
+                TestNotificationButton.IsEnabled = true;
+            }
+        }
+
+        private void ShowTestNotificationStatus(string message, bool failed)
+        {
+            if (TestNotificationStatusText == null || string.IsNullOrEmpty(message)) return;
+            // ThemeResource resolves through the application theme dictionaries;
+            // Page.Resources only contains this page's local entries.
+            TestNotificationStatusText.Text = failed ? string.Empty : message;
+            TestNotificationStatusText.Visibility = failed ? Visibility.Collapsed : Visibility.Visible;
+            TestNotificationErrorText.Text = failed ? message : string.Empty;
+            TestNotificationErrorText.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void EnglishRadio_Click(object sender, RoutedEventArgs e)

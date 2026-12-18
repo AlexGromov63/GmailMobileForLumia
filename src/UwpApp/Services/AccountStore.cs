@@ -106,68 +106,86 @@ namespace GmailMobile.Services
         private static string TombstoneId(string key, string secret) =>
             key + "|" + SecretHash(secret);
 
-        // Caller must hold SyncRoot.
-        private static void EnsureTombstonesLoadedLocked()
+        private static string SignOutTombstoneId(string key, string secret) =>
+            key + "|signout|" + SecretHash(secret);
+
+        // Caller must hold SyncRoot. A failed initial read is not a loaded,
+        // empty marker set: callers fail closed and a later operation retries.
+        private static bool EnsureTombstonesLoadedLocked()
         {
-            if (tombstonesLoaded) return;
-            tombstonesLoaded = true;
+            if (tombstonesLoaded) return true;
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
-                if (values == null || !values.ContainsKey(TombstonesKey)) return;
-                var raw = values[TombstonesKey] as string;
-                if (string.IsNullOrEmpty(raw)) return;
-                string[] entries = raw.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                foreach (var rawEntry in entries)
+                if (values == null) return false;
+                var loaded = new HashSet<string>(StringComparer.Ordinal);
+                if (values.ContainsKey(TombstonesKey))
                 {
-                    var entry = rawEntry.Trim();
-                    int separator = entry.IndexOf('|');
-                    if (separator <= 0 || separator >= entry.Length - 1) continue;
-                    Tombstones.Add(entry);
+                    var raw = values[TombstonesKey] as string;
+                    if (!string.IsNullOrEmpty(raw))
+                    {
+                        string[] entries = raw.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                        foreach (var rawEntry in entries)
+                        {
+                            var entry = rawEntry.Trim();
+                            int separator = entry.IndexOf('|');
+                            if (separator <= 0 || separator >= entry.Length - 1) continue;
+                            loaded.Add(entry);
+                        }
+                    }
                 }
+                Tombstones.Clear();
+                Tombstones.UnionWith(loaded);
+                tombstonesLoaded = true;
+                return true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Settings may be unavailable in design-time hosts; runtime
-                // tombstones are still recorded in memory.
+                tombstonesLoaded = false;
+                PlatformDiagnostics.Failure("credential tombstone read", ex);
+                return false;
             }
         }
 
-        // Caller must hold SyncRoot.
-        private static void SaveTombstonesLocked()
+        // Caller must hold SyncRoot. Durability is explicit: callers must not
+        // complete a removal that still needs this marker when saving fails.
+        private static bool SaveTombstonesLocked()
         {
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
-                if (values == null) return;
+                if (values == null) return false;
                 if (Tombstones.Count == 0)
                 {
                     if (values.ContainsKey(TombstonesKey)) values.Remove(TombstonesKey);
-                    return;
+                    return true;
                 }
                 var sorted = new List<string>(Tombstones);
                 sorted.Sort(StringComparer.Ordinal);
                 values[TombstonesKey] = string.Join("\n", sorted.ToArray());
+                return true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // The in-memory exact-credential tombstones still protect this
-                // session; the next successful change retries persistence.
+                PlatformDiagnostics.Failure("credential tombstone write", ex);
+                return false;
             }
         }
 
         // Caller must hold SyncRoot.
         private static bool IsTombstonedLocked(string key, string secret)
         {
-            EnsureTombstonesLoadedLocked();
-            return key != null && Tombstones.Contains(TombstoneId(key, secret));
+            if (key == null) return false;
+            if (!EnsureTombstonesLoadedLocked()) return true;
+            return Tombstones.Contains(TombstoneId(key, secret)) ||
+                Tombstones.Contains(SignOutTombstoneId(key, secret));
         }
 
         // Caller must hold SyncRoot.
         private static bool HasTombstoneForKeyLocked(string key)
         {
-            EnsureTombstonesLoadedLocked();
             if (key == null) return false;
+            if (!EnsureTombstonesLoadedLocked()) return true;
             var prefix = key + "|";
             foreach (var entry in Tombstones)
                 if (entry.StartsWith(prefix, StringComparison.Ordinal)) return true;
@@ -188,14 +206,39 @@ namespace GmailMobile.Services
             lock (SyncRoot) { return HasTombstoneForKeyLocked(key); }
         }
 
-        internal static void AddTombstone(string address, string password)
+        private static bool AddMarker(string address, string password, bool signOut)
         {
             var key = NormalizeKey(address);
-            if (key == null) return;
+            if (key == null) return false;
             lock (SyncRoot)
             {
-                EnsureTombstonesLoadedLocked();
-                if (Tombstones.Add(TombstoneId(key, password))) SaveTombstonesLocked();
+                if (!EnsureTombstonesLoadedLocked()) return false;
+                string marker = signOut ? SignOutTombstoneId(key, password) : TombstoneId(key, password);
+                if (Tombstones.Contains(marker)) return true;
+                Tombstones.Add(marker);
+                if (SaveTombstonesLocked()) return true;
+                // Do not pretend an in-memory-only marker is durable. A caller
+                // can abort the auth transition without hiding its still-active
+                // account from this session's enumeration.
+                Tombstones.Remove(marker);
+                return false;
+            }
+        }
+
+        internal static bool AddTombstone(string address, string password) =>
+            AddMarker(address, password, false);
+
+        internal static bool AddSignOutTombstone(string address, string password) =>
+            AddMarker(address, password, true);
+
+        internal static bool IsRejectedTombstoned(string address, string password)
+        {
+            var key = NormalizeKey(address);
+            if (key == null) return false;
+            lock (SyncRoot)
+            {
+                if (!EnsureTombstonesLoadedLocked()) return true;
+                return Tombstones.Contains(TombstoneId(key, password));
             }
         }
 
@@ -205,13 +248,16 @@ namespace GmailMobile.Services
             if (key == null) return;
             lock (SyncRoot)
             {
-                EnsureTombstonesLoadedLocked();
+                if (!EnsureTombstonesLoadedLocked()) return;
                 var prefix = key + "|";
                 var removed = new List<string>();
                 foreach (var entry in Tombstones)
                     if (entry.StartsWith(prefix, StringComparison.Ordinal)) removed.Add(entry);
                 if (removed.Count == 0) return;
                 foreach (var entry in removed) Tombstones.Remove(entry);
+                // A failed clear stays cleared for this explicitly verified
+                // session. The old persisted marker merely fails closed on the
+                // next launch instead of disabling the current account now.
                 SaveTombstonesLocked();
             }
         }
@@ -311,7 +357,8 @@ namespace GmailMobile.Services
                 var addresses = new List<string>();
                 var addressKeys = new HashSet<string>(StringComparer.Ordinal);
 
-                EnsureTombstonesLoadedLocked();
+                if (!EnsureTombstonesLoadedLocked())
+                    return new VaultSnapshot(null, null, true);
                 foreach (var entry in entries)
                 {
                     if (entry == null) continue;

@@ -66,15 +66,32 @@ namespace GmailMobile.ViewModels
         }
 
         private string _lastError;
+        // Distinguishes an account-operation failure (add/sign-in/sign-out)
+        // from an ordinary mailbox load failure. A mailbox reload must keep
+        // the account error visible until a later successful refresh instead
+        // of clearing it when the reload starts.
+        private bool _accountError;
         public string LastError
         {
             get => _lastError;
             private set
             {
+                _accountError = false;
                 _lastError = value;
                 OnPropertyChanged();
                 NotifyEmptyState();
             }
+        }
+
+        // Account operations report failures through this helper so queued
+        // mailbox work still resumes while the localized banner stays up; the
+        // banner is resolved only by a later successful user/mailbox refresh.
+        private void SetAccountError(string message)
+        {
+            _accountError = !string.IsNullOrEmpty(message);
+            _lastError = message;
+            OnPropertyChanged(nameof(LastError));
+            NotifyEmptyState();
         }
 
         private bool _isLoading;
@@ -87,8 +104,6 @@ namespace GmailMobile.ViewModels
                 OnPropertyChanged();
                 RefreshCommand.RaiseCanExecuteChanged();
                 LoadMoreCommand.RaiseCanExecuteChanged();
-                SignInOutCommand.RaiseCanExecuteChanged();
-                AddAccountCommand?.RaiseCanExecuteChanged();
                 NotifyEmptyState();
             }
         }
@@ -176,6 +191,7 @@ namespace GmailMobile.ViewModels
                 SaveCurrentMailbox();
                 QueuePersistCurrentMailbox();
                 _selectedFolder = value;
+                ResetScrollPositions();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ShowCategories));
                 OnPropertyChanged(nameof(ShowFolder));
@@ -185,16 +201,12 @@ namespace GmailMobile.ViewModels
 
         public string AccountSubtitle => AuthService.Current?.Address ?? AppStrings.Current.SignInToGmail;
         public bool CanCompose => AuthService.IsAuthenticated;
-        public string SignInOutText => AuthService.IsAuthenticated
-            ? AppStrings.Current.SignOut
+        // Short fixed label for the single bottom Account button: a long
+        // address must never reflow the CommandBar. Signed out, the button
+        // reads "Sign In" and opens the normal sign-in flow directly.
+        public string AccountButtonText => AuthService.IsAuthenticated
+            ? AppStrings.Current.Account
             : AppStrings.Current.SignIn;
-        public bool ShowAccountPicker => AuthService.IsAuthenticated;
-        public bool ShowSignInSubtitle => !AuthService.IsAuthenticated;
-        // A mailbox load must not block the picker: selecting another account
-        // is how an obsolete load gets cancelled. Only an in-flight switch or
-        // add-account sign-in disables it, and the finally blocks re-enable it.
-        public bool CanChangeAccount => AuthService.IsAuthenticated &&
-            !_isSwitchingAccount && !_isAddingAccount;
 
         public ObservableCollection<SavedAccountSummary> SavedAccounts { get; } =
             new ObservableCollection<SavedAccountSummary>();
@@ -202,7 +214,37 @@ namespace GmailMobile.ViewModels
         private SavedAccountSummary _selectedAccount;
         private bool _updatingAccountSelection;
         private bool _isSwitchingAccount;
-        private bool _isAddingAccount;
+        private bool _accountOperationBusy;
+
+        /// <summary>
+        /// True only while an add/sign-in/sign-out or account switch actually
+        /// owns account state. The Account command and the conflicting dialog
+        /// actions are unavailable for exactly this state; an ordinary mailbox
+        /// load never disables account access.
+        /// </summary>
+        public bool IsAccountOperationBusy => _accountOperationBusy || _isSwitchingAccount;
+        public bool CanManageAccounts => !IsAccountOperationBusy;
+
+        private void NotifyAccountOperationBusy()
+        {
+            OnPropertyChanged(nameof(IsAccountOperationBusy));
+            OnPropertyChanged(nameof(CanManageAccounts));
+            AccountCommand.RaiseCanExecuteChanged();
+        }
+
+        private void SetAccountOperationBusy(bool value)
+        {
+            if (_accountOperationBusy == value) return;
+            _accountOperationBusy = value;
+            NotifyAccountOperationBusy();
+        }
+
+        private void SetAccountSwitching(bool value)
+        {
+            if (_isSwitchingAccount == value) return;
+            _isSwitchingAccount = value;
+            NotifyAccountOperationBusy();
+        }
 
         public SavedAccountSummary SelectedAccount
         {
@@ -219,7 +261,7 @@ namespace GmailMobile.ViewModels
                     return;
                 }
                 if (value == null || string.IsNullOrEmpty(value.Key) ||
-                    _isSwitchingAccount || _isAddingAccount)
+                    IsAccountOperationBusy)
                 {
                     RefreshSavedAccounts();
                     return;
@@ -303,9 +345,6 @@ namespace GmailMobile.ViewModels
                     _selectedAccount = currentLocal;
                     OnPropertyChanged(nameof(SelectedAccount));
                 }
-                OnPropertyChanged(nameof(ShowAccountPicker));
-                OnPropertyChanged(nameof(ShowSignInSubtitle));
-                OnPropertyChanged(nameof(CanChangeAccount));
                 return;
             }
             _updatingAccountSelection = true;
@@ -326,9 +365,6 @@ namespace GmailMobile.ViewModels
             {
                 _updatingAccountSelection = false;
             }
-            OnPropertyChanged(nameof(ShowAccountPicker));
-            OnPropertyChanged(nameof(ShowSignInSubtitle));
-            OnPropertyChanged(nameof(CanChangeAccount));
         }
 
         public RelayCommand RefreshCommand { get; }
@@ -358,13 +394,6 @@ namespace GmailMobile.ViewModels
         private bool _pendingInboxDirty;
         private string[] _purgedIds = new string[0];
         private MailAccount _cacheAccount;
-
-        private sealed class RestoreScrollState
-        {
-            internal string AnchorId;
-            internal double Top;
-            internal double Offset;
-        }
 
         private sealed class CachedMailbox
         {
@@ -461,7 +490,17 @@ namespace GmailMobile.ViewModels
             _folderEmails.Clear();
             Emails.Clear();
             ResetActiveMetadata();
+            ResetScrollPositions();
             RefreshSavedAccounts();
+        }
+
+        internal int ScrollContextVersion { get; private set; }
+
+        private void ResetScrollPositions()
+        {
+            foreach (var category in Categories) category.ResetScrollPosition();
+            ScrollContextVersion++;
+            OnPropertyChanged(nameof(ScrollContextVersion));
         }
 
         private void ResetActiveMetadata()
@@ -589,8 +628,15 @@ namespace GmailMobile.ViewModels
             int index = Categories.IndexOf(SelectedCategory);
             SelectedCategory = Categories[(index + (direction > 0 ? 1 : -1) + Categories.Count) % Categories.Count];
         }
-        public RelayCommand SignInOutCommand { get; }
-        public RelayCommand AddAccountCommand { get; }
+        /// <summary>
+        /// The single bottom-bar Account button. Signed out, executing it
+        /// opens the normal sign-in flow directly; signed in, it asks the
+        /// shell (MainPage) to open the account-management dialog. A mailbox
+        /// load never disables it; only an operation that already owns account
+        /// state does, preventing duplicate add/sign-in/sign-out operations.
+        /// </summary>
+        public event EventHandler AccountManagementRequested;
+        public RelayCommand AccountCommand { get; }
 
         private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
         private bool _subscribed;
@@ -612,6 +658,7 @@ namespace GmailMobile.ViewModels
             Folders.Add(new MailFolder("SENT", Symbol.Send));
             Folders.Add(new MailFolder("DRAFTS", Symbol.Edit));
             Folders.Add(new MailFolder("TRASH", Symbol.Delete));
+            Folders.Add(new MailFolder("SPAM", Symbol.ReportHacked));
             _selectedFolder = Folders[0];
 
             Categories.Add(new MailCategory("primary", Symbol.Mail, Color.FromArgb(255, 234, 67, 53)));
@@ -625,12 +672,13 @@ namespace GmailMobile.ViewModels
             LoadMoreCommand = new RelayCommand(async () => await LoadMoreAsync(),
                 () => _isActive && !IsLoading && HasMore && AuthService.IsAuthenticated);
             foreach (var category in Categories) category.LoadMoreCommand = LoadMoreCommand;
-            RefreshCommand = new RelayCommand(async () => await LoadEmailsAsync(), () => !IsLoading);
-            SignInOutCommand = new RelayCommand(async () => await SignInOrOutAsync(),
-                () => !IsLoading && !_isSwitchingAccount && !_isAddingAccount);
-            AddAccountCommand = new RelayCommand(async () => await AddAccountAsync(),
-                () => AuthService.IsAuthenticated && !IsLoading &&
-                    !_isSwitchingAccount && !_isAddingAccount);
+            RefreshCommand = new RelayCommand(async () =>
+            {
+                ResetScrollPositions();
+                await LoadEmailsAsync();
+            }, () => !IsLoading);
+            AccountCommand = new RelayCommand(async () => await AccountActionAsync(),
+                () => !IsAccountOperationBusy);
             RefreshSavedAccounts();
         }
 
@@ -690,11 +738,13 @@ namespace GmailMobile.ViewModels
             CancelLoad();
             CheckCacheAccount();
             LastError = null;
-            OnPropertyChanged(nameof(SignInOutText));
+            OnPropertyChanged(nameof(AccountButtonText));
             OnPropertyChanged(nameof(CanCompose));
             if (AuthService.Current != null)
             {
-                if (IsLoading) _reloadWhenIdle = true;
+                // The account operation owns the final reload. Starting one
+                // here as well would race its explicit active-page load.
+                if (_accountOperationBusy || IsLoading) _reloadWhenIdle = true;
                 else _ = LoadMailboxAsync(false);
             }
         });
@@ -723,18 +773,11 @@ namespace GmailMobile.ViewModels
 
             long generation = NextCacheGeneration(key);
             _restoredMailboxes.Add(key);
-            var categoryObject = CategoryFor(folder, category);
-            var scroll = categoryObject == null ? null : new RestoreScrollState
-            {
-                AnchorId = categoryObject.ScrollAnchorId,
-                Top = categoryObject.ScrollAnchorTop,
-                Offset = categoryObject.ScrollVerticalOffset
-            };
             var entry = new RestoreEntry();
             _restoreEntries[key] = entry;
             entry.Task = FinalizeRestoreAsync(key, entry.Identity,
                 RestoreMailboxAsync(account, folder, category, target,
-                    generation, _activeLoadGeneration, scroll));
+                    generation, _activeLoadGeneration));
             return entry.Task;
         }
 
@@ -760,7 +803,7 @@ namespace GmailMobile.ViewModels
 
         private async Task<RestoreOutcome> RestoreMailboxAsync(MailAccount account,
             string folder, string category, ObservableCollection<Email> target,
-            long generation, long selectionGeneration, RestoreScrollState scroll)
+            long generation, long selectionGeneration)
         {
             string key = KeyFor(folder, category);
             try
@@ -789,27 +832,10 @@ namespace GmailMobile.ViewModels
                     requiredValidity != snapshot.UidValidity) return new RestoreOutcome();
 
                 var categoryObject = CategoryFor(folder, category);
-                bool userPositionUnchanged = categoryObject == null || scroll == null ||
-                    (categoryObject.ScrollAnchorId == scroll.AnchorId &&
-                     categoryObject.ScrollAnchorTop.Equals(scroll.Top) &&
-                     categoryObject.ScrollVerticalOffset.Equals(scroll.Offset));
-                bool applyPayload = IsCurrentCacheGeneration(key, generation, account);
-                if (!applyPayload)
-                {
-                    // A faster network commit made the row payload obsolete, but
-                    // the independent scroll metadata is still useful when its
-                    // anchor exists in the current server rows and the user has
-                    // not manually scrolled or switched mailbox in the meantime.
-                    if (userPositionUnchanged && categoryObject != null &&
-                        !string.IsNullOrEmpty(snapshot.ScrollAnchorId) &&
-                        target.Any(row => row.Id == snapshot.ScrollAnchorId))
-                    {
-                        categoryObject.ScrollAnchorId = snapshot.ScrollAnchorId;
-                        categoryObject.ScrollAnchorTop = snapshot.ScrollAnchorTop;
-                        categoryObject.ScrollVerticalOffset = snapshot.ScrollVerticalOffset;
-                    }
+                // Disk caches restore rows only. Scroll belongs to this mailbox
+                // session and must never leak across sign-in/account switches.
+                if (!IsCurrentCacheGeneration(key, generation, account))
                     return new RestoreOutcome();
-                }
 
                 var serverRows = (snapshot.Emails ?? new Email[0])
                     .Take(PreviewCacheService.PreviewLimit).ToArray();
@@ -838,17 +864,7 @@ namespace GmailMobile.ViewModels
                 if (categoryObject != null)
                 {
                     categoryObject.HasMore = cached.HasMore;
-                    if (userPositionUnchanged)
-                    {
-                        if (!string.IsNullOrEmpty(snapshot.ScrollAnchorId) &&
-                            rows.Any(row => row.Id == snapshot.ScrollAnchorId))
-                        {
-                            categoryObject.ScrollAnchorId = snapshot.ScrollAnchorId;
-                            categoryObject.ScrollAnchorTop = snapshot.ScrollAnchorTop;
-                            categoryObject.ScrollVerticalOffset = snapshot.ScrollVerticalOffset;
-                        }
-                        else categoryObject.ResetScrollPosition();
-                    }
+
                 }
                 if (folder == SelectedFolder?.Id && category == CurrentCategoryId)
                     ApplyCachedMailbox(cached, target);
@@ -1009,7 +1025,7 @@ namespace GmailMobile.ViewModels
                 LastError = null;
                 if (_isActive && AuthService.Current != null) _reloadWhenIdle = true;
             }
-            OnPropertyChanged(nameof(SignInOutText));
+            OnPropertyChanged(nameof(AccountButtonText));
             OnPropertyChanged(nameof(AccountSubtitle));
             OnPropertyChanged(nameof(CanCompose));
             RefreshSavedAccounts();
@@ -1019,7 +1035,7 @@ namespace GmailMobile.ViewModels
 
         private void StartPendingMailboxWork()
         {
-            if (_switchingMailbox || IsLoading || !_isActive) return;
+            if (_switchingMailbox || IsLoading || _accountOperationBusy || !_isActive) return;
             if (_reloadWhenIdle)
             {
                 _reloadWhenIdle = false;
@@ -1046,9 +1062,10 @@ namespace GmailMobile.ViewModels
                 _reloadWhenIdle = true;
                 return;
             }
-            if (!AuthService.IsAuthenticated || _revision != EmailService.Revision ||
-                !_lastLoadedUtc.HasValue || _dirty || _pendingInboxDirty ||
-                !string.IsNullOrEmpty(LastError) || IsStale(_lastLoadedUtc.Value))
+            if (!AuthService.IsAuthenticated || _reloadWhenIdle ||
+                _revision != EmailService.Revision || !_lastLoadedUtc.HasValue ||
+                _dirty || _pendingInboxDirty || !string.IsNullOrEmpty(LastError) ||
+                IsStale(_lastLoadedUtc.Value))
             {
                 _pendingInboxDirty = false;
                 _ = LoadEmailsAsync();
@@ -1119,7 +1136,7 @@ namespace GmailMobile.ViewModels
             foreach (var category in Categories) category.RefreshLanguage();
             foreach (var email in Emails) email.RefreshLanguage();
 
-            OnPropertyChanged(nameof(SignInOutText));
+            OnPropertyChanged(nameof(AccountButtonText));
             OnPropertyChanged(nameof(AccountSubtitle));
             OnPropertyChanged(nameof(CanCompose));
             RefreshSavedAccounts();
@@ -1209,76 +1226,171 @@ namespace GmailMobile.ViewModels
             NotifyEmptyState();
         }
 
-        private async Task SignInOrOutAsync()
+        /// <summary>
+        /// Bottom-bar Account action. Signed out, the normal sign-in flow runs
+        /// directly (an empty management dialog would be pointless); signed
+        /// in, the shell shows the account-management dialog and every choice
+        /// it raises routes back through this view model.
+        /// </summary>
+        private async Task AccountActionAsync()
         {
-            if (IsLoading || _isSwitchingAccount || _isAddingAccount) return;
-            IsLoading = true;
+            if (IsAccountOperationBusy) return;
+            if (!AuthService.IsAuthenticated)
+            {
+                await SignInFromAccountButtonAsync();
+                return;
+            }
+            AccountManagementRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        // Account operations share one small busy state instead of refusing to
+        // run while the mailbox is loading. IsLoading remains owned exclusively
+        // by real mailbox work; account operations only cancel obsolete work and
+        // resume its generation-safe follow-up when they finish.
+        private void BeginAccountOperation()
+        {
+            SetAccountOperationBusy(true);
+        }
+
+        private void CancelObsoleteMailboxWork()
+        {
+            if (_isPrefetchLoading) _prefetchCancelled = true;
+            CancelLoad();
+        }
+
+        private void EndAccountOperation(bool loadPending)
+        {
+            if (!AuthService.IsAuthenticated) CheckCacheAccount();
+            RefreshSavedAccounts();
+            OnPropertyChanged(nameof(AccountButtonText));
+            OnPropertyChanged(nameof(AccountSubtitle));
+            OnPropertyChanged(nameof(CanCompose));
+            SetAccountOperationBusy(false);
+            // Queued mailbox work must not strand when the operation ends
+            // without its own final load — including after a reported account
+            // error: the reload runs while the localized banner stays visible
+            // and only a later successful refresh resolves it. A hidden page
+            // performs no I/O here; its next Activate/RefreshIfStale picks the
+            // work up instead.
+            if (_isActive && !loadPending) StartPendingMailboxWork();
+        }
+
+        // Raw socket/timeout details stay in diagnostics; account flows show
+        // only localized network/credential-store/auth errors.
+        private static string LocalizedAccountOperationError(Exception ex, string fallback)
+        {
+            if (ex is OperationCanceledException || ex is TimeoutException ||
+                ex is System.IO.IOException || ex is System.Runtime.InteropServices.COMException)
+                return AppStrings.Current.MailTimedOut;
+            return fallback;
+        }
+
+        /// <summary>Signed-out account button: the normal sign-in flow, owned here.</summary>
+        private async Task SignInFromAccountButtonAsync()
+        {
+            if (IsAccountOperationBusy) return;
+            BeginAccountOperation();
             bool shouldLoad = false;
             try
             {
-                if (AuthService.IsAuthenticated)
+                CancelObsoleteMailboxWork();
+                if (!await AuthService.SignInAsync())
                 {
-                    var strings = AppStrings.Current;
-                    var confirmation = new ContentDialog
-                    {
-                        Title = strings.SignOutConfirmTitle,
-                        Content = string.Format(strings.Culture,
-                            SavedAccounts.Count > 1 ? strings.SignOutFallbackConfirmMessage : strings.SignOutConfirmMessage,
-                            AccountSubtitle),
-                        PrimaryButtonText = strings.SignOut,
-                        CloseButtonText = strings.Cancel,
-                        DefaultButton = ContentDialogButton.Close
-                    };
-                    if (await confirmation.ShowAsync() != ContentDialogResult.Primary) return;
-                    await AuthService.SignOutAsync();
+                    // Cancelling the sign-in dialog is normal, not an error:
+                    // only a real AuthService failure surfaces a banner.
+                    SetAccountError(AuthService.LastError);
+                    return;
+                }
+                if (!ReferenceEquals(_cacheAccount, AuthService.Current))
+                {
+                    CancelLoad();
                     CheckCacheAccount();
-                    Emails.Clear();
-                    LastError = null;
-                    ResetActiveMetadata();
-                    // Sign-out may have activated a fallback account. The
-                    // AuthChanged handler queued its reload while IsLoading
-                    // was set; load it below instead of stranding that queue.
-                    // With no fallback there is nothing to load.
-                    shouldLoad = AuthService.IsAuthenticated;
                 }
-                else
-                {
-                    if (!await AuthService.SignInAsync())
-                    {
-                        LastError = AuthService.LastError ?? AppStrings.Current.SignInCancelled;
-                        return;
-                    }
-                    Emails.Clear();
-                    _lastLoadedUtc = null;
-                    shouldLoad = true;
-                }
+                Emails.Clear();
+                _lastLoadedUtc = null;
+                shouldLoad = true;
             }
             catch (Exception ex)
             {
                 PlatformDiagnostics.Failure("sign flow", ex);
-                LastError = ex.Message;
+                SetAccountError(LocalizedAccountOperationError(ex, AppStrings.Current.SignInRefused));
                 return;
             }
             finally
             {
-                if (!AuthService.IsAuthenticated) CheckCacheAccount();
-                RefreshSavedAccounts();
-                OnPropertyChanged(nameof(SignInOutText));
-                OnPropertyChanged(nameof(AccountSubtitle));
-                OnPropertyChanged(nameof(CanCompose));
-                OnPropertyChanged(nameof(CanChangeAccount));
-                IsLoading = false;
+                EndAccountOperation(shouldLoad);
             }
-            if (shouldLoad) await LoadEmailsAsync();
+            if (shouldLoad && _isActive) await LoadEmailsAsync();
+        }
+
+        /// <summary>
+        /// Account-dialog sign-out: the existing single/fallback localized
+        /// confirmation guards the current account; cancelling (or closing)
+        /// keeps the account and mailbox untouched.
+        /// </summary>
+        public async Task SignOutWithConfirmationAsync()
+        {
+            if (IsAccountOperationBusy || !AuthService.IsAuthenticated) return;
+            bool shouldLoad = false;
+            bool operationStarted = false;
+            try
+            {
+                var strings = AppStrings.Current;
+                var confirmation = new ContentDialog
+                {
+                    Title = strings.SignOutConfirmTitle,
+                    Content = string.Format(strings.Culture,
+                        SavedAccounts.Count > 1 ? strings.SignOutFallbackConfirmMessage : strings.SignOutConfirmMessage,
+                        AccountSubtitle),
+                    PrimaryButtonText = strings.SignOut,
+                    CloseButtonText = strings.Cancel,
+                    DefaultButton = ContentDialogButton.Close
+                };
+                // Do not even cancel mailbox work until the user confirms.
+                if (await confirmation.ShowAsync() != ContentDialogResult.Primary) return;
+                if (IsAccountOperationBusy || !AuthService.IsAuthenticated) return;
+                BeginAccountOperation();
+                operationStarted = true;
+                // The in-flight mailbox load still belongs to this account
+                // until the authentication transition actually succeeds, so it
+                // must keep running here: a durable-marker failure leaves it
+                // and its rows untouched with the localized error surfaced.
+                // Once the transition succeeds, the AuthChanged handler
+                // cancels the obsolete work and this flow performs the reload.
+                if (!await AuthService.SignOutAsync())
+                {
+                    // A sign-out whose durable marker failed is not a success:
+                    // the account, mailbox rows and metadata stay untouched and
+                    // the localized credential-store error is surfaced.
+                    SetAccountError(AuthService.LastError ?? AppStrings.Current.CredentialStoreUnavailable);
+                    return;
+                }
+                CheckCacheAccount();
+                Emails.Clear();
+                LastError = null;
+                ResetActiveMetadata();
+                // Sign-out may have activated a usable fallback account. The
+                // AuthChanged handler queued its reload while this operation
+                // owned account state; load it below instead of stranding it.
+                shouldLoad = AuthService.IsAuthenticated;
+            }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("sign flow", ex);
+                SetAccountError(LocalizedAccountOperationError(ex, AppStrings.Current.CredentialStoreUnavailable));
+                return;
+            }
+            finally
+            {
+                if (operationStarted) EndAccountOperation(shouldLoad);
+            }
+            if (shouldLoad && _isActive) await LoadEmailsAsync();
         }
 
         private async Task SwitchToAccountAsync(string address)
         {
-            if (_isSwitchingAccount) return;
-            _isSwitchingAccount = true;
-            OnPropertyChanged(nameof(CanChangeAccount));
-            AddAccountCommand?.RaiseCanExecuteChanged();
-            SignInOutCommand?.RaiseCanExecuteChanged();
+            if (IsAccountOperationBusy) return;
+            SetAccountSwitching(true);
             try
             {
                 bool switched = await AuthService.SwitchAccountAsync(address);
@@ -1289,7 +1401,7 @@ namespace GmailMobile.ViewModels
                     // discarding the selection. Current, the picker entries
                     // and the fallback stay untouched.
                     if (!string.IsNullOrEmpty(AuthService.LastError))
-                        LastError = AuthService.LastError;
+                        SetAccountError(AuthService.LastError);
                     RefreshSavedAccounts();
                     return;
                 }
@@ -1303,11 +1415,11 @@ namespace GmailMobile.ViewModels
                     CancelLoad();
                     CheckCacheAccount();
                     LastError = null;
-                    OnPropertyChanged(nameof(SignInOutText));
+                    OnPropertyChanged(nameof(AccountButtonText));
                     OnPropertyChanged(nameof(CanCompose));
                     if (_isActive && AuthService.Current != null)
                     {
-                        if (IsLoading) _reloadWhenIdle = true;
+                        if (_accountOperationBusy || IsLoading) _reloadWhenIdle = true;
                         else _ = LoadMailboxAsync(false);
                     }
                 }
@@ -1323,34 +1435,41 @@ namespace GmailMobile.ViewModels
             }
             finally
             {
-                _isSwitchingAccount = false;
+                SetAccountSwitching(false);
                 RefreshSavedAccounts();
-                OnPropertyChanged(nameof(CanChangeAccount));
-                AddAccountCommand?.RaiseCanExecuteChanged();
-                SignInOutCommand?.RaiseCanExecuteChanged();
+                // A canceled load owns its queued follow-up in FinishMailboxLoad.
+                // Do not start a replacement here before that load has unwound.
             }
         }
 
-        private async Task AddAccountAsync()
+        /// <summary>
+        /// Account-dialog add choice: the existing add-account sign-in flow.
+        /// Cancel/failure preserves the current account, mailbox and cache.
+        /// </summary>
+        public async Task AddAccountAsync()
         {
-            if (_isAddingAccount || _isSwitchingAccount || IsLoading ||
-                !AuthService.IsAuthenticated) return;
+            if (IsAccountOperationBusy || !AuthService.IsAuthenticated) return;
             // Capture the outgoing account's first page and scroll anchor
             // before the dialog. Nothing is cleared here: on cancel/failure
             // the current mailbox, cache, and picker selection stay intact.
             PersistCurrentAccountForSwitch();
-            _isAddingAccount = true;
-            OnPropertyChanged(nameof(CanChangeAccount));
-            AddAccountCommand?.RaiseCanExecuteChanged();
-            SignInOutCommand?.RaiseCanExecuteChanged();
-            IsLoading = true;
+            BeginAccountOperation();
             bool signedIn = false;
             try
             {
+                // Do not cancel the current mailbox load here: until the
+                // authentication transition actually succeeds it is still the
+                // current account's work, and an in-flight refresh must finish
+                // and keep its rows on cancel/failure. On success the
+                // AuthChanged handler cancels obsolete work and queues the new
+                // account's reload; the fallback below only covers a
+                // notification that has not run yet.
                 signedIn = await AuthService.SignInAsync();
                 if (!signedIn)
                 {
-                    LastError = AuthService.LastError ?? AppStrings.Current.SignInCancelled;
+                    // Dialog cancellation is normal; only actual AuthService
+                    // errors surface, never a synthetic "cancelled" banner.
+                    SetAccountError(AuthService.LastError);
                     RefreshSavedAccounts();
                     return;
                 }
@@ -1371,24 +1490,26 @@ namespace GmailMobile.ViewModels
                 // not socket/parser implementation details. Preserve a more
                 // specific AuthService error when one was produced.
                 PlatformDiagnostics.Failure("add account", ex);
-                LastError = AuthService.LastError ?? AppStrings.Current.SignInRejected;
+                SetAccountError(AuthService.LastError ??
+                    LocalizedAccountOperationError(ex, AppStrings.Current.SignInRejected));
                 RefreshSavedAccounts();
                 return;
             }
             finally
             {
-                _isAddingAccount = false;
-                if (!AuthService.IsAuthenticated) CheckCacheAccount();
-                RefreshSavedAccounts();
-                OnPropertyChanged(nameof(SignInOutText));
-                OnPropertyChanged(nameof(AccountSubtitle));
-                OnPropertyChanged(nameof(CanCompose));
-                OnPropertyChanged(nameof(CanChangeAccount));
-                AddAccountCommand?.RaiseCanExecuteChanged();
-                SignInOutCommand?.RaiseCanExecuteChanged();
-                IsLoading = false;
+                EndAccountOperation(signedIn);
             }
-            if (signedIn) await LoadEmailsAsync();
+            if (signedIn && _isActive) await LoadEmailsAsync();
+        }
+
+        // A successful load resolves the visible error banner. An
+        // account-operation failure raised while this load was already in
+        // flight (this load began before the error) stays up until the next
+        // refresh that started after it.
+        private void ClearResolvedError(bool accountErrorAtStart)
+        {
+            if (!accountErrorAtStart && _accountError) return;
+            LastError = null;
         }
 
         public Task LoadEmailsAsync()
@@ -1406,6 +1527,34 @@ namespace GmailMobile.ViewModels
             CheckCacheAccount();
             return !IsLoading && HasMore && _isActive && AuthService.IsAuthenticated
                 ? LoadMailboxAsync(true) : Task.CompletedTask;
+        }
+
+        private const int MaxSelectedEmailRows = 100;
+
+        private static long MessageUid(string id)
+        {
+            string folder, validity;
+            return NotificationLaunchStore.TryParseStableId(id, out folder, out validity, out long uid) ? uid : 0;
+        }
+
+        private static void BoundSelectedRows(ObservableCollection<Email> rows,
+            ref string continuation, ref bool hasMore)
+        {
+            if (rows.Count <= MaxSelectedEmailRows) return;
+            while (rows.Count > MaxSelectedEmailRows) rows.RemoveAt(rows.Count - 1);
+            if (rows.Count == 0) return;
+            // The discarded tail remains reachable by paging from the oldest
+            // retained UID; never leave the deeper, now-unreachable cursor.
+            continuation = rows[rows.Count - 1].Id;
+            hasMore = true;
+        }
+
+        private static void BoundAppendedRows(ObservableCollection<Email> rows)
+        {
+            // Paging moves forward through older mail. Shed already-visited
+            // newest rows instead of dropping the page just fetched and
+            // repeating the same continuation forever. A refresh restores them.
+            while (rows.Count > MaxSelectedEmailRows) rows.RemoveAt(0);
         }
 
         private static string ValidityFromId(string id, string folder)
@@ -1529,13 +1678,32 @@ namespace GmailMobile.ViewModels
                 hadOlderPages = false;
             }
 
-            // Otherwise keep every existing session row not replaced by the
-            // authoritative first-page window. This preserves older pages and
-            // displaced rows, prevents duplicates, and avoids holes on arrival.
+            long serverOldestUid = serverRows.Length > 0 ? MessageUid(serverRows[serverRows.Length - 1].Id) : 0;
+            long oldNewestUid = oldRows.Length > 0 ? MessageUid(oldRows[0].Id) : 0;
+            if (hadOlderPages && (serverRows.Length == 0 || oldRows.Length == 0 ||
+                (serverOldestUid > oldNewestUid && serverOldestUid - oldNewestUid > 1)))
+            {
+                // A burst larger than one page can leave a genuine UID gap.
+                // Discard the old continuation instead of joining two disjoint
+                // windows and making the intervening mail unreachable.
+                oldRows = new Email[0];
+                hadOlderPages = false;
+            }
+
             var merged = new List<Email>(serverRows.Length + oldRows.Length);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var email in serverRows) if (seen.Add(email.Id)) merged.Add(email);
-            foreach (var email in oldRows) if (seen.Add(email.Id)) merged.Add(email);
+            long authoritativeOldest = serverOldestUid;
+            foreach (var email in oldRows)
+            {
+                if (seen.Contains(email.Id)) continue;
+                // Absence inside (or above) the authoritative newest window is
+                // a deletion/move, not an older page to preserve. Only rows
+                // strictly older than that window may be appended unchanged.
+                long uid = MessageUid(email.Id);
+                if (uid > 0 && uid >= authoritativeOldest) continue;
+                if (seen.Add(email.Id)) merged.Add(email);
+            }
             string sessionCursor = hadOlderPages ? oldCursor : firstCursor;
             bool sessionHasMore = hadOlderPages ? oldHasMore : firstHasMore;
             DateTime loaded = DateTime.UtcNow;
@@ -1544,6 +1712,7 @@ namespace GmailMobile.ViewModels
             if (selected)
             {
                 ReplaceEmailRows(target, merged);
+                BoundSelectedRows(target, ref sessionCursor, ref sessionHasMore);
                 _firstPageEmails = serverRows;
                 _firstPageCursor = firstCursor;
                 _firstPageHasMore = firstHasMore;
@@ -1663,7 +1832,10 @@ namespace GmailMobile.ViewModels
             var category = CurrentCategoryId;
             var cursor = append ? _cursor : null;
             IsLoading = true;
-            LastError = null;
+            // Keep any visible banner until this load actually resolves it:
+            // an account-operation failure raised around this load must
+            // survive cancellations and in-flight completions.
+            bool accountErrorAtStart = _accountError;
             MailAccount account = null;
             try
             {
@@ -1710,19 +1882,23 @@ namespace GmailMobile.ViewModels
                     var seen = new HashSet<string>(Emails.Select(email => email.Id));
                     foreach (var email in result.Emails)
                         if (seen.Add(email.Id)) Emails.Add(email);
+                    BoundAppendedRows(Emails);
                     _cursor = result.NextCursor;
                     HasMore = result.HasMore;
                     SaveCurrentMailbox(false);
                     // Deliberately no disk write: FirstPageCursor still points at
                     // row 25, so restart paging cannot skip rows 26-50.
+                    ClearResolvedError(accountErrorAtStart);
                 }
                 else
                 {
+                    Func<bool> canApply = () => loadGeneration == _activeLoadGeneration &&
+                        !cancellation.IsCancellationRequested && folder == SelectedFolder?.Id &&
+                        category == CurrentCategoryId && ReferenceEquals(account, AuthService.Current) &&
+                        ReferenceEquals(account, _cacheAccount);
                     await CommitFirstPageAsync(account, folder, category, Emails,
-                        result, revision, true, () => loadGeneration == _activeLoadGeneration &&
-                            !cancellation.IsCancellationRequested && folder == SelectedFolder?.Id &&
-                            category == CurrentCategoryId && ReferenceEquals(account, AuthService.Current) &&
-                            ReferenceEquals(account, _cacheAccount));
+                        result, revision, true, canApply);
+                    if (canApply()) ClearResolvedError(accountErrorAtStart);
                 }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

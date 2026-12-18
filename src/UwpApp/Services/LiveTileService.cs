@@ -72,6 +72,7 @@ namespace GmailMobile.Services
                 if (_subscribed) return;
                 MailSyncService.SyncCompleted += OnSyncCompleted;
                 AuthService.AuthChanged += OnAuthChanged;
+                MailUpdateSettings.Current.SettingsChanged += OnSettingsChanged;
                 _subscribed = true;
             }
         }
@@ -284,6 +285,13 @@ namespace GmailMobile.Services
             try { Refresh(); } catch (Exception) { /* contained */ }
         }
 
+        private static void OnSettingsChanged(object sender, EventArgs args)
+        {
+            // Privacy changes must redact an already pinned tile immediately,
+            // not wait for the next mail sync or process restart.
+            try { Refresh(); } catch (Exception) { /* contained */ }
+        }
+
         /// <summary>Test-only isolation: unsubscribes and clears the remembered update.</summary>
         internal static void ResetForTests()
         {
@@ -293,6 +301,7 @@ namespace GmailMobile.Services
                 {
                     MailSyncService.SyncCompleted -= OnSyncCompleted;
                     AuthService.AuthChanged -= OnAuthChanged;
+                    MailUpdateSettings.Current.SettingsChanged -= OnSettingsChanged;
                     _subscribed = false;
                 }
                 _lastUpdate = null;

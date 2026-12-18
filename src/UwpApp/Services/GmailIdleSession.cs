@@ -19,7 +19,8 @@ namespace GmailMobile.Services
     {
         internal TimeSpan ReIdleInterval { get; set; } = TimeSpan.FromMinutes(25);
         internal TimeSpan DebounceInterval { get; set; } = TimeSpan.FromMilliseconds(300);
-        internal TimeSpan NoIdleFallbackInterval { get; set; } = TimeSpan.FromMinutes(5);
+        internal TimeSpan NoIdleFallbackInterval { get; set; } = TimeSpan.FromSeconds(30);
+        internal TimeSpan RecoveryInterval { get; set; } = TimeSpan.FromSeconds(30);
         internal int[] BackoffSeconds { get; set; } = { 5, 10, 30, 60, 120 };
         internal TimeSpan StableConnectionDuration { get; set; } = TimeSpan.FromSeconds(60);
         internal TimeSpan BrokerKeepAlive { get; set; } = TimeSpan.FromMinutes(25);

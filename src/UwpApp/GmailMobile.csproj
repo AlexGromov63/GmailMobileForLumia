@@ -123,6 +123,7 @@
     <Compile Include="Services\AuthService.cs" />
     <Compile Include="Services\AccountStore.cs" />
     <Compile Include="Services\BackgroundSyncService.cs" />
+    <Compile Include="Services\ComposeDraftStore.cs" />
     <Compile Include="Services\GmailImap.cs" />
     <Compile Include="Services\GmailIdleSession.cs" />
     <Compile Include="Services\InboxLiveService.cs" />
@@ -141,6 +142,7 @@
     <Compile Include="Services\PreviewCacheService.cs" />
     <Compile Include="Services\SyncStateStore.cs" />
     <Compile Include="Services\NotificationLaunchStore.cs" />
+    <Compile Include="Services\OutgoingAttachment.cs" />
     <Compile Include="Services\MailNotificationService.cs" />
     <Compile Include="Services\LiveTileService.cs" />
     <Compile Include="Services\ActivationRouter.cs" />
@@ -166,6 +168,9 @@
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\SafeVisualTree.cs" />
+    <Compile Include="Views\AccountDialog.xaml.cs">
+      <DependentUpon>AccountDialog.xaml</DependentUpon>
+    </Compile>
     <Compile Include="Views\SignInDialog.xaml.cs">
       <DependentUpon>SignInDialog.xaml</DependentUpon>
     </Compile>
@@ -201,6 +206,10 @@
       <SubType>Designer</SubType>
     </Page>
     <Page Include="Views\MainPage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Views\AccountDialog.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

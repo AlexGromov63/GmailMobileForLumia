@@ -36,6 +36,8 @@ namespace GmailMobile.Services
             internal readonly CancellationTokenSource Cancellation =
                 new CancellationTokenSource();
             internal readonly CancellationTokenSource ActivityCancellation;
+            internal readonly CancellationToken RuntimeToken;
+            internal readonly CancellationToken ActivityToken;
 
             internal Task LoopTask;
             internal GmailIdleSession Session;
@@ -48,6 +50,8 @@ namespace GmailMobile.Services
             internal bool Suspending;
             internal bool PendingActivity;
             internal bool DebounceWorkerRunning;
+            internal bool SyncNeedsRetry;
+            internal Task RecoveryTask;
             internal TaskCompletionSource<bool> SuspendGate;
             internal int ConsecutiveFailures;
 
@@ -56,8 +60,9 @@ namespace GmailMobile.Services
                 Account = account;
                 AccountKey = account.Key;
                 Generation = generation;
-                ActivityCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                    Cancellation.Token);
+                RuntimeToken = Cancellation.Token;
+                ActivityCancellation = CancellationTokenSource.CreateLinkedTokenSource(RuntimeToken);
+                ActivityToken = ActivityCancellation.Token;
             }
         }
 
@@ -504,9 +509,23 @@ namespace GmailMobile.Services
 
         private static async Task RunRuntimeAsync(LiveRuntime rt)
         {
-            var cancellation = rt.Cancellation.Token;
+            var cancellation = rt.RuntimeToken;
             try
             {
+                // Establish history before subscribing to arrivals. Otherwise the
+                // first actual new message becomes the baseline and loses its toast.
+                try
+                {
+                    if (!SyncStateStore.Load(rt.AccountKey).IsBaselineInitialized)
+                        await ReconcileMailboxAsync(rt, cancellation).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    lock (Sync) { rt.SyncNeedsRetry = true; }
+                    PlatformDiagnostics.Failure("InboxLiveService initial baseline", ex);
+                }
+                rt.RecoveryTask = RunRecoveryAsync(rt, cancellation);
                 while (!cancellation.IsCancellationRequested)
                 {
                     if (!CanRun(rt)) break;
@@ -716,10 +735,64 @@ namespace GmailMobile.Services
                     try { leftoverSocket.Dispose(); }
                     catch (Exception) { }
                 }
+                try { rt.Cancellation.Cancel(); }
+                catch (Exception) { }
+                if (rt.RecoveryTask != null)
+                {
+                    try { await rt.RecoveryTask.ConfigureAwait(false); }
+                    catch (OperationCanceledException) { }
+                }
                 try { rt.ActivityCancellation.Dispose(); }
                 catch (Exception) { }
                 try { rt.Cancellation.Dispose(); }
                 catch (Exception) { }
+            }
+        }
+
+        // A dropped IDLE connection or failed STATUS must not wait for another
+        // mailbox event (which may never arrive). Healthy IDLE sessions do not
+        // open polling connections; recovery is bounded to one pass per interval.
+        private static async Task RunRecoveryAsync(LiveRuntime rt, CancellationToken cancellation)
+        {
+            try
+            {
+                while (CanRun(rt))
+                {
+                    var interval = Options.RecoveryInterval;
+                    if (interval <= TimeSpan.Zero) interval = TimeSpan.FromSeconds(30);
+                    await Task.Delay(interval, cancellation).ConfigureAwait(false);
+                    if (!CanRun(rt)) return;
+                    bool needed;
+                    lock (Sync)
+                        needed = state != InboxLiveConnectionState.NoIdleFallback &&
+                            (rt.SyncNeedsRetry || state == InboxLiveConnectionState.Backoff);
+                    if (needed) ScheduleActivity(rt);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                PlatformDiagnostics.Failure("InboxLiveService recovery", ex);
+            }
+        }
+
+        private static async Task ReconcileMailboxAsync(LiveRuntime rt, CancellationToken cancellation)
+        {
+            if (!CanRun(rt)) return;
+            lock (Sync) { rt.SyncNeedsRetry = true; }
+            var run = await MailSyncService.RequestAsync(MailSyncTrigger.Foreground,
+                MailSyncScope.ActiveOnly, rt.AccountKey, cancellation).ConfigureAwait(false);
+            bool success = run != null && !run.IsCancelled;
+            if (success)
+            {
+                success = false;
+                foreach (var result in run.Results)
+                    if (result.AccountKey == rt.AccountKey && result.IsSuccess) success = true;
+            }
+            lock (Sync)
+            {
+                rt.SyncNeedsRetry = !success;
+                if (success) lastSyncError = null;
             }
         }
 
@@ -771,8 +844,7 @@ namespace GmailMobile.Services
             }
             try
             {
-                await MailSyncService.RequestAsync(MailSyncTrigger.Foreground,
-                    MailSyncScope.ActiveOnly, rt.AccountKey, cancellation).ConfigureAwait(false);
+                await ReconcileMailboxAsync(rt, cancellation).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
@@ -806,8 +878,8 @@ namespace GmailMobile.Services
 
         private static async Task DebounceLoopAsync(LiveRuntime rt)
         {
-            var cancellation = rt.Cancellation.Token;
-            var activityToken = rt.ActivityCancellation.Token;
+            var cancellation = rt.RuntimeToken;
+            var activityToken = rt.ActivityToken;
             GmailIdleSession activeSession = null;
             try
             {
@@ -820,7 +892,6 @@ namespace GmailMobile.Services
                             cancellation.IsCancellationRequested || activityToken.IsCancellationRequested)
                         {
                             rt.PendingActivity = false;
-                            rt.DebounceWorkerRunning = false;
                             return;
                         }
                         hasPending = rt.PendingActivity;
@@ -840,7 +911,6 @@ namespace GmailMobile.Services
                         lock (Sync)
                         {
                             rt.PendingActivity = false;
-                            rt.DebounceWorkerRunning = false;
                         }
                         return;
                     }
@@ -851,12 +921,10 @@ namespace GmailMobile.Services
                             cancellation.IsCancellationRequested || activityToken.IsCancellationRequested)
                         {
                             rt.PendingActivity = false;
-                            rt.DebounceWorkerRunning = false;
                             return;
                         }
                         if (!rt.PendingActivity)
                         {
-                            rt.DebounceWorkerRunning = false;
                             return;
                         }
                         rt.PendingActivity = false;
@@ -869,8 +937,7 @@ namespace GmailMobile.Services
                     {
                         try { activeSession?.ConsumePendingActivity(); }
                         catch (Exception) { }
-                        await MailSyncService.RequestAsync(MailSyncTrigger.Foreground,
-                            MailSyncScope.ActiveOnly, rt.AccountKey, activityToken).ConfigureAwait(false);
+                        await ReconcileMailboxAsync(rt, activityToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -888,7 +955,14 @@ namespace GmailMobile.Services
             }
             finally
             {
-                lock (Sync) { rt.DebounceWorkerRunning = false; }
+                bool restart;
+                lock (Sync)
+                {
+                    restart = rt.PendingActivity && !rt.Stopped && !rt.Suspending &&
+                        !cancellation.IsCancellationRequested && !activityToken.IsCancellationRequested;
+                    rt.DebounceWorkerRunning = restart;
+                }
+                if (restart) _ = DebounceLoopAsync(rt);
             }
         }
 

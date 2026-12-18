@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace GmailMobile.Services
 {
@@ -27,7 +28,7 @@ namespace GmailMobile.Services
         private static readonly Regex ImageCss = new Regex(@"url\(\s*(?:""([^""]*)""|'([^']*)'|([^\s)]*))\s*\)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        internal static string Read(string path)
+        internal static string Read(string path, CancellationToken cancellation = default(CancellationToken))
         {
             using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.Read), Encoding.UTF8))
@@ -37,15 +38,17 @@ namespace GmailMobile.Services
                 int count;
                 while ((count = reader.Read(chars, 0, chars.Length)) > 0)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     if (text.Length + count > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
                     text.Append(chars, 0, count);
                 }
-                return Build(text.ToString());
+                return Build(text.ToString(), cancellation);
             }
         }
 
-        internal static string Build(string source)
+        internal static string Build(string source, CancellationToken cancellation = default(CancellationToken))
         {
+            cancellation.ThrowIfCancellationRequested();
             if (source.Length > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
             var output = new StringBuilder(source.Length);
             var head = new StringBuilder();
@@ -58,8 +61,10 @@ namespace GmailMobile.Services
                 // Do not force every image to a width, height, or block display.
                 .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word}</style>");
             int position = 0;
+            int tags = 0;
             while (position < source.Length)
             {
+                if ((++tags & 63) == 0) cancellation.ThrowIfCancellationRequested();
                 int start = source.IndexOf('<', position);
                 if (start < 0) { output.Append(source, position, source.Length - position); break; }
                 output.Append(source, position, start - position);
@@ -72,7 +77,7 @@ namespace GmailMobile.Services
                     position = commentEnd < 0 ? source.Length : commentEnd + (alternate ? 4 : 3);
                     continue;
                 }
-                int end = TagEnd(source, start + 1);
+                int end = TagEnd(source, start + 1, cancellation);
                 if (end < 0) { output.Append(WebUtility.HtmlEncode(source.Substring(start))); break; }
                 int cursor = start + 1;
                 bool closing = cursor < end && source[cursor] == '/';
@@ -101,7 +106,7 @@ namespace GmailMobile.Services
                                 .Append("\">").Append(RewriteCss(source.Substring(position, rawEnd - position))).Append("</style>");
                     }
                     if (rawEnd < 0) position = source.Length;
-                    else { int stop = TagEnd(source, rawEnd + 2); position = stop < 0 ? source.Length : stop + 1; }
+                    else { int stop = TagEnd(source, rawEnd + 2, cancellation); position = stop < 0 ? source.Length : stop + 1; }
                     continue;
                 }
                 var attrs = ReadAttributes(source.Substring(cursor, end - cursor));
@@ -159,11 +164,12 @@ namespace GmailMobile.Services
             }
         }
 
-        private static int TagEnd(string source, int start)
+        private static int TagEnd(string source, int start, CancellationToken cancellation)
         {
             char quote = '\0';
             for (int i = start; i < source.Length; i++)
             {
+                if (((i - start) & 4095) == 0) cancellation.ThrowIfCancellationRequested();
                 char c = source[i];
                 if (quote != '\0') { if (c == quote) quote = '\0'; }
                 else if (c == '\'' || c == '"') quote = c;

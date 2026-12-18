@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
-using Windows.UI.Xaml;
 using GmailMobile.Localization;
 using GmailMobile.Models;
 
@@ -44,9 +43,8 @@ namespace GmailMobile.Services
         private static bool _subscribed;
 
         /// <summary>
-        /// Test-only foreground override. Null means "ask the real window":
-        /// foreground only when a Window exists and is Visible, which is
-        /// exactly the background-activation case (no visible window).
+        /// Test-only foreground override. Null uses the visibility captured by
+        /// App's UI-thread lifecycle callbacks; background launches start false.
         /// </summary>
         internal static bool? ForegroundOverrideForTests;
 
@@ -61,24 +59,19 @@ namespace GmailMobile.Services
             }
         }
 
-        /// <summary>
-        /// True only while the app window actually exists and is visible.
-        /// A foreground-triggered sync running in a background activation
-        /// (no window) is therefore not "foreground" for suppression.
-        /// </summary>
+        private static volatile bool appForeground;
+
+        // Called by App on its UI lifecycle callbacks. Sync runs on workers,
+        // where Window.Current is null or inaccessible; never query XAML here.
+        internal static void SetAppForeground(bool visible)
+        {
+            appForeground = visible;
+        }
+
         public static bool IsAppForeground()
         {
             var overrideValue = ForegroundOverrideForTests;
-            if (overrideValue.HasValue) return overrideValue.Value;
-            try
-            {
-                var window = Window.Current;
-                return window != null && window.Visible;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
+            return overrideValue.HasValue ? overrideValue.Value : appForeground;
         }
 
         /// <summary>Stable per-account toast group. Identical across runs/sources.</summary>
@@ -136,7 +129,16 @@ namespace GmailMobile.Services
         {
             try
             {
-                return HandleResultCore(result);
+                lock (AccountStore.SyncRoot)
+                {
+                    // Publication and exact-credential revalidation share the
+                    // removal gate. A sign-out either wins first (no toast), or
+                    // runs afterwards and purges the toast/launch state we just
+                    // committed; it can never race a late private preview back.
+                    if (result != null && !result.IsRejected &&
+                        !AuthService.IsAccountUsable(result.Account)) return 0;
+                    return HandleResultCore(result);
+                }
             }
             catch (Exception)
             {
@@ -169,6 +171,7 @@ namespace GmailMobile.Services
             var candidates = new List<Email>();
             var seenInBatch = new HashSet<string>(StringComparer.Ordinal);
             long maxUid = 0;
+            long minUid = long.MaxValue;
             for (int i = 0; i < result.NewMessages.Count; i++)
             {
                 var email = result.NewMessages[i];
@@ -186,10 +189,18 @@ namespace GmailMobile.Services
                 seenInBatch.Add(identity);
                 candidates.Add(email);
                 if (uid > maxUid) maxUid = uid;
+                if (uid < minUid) minUid = uid;
             }
             if (candidates.Count == 0) return 0;
 
-            if (!settings.NotificationsEnabled) return 0;
+            if (!settings.NotificationsEnabled)
+            {
+                PlatformDiagnostics.Step("mail toast skipped: app notifications disabled");
+                return 0;
+            }
+            // Persist the retry floor before any platform/launch operation that
+            // can reject publication. RecordNotification clears it on success.
+            SyncStateStore.SetNotificationRetry(key, result.UidValidity, minUid);
             bool foreground = IsAppForeground();
             bool suppressPopup = foreground && !settings.NotifyWhileForeground;
 
@@ -197,22 +208,25 @@ namespace GmailMobile.Services
             try
             {
                 notifier = ToastNotificationManager.CreateToastNotifier();
-                if (notifier == null || notifier.Setting != NotificationSetting.Enabled) return 0;
+                if (notifier == null || notifier.Setting != NotificationSetting.Enabled)
+                {
+                    PlatformDiagnostics.Step("mail toast skipped: Windows notifications unavailable or disabled");
+                    return 0;
+                }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                PlatformDiagnostics.Failure("MailNotificationService notifier settings", ex);
                 // A setting that cannot be read must not crash sync; the
                 // toast attempt below is contained the same way.
                 return 0;
             }
 
-            int effectiveCount = result.NewMessageCount > 0 ? result.NewMessageCount : candidates.Count;
+            bool retrying = state.NotificationRetryUid > 0;
+            int effectiveCount = retrying ? candidates.Count :
+                result.NewMessageCount > 0 ? result.NewMessageCount : candidates.Count;
             bool summary = effectiveCount > 1 || candidates.Count > 1;
-            foreach (var candidate in candidates)
-            {
-                if (!NotificationLaunchStore.Record(key, candidate)) return 0;
-            }
-            if (summary && !NotificationLaunchStore.RecordSummary(key)) return 0;
+            if (!NotificationLaunchStore.RecordBatch(key, candidates, summary)) return 0;
 
             string argument, tag, title, line1, line2;
             var strings = AppStrings.Current;
@@ -255,18 +269,22 @@ namespace GmailMobile.Services
             }
             if (string.IsNullOrEmpty(argument) || string.IsNullOrEmpty(tag)) return 0;
 
-            var toast = new ToastNotification(BuildToastXml(title, line1, line2, argument))
-            {
-                Group = GetGroup(key),
-                Tag = tag,
-                SuppressPopup = suppressPopup
-            };
             try
             {
+                var toast = new ToastNotification(BuildToastXml(title, line1, line2, argument))
+                {
+                    Group = GetGroup(key),
+                    Tag = tag,
+                    SuppressPopup = suppressPopup
+                };
                 notifier.Show(toast);
+                PlatformDiagnostics.Step(suppressPopup
+                    ? "mail toast submitted: foreground banner suppressed by preference"
+                    : "mail toast submitted: banner requested");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                PlatformDiagnostics.Failure("MailNotificationService toast publication", ex);
                 // Leave the batch uncommitted so the next sync retries it.
                 return 0;
             }
@@ -415,6 +433,7 @@ namespace GmailMobile.Services
                 SeenOrder.Clear();
             }
             ForegroundOverrideForTests = null;
+            appForeground = false;
         }
     }
 }

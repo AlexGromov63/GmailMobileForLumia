@@ -48,23 +48,33 @@ internal static class Program
         await Check("Credential restoration, rejection and empty-vault sign-out", AuthCases);
         await Check("Vault removal failures, fallback safety and draft naming", MultiAccountVaultCases);
         await Check("Exact-credential tombstones block removal-failure resurrection", CredentialTombstoneCases);
+        await Check("Durable sign-out markers and verified same-secret sign-in", SignOutDurabilityCases);
+        await Check("SMTP account binding survives an in-flight account switch", SendAccountBindingCases);
         await Check("Cold vault failure surfaces retryable UI and background status", ColdVaultFailureCases);
         await Check("Hidden cached inbox applies live changes on activation", HiddenPageInboxCases);
         await Check("Vault read failure keeps picker, switch refusal and later retry", VaultReadFailureCases);
         await Check("Unreadable secret keeps the account name until retrieval succeeds", VaultSecretReadFailureCases);
         await Check("Successful empty vault read clears snapshots and cleanup stays correct", VaultEmptyReadCases);
         await Check("Composer readiness, failure, retry and success", ComposeCases);
+        await Check("Draft decoding is all-or-nothing and never trims legacy text", ComposeDraftStoreCases);
         await Check("Mailbox selection and navigation cancellation", MailboxCases);
         await Check("Account subtitle and sign-out confirmation", AccountHeaderCases);
         await Check("Account picker, switch, add-account and fallback sign-out", AccountPickerCases);
+        await Check("Account dialog one-shot pending action and single-dialog rule", AccountDialogPendingCases);
+        await Check("Add cancel/failure keeps the in-flight mailbox load running", AddAccountInFlightLoadCases);
+        await Check("Durable sign-out failure does not cancel the in-flight load", SignOutFailureInFlightCases);
+        await Check("Queued live refresh resumes while an account error remains", AccountErrorQueuedRefreshCases);
         await Check("Mailbox UID pagination, cyclic categories and bounded cache", MailboxPagingCases);
         await Check("Category collection identity and sequential bounded prefetch", CategoryPrefetchCases);
         await Check("Category prefetch selection priority and navigation cancellation", CategoryPrefetchCancellationCases);
         await Check("Category scroll-anchor lifecycle source checks", CategoryScrollSourceCases);
         await Check("Category scroll visual-tree startup lifecycle", CategoryScrollVisualTreeCases);
+        await Check("Mailbox scroll session reset and message return", ScrollSessionCases);
+        await Check("Settings notification status uses declarative theme resources", NotificationStatusResourceCases);
         await Check("Persistent preview order, bounds, atomic recovery and account isolation", PersistentPreviewStorageCases);
         await Check("Persistent first-page cursor and stale/offline restart", PersistentPreviewPagingCases);
         await Check("First-page merge, collection identity and UIDVALIDITY replacement", PersistentPreviewMergeCases);
+        await Check("Refresh UID windows, deletions and selected-list bound", MailboxRefreshWindowCases);
         await Check("Inbox dirty coalescing, selection priority and obsolete loads", InboxReconciliationCases);
         await Check("Account fallback activation and stale mutation isolation", AccountFallbackCases);
         await Check("Scoped read persistence and deletion first-page backfill", ScopedMutationCases);
@@ -95,6 +105,7 @@ internal static class Program
         await Check("Sequential account sync after rejection and offline", SyncSequentialAccountCases);
         await Check("Overlapping sync trigger coalescing", SyncCoalescingCases);
         await Check("Active-only sync scope and account-switch discard", SyncAccountScopeCases);
+        await Check("Removed accounts cannot commit or notify after captured sync", SyncRemovalLifecycleCases);
         await Check("Cancelled sync wait preserves merged broker follow-up", SyncIndependentCoalescingCases);
         await Check("Background TimeTrigger registration, interval changes and denied access", BackgroundRegistrationCases);
         await Check("Background activation deferral, cancellation and signed-out no-op", BackgroundActivationCases);
@@ -107,6 +118,8 @@ internal static class Program
         await Check("Goal D localization, manifest and wiring source checks", GoalDSourceCases);
         await Check("Goal E CAPABILITY, IDLE events and no-IDLE fallback", GoalEIdleProtocolCases);
         await Check("Goal E DONE/re-IDLE cadence and cancellation", GoalEIdleReIdleCases);
+        await Check("Foreground startup establishes baseline before IDLE", ForegroundBaselineCases);
+        await Check("Failed foreground sync retries without another arrival", ForegroundRecoveryCases);
         await Check("Goal E live activity coalesces into one foreground sync", GoalELiveCoalescingCases);
         await Check("Goal E live activity uses the shared notification path once", GoalENotificationCases);
         await Check("Goal E app-open status fallback without IDLE capability", GoalENoIdleFallbackCases);
@@ -133,6 +146,7 @@ internal static class Program
     {
         StorageFile.FailCopyAndReplace = false;
         ApplicationDataContainer.FailWrites = false;
+        ApplicationDataContainer.FailReads = false;
         ToastNotifier.ThrowOnShow = false;
         StreamSocket.ConnectedAsync = null;
         StorageFile.BeforeOpenReadAsync = null;
@@ -144,6 +158,9 @@ internal static class Program
         StorageFolder.BeforePathAccess = null;
         PasswordVault.RetrieveAllFailure = null;
         PasswordVault.RetrievePasswordFailure = null;
+        // A held/armed dialog from an account-flow group must never leave a
+        // later ShowAsync hanging or spuriously overlapping.
+        Windows.UI.Xaml.Controls.ContentDialog.ResetShow();
         foreach (string account in new[] { Account.Key, "first@example.com", "second@example.com",
             "cache-a@example.com", "cache-b@example.com" })
             await PreviewCacheService.DeleteAccountAsync(account);
@@ -537,6 +554,14 @@ internal static class Program
             Assert(imageSpans.Count == 1 && imageSpans[0].ImageSource == "cid:logo%40mail", "Image source lost across pages");
             // Plain text must win even when the HTML representation comes first.
             Equal("plain\n", Text(Paged(Parse(Multi(Part("<b>html</b>", "text/html"), Part("plain")), chunk), 256)), "HTML-first alternative");
+            foreach (var message in new[] {
+                Multi(Part("first section"), Part("<b>second section</b>", "text/html")),
+                Multi(Part("<b>first section</b>", "text/html"), Part("second section")) })
+            {
+                string mixed = Text(Paged(Parse(message.Replace("multipart/alternative", "multipart/mixed"), chunk), 256));
+                Assert(mixed.Contains("first section") && mixed.Contains("second section"),
+                    "multipart/mixed text sections were treated as alternatives");
+            }
             string htmlOnly = Text(Paged(Parse(Multi(Part("<p>html only</p>", "text/html")), chunk), 256));
             Equal("html only\n", htmlOnly, "Single HTML alternative");
         }
@@ -727,6 +752,21 @@ internal static class Program
         }
         string sent = StreamSocket.Connections.Last().Written;
         Assert(sent.Contains("UID FETCH 4,9 ") && sent.Contains("category:social"), "Category limit or query incorrect");
+
+        // A valid SEARCH response beyond the old 1 MiB line cap still yields
+        // only the requested newest page, including UIDs split across reads.
+        var largeSearch = new StringBuilder("* SEARCH");
+        for (int uid = 1; uid <= 200000; uid++) largeSearch.Append(' ').Append(uid);
+        Assert(largeSearch.Length > 1048576, "Large SEARCH fixture did not cross the old line limit");
+        largeSearch.Append("\r\nA3 OK search\r\n");
+        Reply(Open(200000) + largeSearch + Fetch(body, 199999) + Fetch(body, 200000) + "A4 OK fetch\r\n");
+        using (var imap = new GmailImap())
+        {
+            var emails = await imap.FetchAsync(Account, "INBOX", 2, "social");
+            Equal(2, emails.Length, "Large SEARCH preview count");
+            Equal("INBOX:7:200000", emails[0].Id, "Large SEARCH newest UID");
+            Equal("INBOX:7:199999", emails[1].Id, "Large SEARCH second UID");
+        }
         Reply(Open(0)); using (var imap = new GmailImap()) Equal(0, (await imap.FetchAsync(Account, "INBOX", 25)).Length, "Empty mailbox");
     }
     private static async Task ImapMutations()
@@ -763,7 +803,47 @@ internal static class Program
         string header = sent.Substring(sent.IndexOf("Subject: ", StringComparison.Ordinal) + 9).Split(new[] { "\r\nMIME-Version" }, StringSplitOptions.None)[0];
         string decoded = string.Concat(Regex.Matches(header, @"=\?UTF-8\?B\?([^?]*)\?=").Cast<Match>().Select(m => Encoding.UTF8.GetString(Convert.FromBase64String(m.Groups[1].Value))));
         Equal(subject, decoded, "Subject encoding");
+
+        byte[] attachmentBytes = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n250 queued\r\n");
+        await GmailSmtp.SendAsync(Account, "a@example.com", "with file", "body",
+            new[] { new OutgoingAttachment("тест.bin", "application/octet-stream", attachmentBytes) });
+        string multipart = StreamSocket.Connections.Last().Written;
+        Assert(multipart.Contains("Content-Type: multipart/mixed; boundary=") &&
+            multipart.Contains("Content-Disposition: attachment; filename=") &&
+            multipart.Contains("application/octet-stream"), "Attachment multipart headers missing");
+        int attachmentHeader = multipart.IndexOf("Content-Disposition: attachment;", StringComparison.Ordinal);
+        int attachmentStart = multipart.IndexOf("\r\n\r\n", attachmentHeader, StringComparison.Ordinal) + 4;
+        int attachmentEnd = multipart.IndexOf("\r\n--gmail-mobile-", attachmentStart, StringComparison.Ordinal);
+        Assert(attachmentHeader >= 0 && attachmentStart > 3 && attachmentEnd > attachmentStart,
+            "Attachment MIME part boundaries missing");
+        string attachmentBase64 = multipart.Substring(attachmentStart, attachmentEnd - attachmentStart);
+        Assert(attachmentBase64.Split(new[] { "\r\n" }, StringSplitOptions.None).All(line => line.Length <= 76),
+            "Attachment Base64 line too long");
+        Assert(Convert.FromBase64String(attachmentBase64).SequenceEqual(attachmentBytes),
+            "Attachment bytes changed during MIME serialization");
+        Assert(Regex.IsMatch(multipart, @"\r\n--gmail-mobile-[0-9a-f]+--\r\n\.\r\n$"),
+            "Multipart closing boundary or DATA terminator missing");
+
         await Throws<ArgumentException>(() => GmailSmtp.SendAsync(Account, "bad\r\nRCPT TO:<x@example.com>", "subject", "body"));
+
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n550 refused\r\n");
+        await Throws<SmtpResponseException>(() => GmailSmtp.SendAsync(Account, "a@example.com", "subject", "body"));
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n");
+        await Throws<SmtpDeliveryUnknownException>(() => GmailSmtp.SendAsync(Account, "a@example.com", "subject", "body"));
+        Assert(StreamSocket.Connections.Last().CurrentWritten.EndsWith("\r\n.\r\n", StringComparison.Ordinal),
+            "Lost-ack fixture did not submit the final DATA terminator");
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n");
+        try
+        {
+            await GmailSmtp.SendAsync(Account, "a@example.com", "subject", "body");
+            throw new Exception("Pre-DATA EOF unexpectedly succeeded");
+        }
+        catch (SmtpDeliveryUnknownException)
+        {
+            throw new Exception("Failure before message submission was marked delivery-unknown");
+        }
+        catch (IOException) { }
     }
     private static async Task AuthCases()
     {
@@ -1271,6 +1351,113 @@ internal static class Program
         }
     }
 
+    private static async Task SignOutDurabilityCases()
+    {
+        await ResetAccounts();
+        try
+        {
+            PasswordVault.Entries.Add(new PasswordCredential(AccountStore.Resource,
+                Account.Address, Account.Password));
+            AccountStore.SetActiveAddress(Account.Address);
+            await AuthService.InitializeAsync();
+            Assert(AuthService.IsAuthenticated, "Sign-out durability fixture did not restore");
+
+            PasswordVault.RemoveFailure = entry => AccountStore.IsSameAccount(entry.UserName, Account.Address);
+            await AuthService.SignOutAsync();
+            Assert(!AuthService.IsAuthenticated, "Durable sign-out left the account active");
+            Assert(AccountStore.IsTombstoned(Account.Address, Account.Password),
+                "Failed vault deletion was not blocked by a sign-out marker");
+            Assert(!AccountStore.IsRejectedTombstoned(Account.Address, Account.Password),
+                "Ordinary sign-out incorrectly became a sticky rejection");
+            AccountStore.ReloadTombstonesForTests();
+            await AuthService.InitializeAsync();
+            Assert(!AuthService.IsAuthenticated,
+                "Remaining credential was automatically restored after sign-out");
+
+            PasswordVault.RemoveFailure = null;
+            Reply(Open());
+            Assert(await AuthService.SignInAsync(),
+                "Explicitly verified same-secret sign-in failed after ordinary sign-out");
+            Assert(AuthService.IsAuthenticated && !AccountStore.IsTombstoned(Account.Address, Account.Password),
+                "Successful sign-in did not clear the reversible marker");
+
+            // If neither vault deletion nor marker persistence can succeed, the
+            // operation must remain visibly incomplete instead of signing out now
+            // and resurrecting the credential in the next process.
+            PasswordVault.RemoveFailure = entry => AccountStore.IsSameAccount(entry.UserName, Account.Address);
+            ApplicationDataContainer.FailWrites = true;
+            Assert(!await AuthService.SignOutAsync(), "Undurable sign-out returned success");
+            Assert(AuthService.IsAuthenticated && AuthService.LastError == AppStrings.Current.CredentialStoreUnavailable,
+                "Undurable sign-out was reported as complete");
+            ApplicationDataContainer.FailWrites = false;
+            PasswordVault.RemoveFailure = null;
+
+            // A failed initial marker read is an unavailable credential store,
+            // never an empty marker set that permits automatic restoration.
+            await AuthService.SignOutAsync();
+            PasswordVault.Entries.Add(new PasswordCredential(AccountStore.Resource,
+                Account.Address, Account.Password));
+            Assert(AccountStore.AddSignOutTombstone(Account.Address, Account.Password),
+                "Could not create marker-read failure fixture");
+            ApplicationDataContainer.FailReads = true;
+            AccountStore.ReloadTombstonesForTests();
+            await AuthService.InitializeAsync();
+            Assert(!AuthService.IsAuthenticated && AuthService.CredentialStoreUnavailable,
+                "Failed tombstone read was treated as an empty marker set");
+        }
+        finally
+        {
+            ApplicationDataContainer.FailReads = false;
+            ApplicationDataContainer.FailWrites = false;
+            PasswordVault.RemoveFailure = null;
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task SendAccountBindingCases()
+    {
+        await ResetAccounts();
+        var first = new MailAccount("send-a@example.com", "aaaaaaaaaaaaaaaa");
+        var second = new MailAccount("send-b@example.com", "bbbbbbbbbbbbbbbb");
+        StreamSocket.ConnectedAsync = null;
+        try
+        {
+            PasswordVault.Entries.Add(new PasswordCredential(AccountStore.Resource, first.Address, first.Password));
+            PasswordVault.Entries.Add(new PasswordCredential(AccountStore.Resource, second.Address, second.Password));
+            AccountStore.SetActiveAddress(first.Address);
+            await AuthService.InitializeAsync();
+            long revision = EmailService.Revision;
+            bool switched = false;
+            StreamSocket.ConnectedAsync = async socket =>
+            {
+                if (switched) return;
+                switched = true;
+                Assert(await AuthService.SwitchAccountAsync(second.Address),
+                    "Could not switch account during SMTP connection");
+            };
+            Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n250 queued\r\n");
+            Assert(await EmailService.SendEmailAsync("recipient@example.com", "bound", "body"),
+                "Captured-account SMTP send failed");
+            string written = StreamSocket.Connections.Last().Written;
+            Assert(switched && written.Contains("MAIL FROM:<" + first.Address + ">") &&
+                written.Contains("From: " + first.Address) && !written.Contains(second.Address),
+                "In-flight account switch redirected the SMTP sender");
+            string auth = Regex.Match(written, @"AUTH PLAIN ([A-Za-z0-9+/=]+)").Groups[1].Value;
+            Equal("\0" + first.Address + "\0" + first.Password,
+                Encoding.UTF8.GetString(Convert.FromBase64String(auth)), "SMTP AUTH account changed");
+            Equal(revision, EmailService.Revision,
+                "Old-account send incremented the newly active account revision");
+            string source = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Services/EmailService.cs"));
+            Assert(MethodBody(source, "public static async Task<bool> SendEmailAsync(")
+                .Contains("RunAsync(account,"), "Send did not pass its captured account to RunAsync");
+        }
+        finally
+        {
+            StreamSocket.ConnectedAsync = null;
+            await ResetAccounts();
+        }
+    }
+
     private static async Task ColdVaultFailureCases()
     {
         await ResetAccounts();
@@ -1387,12 +1574,93 @@ internal static class Program
         Assert(!vm.SendCommand.CanExecute(null), "Send enabled before draft restoration");
         Assert(!await vm.SendAsync(), "Send ran before draft restoration");
         vm.IsReady = true; Assert(vm.SendCommand.CanExecute(null), "Send not enabled");
+        string attachmentPath = Path.Combine(ApplicationData.Current.TemporaryFolder.Path, "compose-attachment.bin");
+        File.WriteAllBytes(attachmentPath, new byte[] { 1, 2, 3, 4 });
+        var attachmentFile = await StorageFile.GetFileFromPathAsync(attachmentPath);
+        Assert(await vm.AddAttachmentsAsync(new[] { attachmentFile }) && vm.HasAttachments &&
+            vm.Attachments.Single().Size == 4, "Composer did not read the selected attachment");
+        Assert(!await vm.AddAttachmentsAsync(Enumerable.Repeat(attachmentFile, 5)) &&
+            vm.LastError == AppStrings.Current.AttachmentLimit && vm.Attachments.Count == 1,
+            "Composer accepted more than five attachments or partially added a rejected batch");
+        vm.RemoveAttachmentCommand.Execute(null);
+        Assert(!vm.HasAttachments, "Remove attachment did not clear the selection");
+        Assert(await vm.AddAttachmentsAsync(new[] { attachmentFile }), "Attachment could not be re-added");
         Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n550 rejected\r\n");
         Assert(!await vm.SendAsync() && !vm.IsSending && !string.IsNullOrEmpty(vm.LastError), "Send failure lost error or stayed busy");
         bool success = false; vm.SendSucceeded += () => success = true;
         Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n250 queued\r\n");
         Assert(await vm.SendAsync() && success && !vm.IsSending, "Send retry failed");
+
+        success = false;
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n");
+        Assert(!await vm.SendAsync() && !success && !vm.IsSending,
+            "Lost SMTP acknowledgement was reported as definite success or left the composer busy");
+        Assert(EmailService.LastSendMayHaveBeenAccepted &&
+            vm.LastError == AppStrings.Current.SendingOutcomeUnknown,
+            "Lost SMTP acknowledgement did not advise checking Sent before retry");
+        Equal("body", vm.Body, "Unknown send outcome discarded the draft");
+        Reply("220 ready\r\n250 hello\r\n235 accepted\r\n250 from\r\n250 to\r\n354 data\r\n550 refused\r\n");
+        Assert(!await vm.SendAsync() && !EmailService.LastSendMayHaveBeenAccepted,
+            "Explicit final SMTP rejection was marked as an uncertain delivery");
     }
+    private static async Task ComposeDraftStoreCases()
+    {
+        const string fileName = "draft-release-check.json";
+        string path = Path.Combine(ApplicationData.Current.LocalFolder.Path, fileName);
+        try
+        {
+            Assert(await ComposeDraftStore.LoadAsync(fileName, 100) == null,
+                "Missing draft did not produce an empty composer");
+            File.WriteAllText(path, "{ not json");
+            byte[] malformed = File.ReadAllBytes(path);
+            await Throws<System.Runtime.Serialization.SerializationException>(
+                () => ComposeDraftStore.LoadAsync(fileName, 100));
+            Assert(malformed.SequenceEqual(File.ReadAllBytes(path)),
+                "Malformed draft read changed the original bytes");
+
+            File.WriteAllText(path, "{\"draft_to\":\"a@example.com\"}");
+            byte[] partial = File.ReadAllBytes(path);
+            await Throws<InvalidDataException>(() => ComposeDraftStore.LoadAsync(fileName, 100));
+            Assert(partial.SequenceEqual(File.ReadAllBytes(path)),
+                "Partial draft was applied or rewritten");
+
+            string legacyBody = new string('x', 101);
+            await ComposeDraftStore.SaveAsync(fileName, new ComposeDraftContent
+            {
+                To = "a@example.com", Subject = "legacy", Body = legacyBody
+            }, 1000);
+            byte[] oversized = File.ReadAllBytes(path);
+            await Throws<InvalidDataException>(() => ComposeDraftStore.LoadAsync(fileName, 100));
+            Assert(oversized.SequenceEqual(File.ReadAllBytes(path)),
+                "Oversized legacy draft was trimmed or overwritten");
+
+            await ComposeDraftStore.SaveAsync(fileName, new ComposeDraftContent
+            {
+                To = "a@example.com", Subject = "subject", Body = new string('x', 100)
+            }, 100);
+            var restored = await ComposeDraftStore.LoadAsync(fileName, 100);
+            Equal("a@example.com", restored.To, "Draft recipient round-trip");
+            Equal("subject", restored.Subject, "Draft subject round-trip");
+            Equal(100, restored.Body.Length, "Exact-limit draft body round-trip");
+            Equal(0, Directory.GetFiles(ApplicationData.Current.LocalFolder.Path, fileName + "*.tmp").Length,
+                "Successful draft save left temporary content");
+            await ComposeDraftStore.ClearAsync(fileName);
+            Assert(!File.Exists(path), "Draft clear left the original file");
+        }
+        finally
+        {
+            foreach (string file in Directory.GetFiles(ApplicationData.Current.LocalFolder.Path, fileName + "*"))
+                File.Delete(file);
+        }
+        string page = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/ComposeEmailPage.xaml.cs"));
+        string save = MethodBody(page, "public async Task SaveDraftAsync(");
+        string clear = MethodBody(page, "private async Task ClearDraftAsync(");
+        Assert(save.Contains("_restoreFailed") && clear.Contains("_restoreFailed"),
+            "Back, suspension or send can overwrite/delete a draft after failed restore");
+        Assert(!page.Contains("Substring(0, BodyEditor.MaxLength)") &&
+            page.Contains("ComposeDraftStore.LoadAsync"), "Legacy drafts are still silently trimmed");
+    }
+
     private static async Task MailboxCases()
     {
         await SignIn();
@@ -1424,7 +1692,7 @@ internal static class Program
         var row = new Email { Id = "INBOX:7:9" }; vm.Emails.Add(row);
         int connections = StreamSocket.Connections.Count;
         Windows.UI.Xaml.Controls.ContentDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
-        vm.SignInOutCommand.Execute(null); await WaitForIdle(vm);
+        await vm.SignOutWithConfirmationAsync(); await WaitForIdle(vm);
         Assert(AuthService.IsAuthenticated && vm.Emails.Contains(row), "Cancelled sign-out changed account or mailbox");
         Assert(PasswordVault.Entries.Any(entry => entry.UserName == Account.Address), "Cancelled sign-out deleted credentials");
         var dialog = Windows.UI.Xaml.Controls.ContentDialog.LastShown;
@@ -1434,7 +1702,7 @@ internal static class Program
             dialog.Content.ToString(), "Single-account sign-out used the fallback confirmation");
         Equal(connections, StreamSocket.Connections.Count, "Cancelled sign-out requested network data");
         Windows.UI.Xaml.Controls.ContentDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
-        vm.SignInOutCommand.Execute(null); await WaitForIdle(vm);
+        await vm.SignOutWithConfirmationAsync(); await WaitForIdle(vm);
         Assert(!AuthService.IsAuthenticated && vm.Emails.Count == 0, "Confirmed sign-out did not clear account and mailbox");
         Equal(AppStrings.Current.SignInToGmail, vm.AccountSubtitle, "Signed-out subtitle retained account address");
         vm.Deactivate();
@@ -1445,20 +1713,16 @@ internal static class Program
     {
         await ResetAccounts();
         string xaml = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/MainPage.xaml"));
-        Assert(xaml.Contains("x:Name=\"AccountPicker\"") &&
-            xaml.Contains("ItemsSource=\"{Binding SavedAccounts}\"") &&
-            xaml.Contains("SelectedItem=\"{Binding SelectedAccount, Mode=TwoWay}\"") &&
-            xaml.Contains("IsEnabled=\"{Binding CanChangeAccount}\"") &&
+        string accountDialog = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/AccountDialog.xaml"));
+        Assert(xaml.Contains("Command=\"{Binding AccountCommand}\"") &&
+            xaml.Contains("Label=\"{Binding AccountButtonText}\"") &&
             xaml.Contains("AutomationProperties.Name=\"{Binding AccountSubtitle}\"") &&
-            xaml.Contains("Visibility=\"{Binding ShowAccountPicker, Converter={StaticResource BooleanVisibilityConverter}}\"") &&
-            xaml.Contains("Visibility=\"{Binding ShowSignInSubtitle, Converter={StaticResource BooleanVisibilityConverter}}\"") &&
-            xaml.Contains("Command=\"{Binding AddAccountCommand}\"") &&
-            xaml.Contains("Content=\"{Binding AddAccount, Source={StaticResource Strings}}\"") &&
-            xaml.Contains("AutomationProperties.Name=\"{Binding AddAccount, Source={StaticResource Strings}}\"") &&
+            accountDialog.Contains("x:Name=\"AccountList\"") &&
+            accountDialog.Contains("AddAccountButton_Click") && accountDialog.Contains("SignOutButton_Click") &&
             xaml.Contains("ItemsSource=\"{Binding Folders}\"") &&
             xaml.Contains("SelectedItem=\"{Binding SelectedFolder, Mode=TwoWay}\"") &&
             xaml.Contains("<Pivot"),
-            "Account picker markup is not wired to the view model");
+            "Account management markup is not wired to the view model");
         Assert(typeof(SavedAccountSummary).GetProperty("Password") == null,
             "Saved account summaries must not expose passwords");
 
@@ -1493,8 +1757,8 @@ internal static class Program
             await WaitForIdle(vm);
             var savedAccountsCollection = vm.SavedAccounts;
             var primaryCollection = vm.Categories[0].Emails;
-            Assert(vm.ShowAccountPicker && !vm.ShowSignInSubtitle && vm.CanChangeAccount &&
-                vm.AddAccountCommand.CanExecute(null), "Authenticated picker state is wrong");
+            Assert(vm.AccountButtonText == AppStrings.Current.Account && vm.AccountCommand.CanExecute(null),
+                "Authenticated account-button state is wrong");
             Equal(2, vm.SavedAccounts.Count, "Saved account list missing an account");
             Equal(first.Key, vm.SavedAccounts[0].Key, "Saved accounts are not deterministically ordered");
             Equal(second.Key, vm.SavedAccounts[1].Key, "Saved accounts are not deterministically ordered");
@@ -1510,7 +1774,7 @@ internal static class Program
             events.Clear();
             AppStrings.Current.SetLanguage("ru");
             Assert(vm.SelectedAccount.Key == first.Key && vm.SavedAccounts.Count == 2 &&
-                vm.SignInOutText == AppStrings.Current.SignOut,
+                vm.AccountButtonText == AppStrings.Current.Account,
                 "Language change did not refresh account presentation");
             Equal(languageConnections, StreamSocket.Connections.Count, "Language change requested network data");
             Equal(0, events.Count, "Language change raised AuthChanged");
@@ -1533,13 +1797,13 @@ internal static class Program
                 "No-op selection did not align to the canonical saved summary");
 
             // Switch to the second account through the picker selection. The
-            // outgoing scroll anchor is persisted first; the incoming cached
-            // page and scroll anchor are restored from its own cache.
+            // outgoing cache is flushed first; the incoming rows restore,
+            // but scroll belongs to the new account session and starts at top.
             vm.SelectedCategory.ScrollAnchorId = "INBOX:7:11";
             vm.SelectedCategory.ScrollAnchorTop = 7;
             vm.SelectedCategory.ScrollVerticalOffset = 90;
-            // Delay the network so the disk restore (cached rows + scroll
-            // anchor) deterministically lands before the network commit.
+            // Delay the network so disk row restoration deterministically
+            // lands before the network commit.
             StreamSocket.DelayMilliseconds = 80;
             Reply(PreviewPage(22));
             events.Clear();
@@ -1559,8 +1823,8 @@ internal static class Program
             Assert(vm.SavedAccounts[1].IsCurrent && !vm.SavedAccounts[0].IsCurrent,
                 "Picker current flags did not follow the switch");
             Equal("INBOX:7:22", vm.Emails.Single().Id, "Second account rows did not load");
-            Equal("INBOX:7:22", vm.SelectedCategory.ScrollAnchorId,
-                "Second account scroll state was not restored from its cache");
+            Assert(vm.SelectedCategory.ScrollAnchorId == null && vm.SelectedCategory.ScrollVerticalOffset == 0,
+                "Account switch restored stale disk scroll instead of starting at the top");
 
             // An obsolete load for the previous account, started before a
             // picker switch back, must be cancelled and rejected.
@@ -1579,8 +1843,8 @@ internal static class Program
             Equal("INBOX:7:11", vm.Emails.Single().Id, "Obsolete load replaced the new account rows");
             Assert(vm.Categories.All(category => category.Emails.All(row => row.Id != "INBOX:7:33")),
                 "Obsolete account page reached a category cache");
-            Equal("INBOX:7:11", vm.SelectedCategory.ScrollAnchorId,
-                "First account scroll state was not restored after switching back");
+            Assert(vm.SelectedCategory.ScrollAnchorId == null && vm.SelectedCategory.ScrollVerticalOffset == 0,
+                "Switching back to an account restored an old scroll session");
 
             // Cancelling Add account leaves the current mailbox untouched.
             SignInDialog.NextAddress = "third@example.com";
@@ -1588,22 +1852,23 @@ internal static class Program
             SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
             int addCancelConnections = StreamSocket.Connections.Count;
             events.Clear();
-            Assert(vm.AddAccountCommand.CanExecute(null), "Add account command disabled while authenticated");
-            vm.AddAccountCommand.Execute(null);
+            Assert(vm.AccountCommand.CanExecute(null) && AuthService.IsAuthenticated,
+                "Account management disabled while authenticated");
+            await vm.AddAccountAsync();
             await WaitForIdle(vm);
             Equal(first.Key, AuthService.Current.Key, "Cancelled add-account changed the active account");
             Equal("INBOX:7:11", vm.Emails.Single().Id, "Cancelled add-account cleared the current mailbox");
             Equal(addCancelConnections, StreamSocket.Connections.Count,
                 "Cancelled add-account requested network data");
             Equal(0, events.Count, "Cancelled add-account raised AuthChanged");
-            Equal(AppStrings.Current.SignInCancelled, vm.LastError, "Cancelled add-account error mismatch");
+            Assert(vm.LastError == null, "Cancelled add-account surfaced an error");
             Equal(2, vm.SavedAccounts.Count, "Cancelled add-account changed the saved list");
 
             // A general verification failure maps to the localized auth error,
             // not raw socket/parser text, and preserves the current account.
             SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
             int addFailureConnections = StreamSocket.Connections.Count;
-            vm.AddAccountCommand.Execute(null); // No VerifyAsync reply is queued.
+            await vm.AddAccountAsync(); // No VerifyAsync reply is queued.
             await WaitForIdle(vm);
             Equal(AppStrings.Current.SignInRejected, vm.LastError,
                 "General add-account failure leaked a non-localized exception");
@@ -1618,7 +1883,7 @@ internal static class Program
             Reply(Open());
             Reply(PreviewPage(44));
             events.Clear();
-            vm.AddAccountCommand.Execute(null);
+            await vm.AddAccountAsync();
             await WaitForIdle(vm);
             var third = new MailAccount("third@example.com", "cccccccccccccccc");
             Equal(third.Key, AuthService.Current.Key, "Add account did not activate the new account");
@@ -1637,7 +1902,7 @@ internal static class Program
                 Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
             Reply(PreviewPage(55));
             events.Clear();
-            vm.SignInOutCommand.Execute(null);
+            await vm.SignOutWithConfirmationAsync();
             await WaitForIdle(vm);
             Equal(string.Format(AppStrings.Current.Culture, AppStrings.Current.SignOutFallbackConfirmMessage, third.Address),
                 Windows.UI.Xaml.Controls.ContentDialog.LastShown.Content.ToString(),
@@ -1678,16 +1943,15 @@ internal static class Program
             Windows.UI.Xaml.Controls.ContentDialog.NextResult =
                 Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
             events.Clear();
-            vm.SignInOutCommand.Execute(null);
+            await vm.SignOutWithConfirmationAsync();
             await WaitForIdle(vm);
             Assert(!AuthService.IsAuthenticated, "Last-account sign-out stayed authenticated");
             Equal(1, events.Count, "Last-account sign-out raised the wrong number of AuthChanged events");
             Assert(events[0].CurrentAddress == null, "Last-account sign-out event reported an account");
             Equal(0, vm.SavedAccounts.Count, "Signed-out picker list was not empty");
-            Assert(vm.SelectedAccount == null && !vm.ShowAccountPicker && vm.ShowSignInSubtitle &&
-                !vm.CanChangeAccount && !vm.AddAccountCommand.CanExecute(null) &&
-                vm.SignInOutCommand.CanExecute(null),
-                "Signed-out picker/command state is wrong");
+            Assert(vm.SelectedAccount == null && !vm.CanCompose &&
+                vm.AccountButtonText == AppStrings.Current.SignIn && vm.AccountCommand.CanExecute(null),
+                "Signed-out account-button state is wrong");
             Equal(AppStrings.Current.SignInToGmail, vm.AccountSubtitle, "Signed-out subtitle mismatch");
             Equal(0, vm.Emails.Count, "Signed-out mailbox was not cleared");
             int signedOutConnections = StreamSocket.Connections.Count;
@@ -1728,6 +1992,313 @@ internal static class Program
             Windows.UI.Xaml.Controls.ContentDialog.NextResult =
                 Windows.UI.Xaml.Controls.ContentDialogResult.None;
             AppStrings.Current.SetLanguage("en");
+            await ResetAccounts();
+        }
+    }
+
+    // Blocker 1: AccountDialog captures at most one choice and the shell may
+    // only dispatch it after ShowAsync completes — UWP allows one dialog.
+    private static async Task AccountDialogPendingCases()
+    {
+        string mainPage = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/MainPage.xaml.cs"));
+        string dialogSource = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/AccountDialog.xaml.cs"));
+        Assert(!mainPage.Contains("AccountSwitchRequested") &&
+            !mainPage.Contains("AddAccountRequested") && !mainPage.Contains("SignOutRequested"),
+            "MainPage still dispatches account actions from dialog events");
+        Assert(!dialogSource.Contains("EventHandler<"), "AccountDialog still raises immediate events");
+        string showBody = MethodBody(mainPage, "private async void ShowAccountDialog(");
+        int showAwait = showBody.IndexOf("await dialog.ShowAsync()", StringComparison.Ordinal);
+        int dispatch = showBody.IndexOf("TryTakePendingAction", StringComparison.Ordinal);
+        Assert(showAwait >= 0 && dispatch > showAwait,
+            "ShowAccountDialog must dispatch the captured action after ShowAsync completes");
+        Assert(showBody.Contains("AddAccountAsync") && showBody.Contains("SignOutWithConfirmationAsync") &&
+            showBody.Contains("SelectedAccount"),
+            "ShowAccountDialog does not dispatch every captured action");
+
+        await SignIn();
+        MainPageViewModel vm = null;
+        try
+        {
+            Reply(PreviewPage(11));
+            vm = new MainPageViewModel();
+            vm.Activate();
+            await WaitForIdle(vm);
+            int connections = StreamSocket.Connections.Count;
+
+            // The substitute models UWP's one-ContentDialog rule directly.
+            Windows.UI.Xaml.Controls.ContentDialog.NextResult =
+                Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            Windows.UI.Xaml.Controls.ContentDialog.HoldNextShow();
+            var held = new Windows.UI.Xaml.Controls.ContentDialog().ShowAsync();
+            Assert(!held.IsCompleted, "Held dialog completed synchronously");
+            await Throws<InvalidOperationException>(() =>
+                new Windows.UI.Xaml.Controls.ContentDialog().ShowAsync());
+            Windows.UI.Xaml.Controls.ContentDialog.ReleaseShow();
+            Equal(Windows.UI.Xaml.Controls.ContentDialogResult.None, await held,
+                "Held dialog did not complete with the released result");
+            Windows.UI.Xaml.Controls.ContentDialog.ResetShow();
+
+            // One-shot pending capture: the first tap wins, rapid repeat taps
+            // are ignored, and taking the action exactly once leaves None.
+            var dialog = new AccountDialog(vm.SavedAccounts, vm);
+            dialog.SimulateAccountTap(vm.SavedAccounts[0]);
+            dialog.SimulateAccountTap(vm.SavedAccounts[0]);
+            dialog.SimulateAddTap();
+            dialog.SimulateSignOutTap();
+            Assert(dialog.TryTakePendingAction(out var action, out var account) &&
+                action == AccountDialog.PendingAction.Switch &&
+                ReferenceEquals(account, vm.SavedAccounts[0]),
+                "Rapid taps did not keep exactly the first captured switch action");
+            Assert(!dialog.TryTakePendingAction(out action, out account) &&
+                action == AccountDialog.PendingAction.None && account == null,
+                "Pending action was not one-shot");
+            // Cancel/Close records nothing: ShowAsync completes without a tap.
+            var cancelled = new AccountDialog(vm.SavedAccounts, vm);
+            Assert(!cancelled.TryTakePendingAction(out action, out account),
+                "A closed dialog without a tap dispatched an action");
+
+            // Rapid Add/SignOut taps while the dialog closes yield exactly one
+            // subsequent dialog, dispatched only after ShowAsync completed.
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            var closing = new AccountDialog(vm.SavedAccounts, vm);
+            Windows.UI.Xaml.Controls.ContentDialog.HoldNextShow();
+            var showTask = closing.ShowAsync(); // the shell awaits this first
+            closing.SimulateAddTap();
+            closing.SimulateAddTap();
+            closing.SimulateSignOutTap();
+            Windows.UI.Xaml.Controls.ContentDialog.ReleaseShow();
+            Equal(Windows.UI.Xaml.Controls.ContentDialogResult.None, await showTask,
+                "Closing dialog did not complete after Hide");
+            Assert(closing.TryTakePendingAction(out action, out account) &&
+                action == AccountDialog.PendingAction.Add && account == null,
+                "Rapid Add/SignOut taps did not keep the Add action");
+            Assert(!closing.TryTakePendingAction(out _, out _), "Add action was taken twice");
+            int signIns = SignInDialog.ShowCount;
+            Windows.UI.Xaml.Controls.ContentDialog.HoldNextShow();
+            Task add = vm.AddAccountAsync(); // mirrors the shell dispatching once
+            Assert(SignInDialog.ShowCount == signIns + 1,
+                "One captured Add action opened a different number of sign-in dialogs");
+            Windows.UI.Xaml.Controls.ContentDialog.ReleaseShow();
+            await add;
+            Equal(0, StreamSocket.Replies.Count, "Add dispatch used unexpected network data");
+            Assert(AuthService.IsAuthenticated && vm.LastError == null,
+                "Cancelled add dispatch changed the account or surfaced an error");
+            Assert(vm.SavedAccounts.Count == 1 && vm.Emails.Count == 1,
+                "Cancelled add dispatch changed the picker or mailbox");
+            // A captured SignOut dispatches the confirmation exactly once.
+            var signOutDialog = new AccountDialog(vm.SavedAccounts, vm);
+            signOutDialog.SimulateSignOutTap();
+            signOutDialog.SimulateSignOutTap();
+            Windows.UI.Xaml.Controls.ContentDialog.NextResult =
+                Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            await vm.SignOutWithConfirmationAsync();
+            await WaitForIdle(vm);
+            Assert(AuthService.IsAuthenticated && vm.SavedAccounts.Count == 1,
+                "Cancelled sign-out dispatch changed the account");
+            Assert(connections == StreamSocket.Connections.Count,
+                "Pending-action dispatches requested network data");
+        }
+        finally
+        {
+            vm?.Deactivate();
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            Windows.UI.Xaml.Controls.ContentDialog.NextResult =
+                Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            Windows.UI.Xaml.Controls.ContentDialog.ResetShow();
+            await ResetAccounts();
+        }
+    }
+
+    // Blocker 2 (add): an in-flight current-account load is not cancelled by
+    // Add Account; cancel/failure lets it finish with its rows preserved.
+    private static async Task AddAccountInFlightLoadCases()
+    {
+        await SignIn();
+        MainPageViewModel vm = null;
+        try
+        {
+            Reply(PreviewPage(11));
+            vm = new MainPageViewModel();
+            vm.Activate();
+            await WaitForIdle(vm);
+            Assert(vm.Emails.Single().Id == "INBOX:7:11", "Add in-flight fixture did not load");
+
+            // Cancelled add during an in-flight load: the load keeps running.
+            // The hook parks the load mid-flight after it owns its reply, so
+            // no wall-clock timing can reorder the fixtures.
+            var release = new TaskCompletionSource<bool>();
+            StreamSocket.ConnectedAsync = socket => release.Task;
+            Reply(PreviewPage(12));
+            Task load = vm.LoadEmailsAsync();
+            Assert(vm.IsLoading, "In-flight load fixture did not start");
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            await vm.AddAccountAsync();
+            Assert(vm.IsLoading, "Cancelled add-account cancelled the in-flight load");
+            Assert(AuthService.IsAuthenticated && vm.LastError == null,
+                "Cancelled add-account changed the account or surfaced an error");
+            release.SetResult(true);
+            StreamSocket.ConnectedAsync = null;
+            await load;
+            await WaitForIdle(vm);
+            Equal("INBOX:7:12", vm.Emails.Single().Id,
+                "In-flight load did not finish with its rows after a cancelled add");
+            Assert(0 == StreamSocket.Replies.Count, "Cancelled add-account wasted the queued page");
+
+            // Failed add during an in-flight load: rows land, the localized
+            // account error stays visible until a later successful refresh.
+            var release2 = new TaskCompletionSource<bool>();
+            StreamSocket.ConnectedAsync = socket => release2.Task;
+            Reply(PreviewPage(13));
+            Task load2 = vm.LoadEmailsAsync();
+            Assert(vm.IsLoading, "In-flight load fixture did not start");
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            await vm.AddAccountAsync(); // verification finds no reply: fails
+            Assert(AuthService.IsAuthenticated && vm.SavedAccounts.Count == 1,
+                "Failed add-account changed the account or picker");
+            Assert(vm.IsLoading, "Failed add-account cancelled the in-flight load");
+            release2.SetResult(true);
+            StreamSocket.ConnectedAsync = null;
+            await load2;
+            await WaitForIdle(vm);
+            Equal("INBOX:7:13", vm.Emails.Single().Id,
+                "In-flight load did not finish with its rows after a failed add");
+            Equal(AppStrings.Current.SignInRejected, vm.LastError,
+                "Account error did not survive the in-flight load completing");
+            int refreshed = StreamSocket.Connections.Count;
+            Reply(PreviewPage(13));
+            await vm.LoadEmailsAsync();
+            await WaitForIdle(vm);
+            Assert(StreamSocket.Connections.Count > refreshed,
+                "The later successful refresh did not use the network");
+            Assert(vm.LastError == null,
+                "A later successful user refresh did not clear the account error");
+        }
+        finally
+        {
+            vm?.Deactivate();
+            StreamSocket.ConnectedAsync = null;
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            await ResetAccounts();
+        }
+    }
+
+    // Blocker 2 (sign-out): a durable-marker failure must not cancel the
+    // in-flight load and its localized error survives the load completing.
+    private static async Task SignOutFailureInFlightCases()
+    {
+        await SignIn();
+        MainPageViewModel vm = null;
+        try
+        {
+            Reply(PreviewPage(11));
+            vm = new MainPageViewModel();
+            vm.Activate();
+            await WaitForIdle(vm);
+            Assert(vm.Emails.Single().Id == "INBOX:7:11", "Sign-out fixture did not load");
+
+            // Park the load mid-flight after it owns its reply: a durable
+            // sign-out failure must leave it running to a normal completion.
+            var release = new TaskCompletionSource<bool>();
+            StreamSocket.ConnectedAsync = socket => release.Task;
+            Reply(PreviewPage(12));
+            Task load = vm.LoadEmailsAsync();
+            Assert(vm.IsLoading, "In-flight load fixture did not start");
+            Windows.UI.Xaml.Controls.ContentDialog.NextResult =
+                Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            PasswordVault.RemoveFailure = entry =>
+                AccountStore.IsSameAccount(entry.UserName, Account.Address);
+            ApplicationDataContainer.FailWrites = true;
+            await vm.SignOutWithConfirmationAsync();
+            Assert(AuthService.IsAuthenticated && AuthService.Current.Key == Account.Key,
+                "Durable sign-out failure changed the active account");
+            Assert(vm.IsLoading, "Durable sign-out failure cancelled the in-flight load");
+            Equal(AppStrings.Current.CredentialStoreUnavailable, vm.LastError,
+                "Durable sign-out failure did not surface the localized error");
+            PasswordVault.RemoveFailure = null;
+            ApplicationDataContainer.FailWrites = false;
+            release.SetResult(true);
+            StreamSocket.ConnectedAsync = null;
+            await load;
+            await WaitForIdle(vm);
+            Equal("INBOX:7:12", vm.Emails.Single().Id,
+                "In-flight load did not finish with its rows after the sign-out failure");
+            Equal(AppStrings.Current.CredentialStoreUnavailable, vm.LastError,
+                "Account error did not survive the in-flight load completing");
+            int refreshed = StreamSocket.Connections.Count;
+            Reply(PreviewPage(12));
+            await vm.LoadEmailsAsync();
+            await WaitForIdle(vm);
+            Assert(StreamSocket.Connections.Count > refreshed,
+                "The later successful refresh did not use the network");
+            Assert(vm.LastError == null,
+                "A later successful user refresh did not clear the account error");
+        }
+        finally
+        {
+            vm?.Deactivate();
+            StreamSocket.ConnectedAsync = null;
+            PasswordVault.RemoveFailure = null;
+            ApplicationDataContainer.FailWrites = false;
+            Windows.UI.Xaml.Controls.ContentDialog.NextResult =
+                Windows.UI.Xaml.Controls.ContentDialogResult.None;
+            await ResetAccounts();
+        }
+    }
+
+    // Blocker 2 (decoupling): pending live work resumes on the active page
+    // while the account error remains visible until a successful refresh.
+    private static async Task AccountErrorQueuedRefreshCases()
+    {
+        await SignIn();
+        MainPageViewModel vm = null;
+        try
+        {
+            Reply(PreviewPage(11));
+            vm = new MainPageViewModel();
+            vm.Activate();
+            await WaitForIdle(vm);
+            Assert(vm.Emails.Single().Id == "INBOX:7:11", "Queued-refresh fixture did not load");
+
+            // The in-flight load is parked mid-flight (it owns its reply) when
+            // the add flow suspends on its dialog; the live inbox event then
+            // coalesces into a queued reload that must still run afterwards.
+            var release = new TaskCompletionSource<bool>();
+            StreamSocket.ConnectedAsync = socket => release.Task;
+            Reply(PreviewPage(12));
+            Task load = vm.LoadEmailsAsync();
+            Assert(vm.IsLoading, "In-flight load fixture did not start");
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            Windows.UI.Xaml.Controls.ContentDialog.HoldNextShow();
+            Task add = vm.AddAccountAsync(); // suspends on the held sign-in dialog
+            vm.MarkInboxCategoriesDirty();
+            Assert(vm.IsLoading && !add.IsCompleted, "Queued-refresh fixture lost its window");
+            Windows.UI.Xaml.Controls.ContentDialog.ReleaseShow();
+            await add; // verification finds no reply: the add fails
+            Equal(AppStrings.Current.SignInRejected, vm.LastError,
+                "Failed add-account did not surface the localized error");
+            Assert(vm.IsLoading, "Queued refresh was cancelled with the operation");
+            Reply(PreviewPage(12)); // page for the coalesced reload
+            release.SetResult(true);
+            StreamSocket.ConnectedAsync = null;
+            await load;
+            Equal("INBOX:7:12", vm.Emails.Single().Id,
+                "In-flight load did not finish with its rows");
+            Equal(AppStrings.Current.SignInRejected, vm.LastError,
+                "Account error did not survive the in-flight load completing");
+            await WaitForIdle(vm);
+            Equal("INBOX:7:12", vm.Emails.Single().Id,
+                "The queued live refresh did not reload the same mailbox");
+            Assert(vm.LastError == null,
+                "The queued live refresh did not resolve the account error after success");
+            Assert(0 == StreamSocket.Replies.Count,
+                "The queued live refresh did not consume its network page");
+        }
+        finally
+        {
+            vm?.Deactivate();
+            StreamSocket.ConnectedAsync = null;
+            SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            Windows.UI.Xaml.Controls.ContentDialog.ResetShow();
             await ResetAccounts();
         }
     }
@@ -2125,6 +2696,79 @@ internal static class Program
         vm.Deactivate();
     }
 
+    private static async Task MailboxRefreshWindowCases()
+    {
+        await SignIn();
+        MainPageViewModel vm = null;
+        try
+        {
+            // Two loaded pages followed by a burst larger than one page. The
+            // disjoint old cursor must not skip UIDs 51..80.
+            Reply(PreviewPage(Enumerable.Range(1, 50), Enumerable.Range(26, 25), 50));
+            vm = new MainPageViewModel(); vm.Activate(); await WaitForIdle(vm);
+            Reply(PreviewPage(Enumerable.Range(1, 25), Enumerable.Range(1, 25), 50));
+            await vm.LoadMoreAsync();
+            Equal(50, vm.Emails.Count, "Gap fixture did not load two pages");
+            Reply(PreviewPage(new[] { 80 }.Concat(Enumerable.Range(81, 25)), Enumerable.Range(81, 25), 105));
+            await vm.LoadEmailsAsync();
+            Equal(25, vm.Emails.Count, "Disjoint refresh retained a false continuous window");
+            Equal("INBOX:7:81", vm.Emails.Last().Id, "Gap refresh kept the old continuation");
+            Assert(vm.HasMore, "Gap refresh disabled Load more");
+            Reply(PreviewPage(Enumerable.Range(56, 25), Enumerable.Range(56, 25), 105));
+            await vm.LoadMoreAsync();
+            Equal(50, vm.Emails.Count, "Gap continuation did not fetch older mail");
+            Assert(vm.Emails.Any(row => row.Id == "INBOX:7:56"),
+                "Intervening mail remained unreachable after the burst");
+            vm.Deactivate();
+
+            // A missing UID inside an overlapping authoritative window is a
+            // deletion, not a row to preserve from older session pages.
+            await ResetAccounts(); await SignIn();
+            Reply(PreviewPage(Enumerable.Range(1, 50), Enumerable.Range(26, 25), 50));
+            vm = new MainPageViewModel(); vm.Activate(); await WaitForIdle(vm);
+            Reply(PreviewPage(Enumerable.Range(1, 25), Enumerable.Range(1, 25), 50));
+            await vm.LoadMoreAsync();
+            var searchWithLookahead = Enumerable.Range(1, 51).Where(uid => uid != 40);
+            Reply(PreviewPage(searchWithLookahead, Enumerable.Range(26, 26).Where(uid => uid != 40), 51));
+            await vm.LoadEmailsAsync();
+            Equal(50, vm.Emails.Count, "Overlapping refresh duplicated or retained a server-deleted cached row");
+            Assert(!vm.Emails.Any(row => row.Id == "INBOX:7:40") &&
+                vm.Emails.Any(row => row.Id == "INBOX:7:50") && vm.Emails.Any(row => row.Id == "INBOX:7:1"),
+                "Authoritative deletion or older-page preservation was incorrect");
+            vm.Deactivate();
+
+            // At the selected-list bound, refresh discards the older tail with a
+            // safe cursor; append instead sheds visited newest rows and advances.
+            await ResetAccounts(); await SignIn();
+            Reply(PreviewPage(Enumerable.Range(1, 100), Enumerable.Range(76, 25), 100));
+            vm = new MainPageViewModel(); vm.Activate(); await WaitForIdle(vm);
+            Reply(PreviewPage(Enumerable.Range(1, 75), Enumerable.Range(51, 25), 100));
+            await vm.LoadMoreAsync();
+            Reply(PreviewPage(Enumerable.Range(1, 50), Enumerable.Range(26, 25), 100));
+            await vm.LoadMoreAsync();
+            Reply(PreviewPage(Enumerable.Range(1, 25), Enumerable.Range(1, 25), 100));
+            await vm.LoadMoreAsync();
+            Equal(100, vm.Emails.Count, "Bound fixture did not load four pages");
+            Reply(PreviewPage(Enumerable.Range(1, 125), Enumerable.Range(101, 25), 125));
+            await vm.LoadEmailsAsync();
+            Equal(100, vm.Emails.Count, "Refresh exceeded the selected-list bound");
+            Equal("INBOX:7:26", vm.Emails.Last().Id, "Refresh retained an unsafe deep cursor");
+            Assert(vm.HasMore, "Trimmed refresh did not leave older mail reachable");
+            Reply(PreviewPage(Enumerable.Range(1, 25), Enumerable.Range(1, 25), 125));
+            await vm.LoadMoreAsync();
+            Equal(100, vm.Emails.Count, "Append exceeded the selected-list bound");
+            Equal("INBOX:7:100", vm.Emails.First().Id, "Append discarded the wrong window");
+            Equal("INBOX:7:1", vm.Emails.Last().Id, "Append repeated instead of advancing to older mail");
+            Assert(!vm.HasMore, "Fully paged bound list still offers Load more");
+            vm.Deactivate();
+        }
+        finally
+        {
+            vm?.Deactivate();
+            await ResetAccounts();
+        }
+    }
+
     private static async Task InboxReconciliationCases()
     {
         await SignIn();
@@ -2368,7 +3012,8 @@ internal static class Program
         Reply(PreviewPage(23).Replace("[UIDVALIDITY 7]", "[UIDVALIDITY 8]"));
         Reply(PreviewPage(24).Replace("[UIDVALIDITY 7]", "[UIDVALIDITY 8]"));
         vm.MarkInboxCategoriesDirty();
-        await WaitForIdle(vm);
+        await WaitUntil(() => StreamSocket.Connections.Count >= start + 7 && !vm.IsLoading,
+            "all categories reconciled after UIDVALIDITY reset");
         var requests = StreamSocket.Connections.Skip(start).ToArray();
         Equal(7, requests.Length, "Cross-category reset did not perform selected-first reconciliation");
         string[] order = { "primary", "social", "primary", "social", "promotions", "updates", "forums" };
@@ -2550,10 +3195,8 @@ internal static class Program
         StorageFile.BeforeOpenReadAsync = null;
         Equal(1, maxReads, "Category disk reads were not strictly sequential");
         Equal("INBOX:7:99", vm.Emails.Single().Id, "Late restore overwrote the network generation");
-        Equal("INBOX:7:99", vm.SelectedCategory.ScrollAnchorId,
-            "Late valid disk scroll metadata was discarded with the stale row payload");
-        Equal(12d, vm.SelectedCategory.ScrollAnchorTop, "Late scroll anchor top was not restored");
-        Equal(345d, vm.SelectedCategory.ScrollVerticalOffset, "Late scroll offset was not restored");
+        Assert(vm.SelectedCategory.ScrollAnchorId == null, "Disk restore revived an old scroll session");
+        Equal(0d, vm.SelectedCategory.ScrollVerticalOffset, "Disk restore changed session offset");
         Assert(ReferenceEquals(stableCollection, vm.Emails), "Late scroll restore replaced collection identity");
         vm.Deactivate();
 
@@ -2599,7 +3242,9 @@ internal static class Program
         await vm.LoadMoreAsync();
         Assert(StreamSocket.Connections.Last().Written.Contains("UID SEARCH UID 1:100"),
             "Deactivate retained a cursor beyond the trimmed session rows");
-        Equal(125, vm.Emails.Count, "Trimmed continuation did not append the correct older rows");
+        Equal(100, vm.Emails.Count, "Trimmed continuation exceeded the selected bound");
+        Equal("INBOX:7:175", vm.Emails.First().Id, "Trimmed continuation discarded the wrong rows");
+        Equal("INBOX:7:76", vm.Emails.Last().Id, "Trimmed continuation did not advance to older rows");
         vm.Deactivate();
     }
 
@@ -2623,7 +3268,9 @@ internal static class Program
         await vm.LoadMoreAsync();
         Assert(StreamSocket.Connections.Last().Written.Contains("UID SEARCH UID 1:100"),
             "Non-INBOX cursor did not move to the retained 100th row");
-        Equal(125, vm.Emails.Count, "Non-INBOX continuation appended the wrong page");
+        Equal(100, vm.Emails.Count, "Non-INBOX continuation exceeded the selected bound");
+        Equal("SENT:7:175", vm.Emails.First().Id, "Non-INBOX continuation discarded the wrong rows");
+        Equal("SENT:7:76", vm.Emails.Last().Id, "Non-INBOX continuation did not advance to older rows");
         vm.Deactivate();
     }
 
@@ -2747,6 +3394,41 @@ internal static class Program
             await document.DeleteAsync();
             await ResetAccounts();
         }
+    }
+
+    private static async Task ScrollSessionCases()
+    {
+        await SignIn();
+        Reply(PreviewPage(10));
+        var vm = new MainPageViewModel();
+        vm.Activate(); await WaitForIdle(vm);
+        vm.SelectedCategory.ScrollAnchorId = "INBOX:7:10";
+        vm.SelectedCategory.ScrollVerticalOffset = 100;
+        int version = vm.ScrollContextVersion;
+        vm.Deactivate(); vm.Activate();
+        Equal(version, vm.ScrollContextVersion, "Reader return reset scroll context");
+        Equal("INBOX:7:10", vm.SelectedCategory.ScrollAnchorId, "Reader return lost anchor");
+        Reply(PreviewPage(10));
+        vm.RefreshCommand.Execute(null); await WaitForIdle(vm);
+        Assert(vm.ScrollContextVersion > version && vm.SelectedCategory.ScrollAnchorId == null,
+            "Explicit refresh did not reset scroll");
+        vm.Deactivate();
+    }
+
+    private static Task NotificationStatusResourceCases()
+    {
+        string root = Path.Combine(Root(), "src/UwpApp/Views");
+        string source = File.ReadAllText(Path.Combine(root, "SettingsPage.xaml.cs"));
+        Assert(!source.Contains("Resources["), "Notification status still indexes page-only resources");
+        var xaml = XDocument.Load(Path.Combine(root, "SettingsPage.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var error = xaml.Descendants().Single(e => (string)e.Attribute(x + "Name") == "TestNotificationErrorText");
+        Equal("{ThemeResource AppErrorTextBrush}", (string)error.Attribute("Foreground"), "Error status lost theme resolution");
+        MailNotificationService.SetAppForeground(true);
+        Assert(MailNotificationService.IsAppForeground(), "Captured visible state missing");
+        MailNotificationService.SetAppForeground(false);
+        Assert(!MailNotificationService.IsAppForeground(), "Captured hidden state missing");
+        return Task.CompletedTask;
     }
 
     private static Task CategoryScrollSourceCases()
@@ -2884,6 +3566,21 @@ internal static class Program
     private static async Task ReaderCases()
     {
         await SignIn();
+        int accountConnections = StreamSocket.Connections.Count;
+        await Throws<MessageAccountChangedException>(() =>
+        {
+            EmailService.BeginDocumentLoad("INBOX:7:9", "wrong-account@example.com");
+            return Task.CompletedTask;
+        });
+        Equal(accountConnections, StreamSocket.Connections.Count,
+            "Wrong-account reader reached the network before identity validation");
+        string detailSource = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/ViewModels/EmailDetailViewModel.cs"));
+        foreach (string signature in new[] { "private async Task SaveAsync(", "private async Task OpenAttachmentAsync(" })
+        {
+            string operation = MethodBody(detailSource, signature);
+            Assert(!operation.Contains("ConfigureAwait(false)") && operation.Contains("IsFileSessionCurrent(session)"),
+                "Attachment operation lost UI affinity or session revalidation: " + signature);
+        }
         string body = Part(new string('x', MessageDocument.PageChars + 100));
         var email = new Email { Id = "INBOX:7:9", Body = "preview", IsRead = true };
         var vm = new EmailDetailViewModel();
@@ -2911,6 +3608,10 @@ internal static class Program
         vm.NextPageCommand.Execute(null);
         await Until(() => changes == 3);
         Assert(SpanText(vm.BodyLines) == new string('x', MessageDocument.PageChars + 100 - 8192), "Reader revisit second page");
+        await vm.ReturnToTopAsync();
+        Equal(4, changes, "Return to top did not notify the scroll host");
+        Equal(MessageDocument.PageChars, vm.PageBody.Length, "Return to top did not load the first page");
+        Assert(!vm.PreviousPageCommand.CanExecute(null), "Return to top retained the old page index");
         await vm.CloseAsync();
         Assert(!vm.SaveOriginalCommand.CanExecute(null) && !vm.RetryCommand.CanExecute(null), "Closed reader commands enabled");
 
@@ -3003,6 +3704,15 @@ internal static class Program
                 Equal(progressivePath, progressiveVm.HtmlSourcePath, "Final HTML path changed unexpectedly");
                 Assert(progressiveVm.MarkHtmlReady() && progressiveVm.UseHtml,
                     "Same-path final readiness race cleared the selected HTML representation");
+                progressiveVm.UseTextFallback();
+                progressiveVm.UseTextFallback();
+                Assert(progressiveVm.CanRestoreHtml && !progressiveVm.UseHtml, "Readable mode lost the original document");
+                int beforeRestore = StreamSocket.Connections.Count;
+                progressiveVm.RestoreHtmlView();
+                Equal(progressivePath, progressiveVm.HtmlSourcePath, "Original view did not reuse the existing document");
+                Assert(!progressiveVm.CanRestoreHtml && progressiveVm.MarkHtmlReady() && progressiveVm.UseHtml,
+                    "Original view did not become available without reopening the message");
+                Equal(beforeRestore, StreamSocket.Connections.Count, "Mode switch downloaded the message again");
             }
         }
         finally { await progressiveVm.CloseAsync(); }
@@ -3050,7 +3760,7 @@ internal static class Program
         string detailVm = File.ReadAllText(Path.Combine(appRoot, "ViewModels/EmailDetailViewModel.cs"));
         string pageSource = File.ReadAllText(Path.Combine(appRoot, "Views/EmailDetailPage.xaml.cs"));
         string presenterSource = File.ReadAllText(Path.Combine(appRoot, "Views/EmailHtmlPresenter.cs"));
-        int beginLoad = detailVm.IndexOf("BeginDocumentLoad(SelectedEmail.Id)", StringComparison.Ordinal);
+        int beginLoad = detailVm.IndexOf("BeginDocumentLoad(SelectedEmail.Id", StringComparison.Ordinal);
         int bindSession = detailVm.IndexOf("documentSession = load;", beginLoad, StringComparison.Ordinal);
         int createProgress = detailVm.IndexOf("new Progress<ReaderProgress>", beginLoad, StringComparison.Ordinal);
         Assert(beginLoad >= 0 && bindSession > beginLoad && createProgress > bindSession,
@@ -3300,6 +4010,15 @@ internal static class Program
             "<a href='https://example.com/open'><img class='logo' src='cid:logo%40mail' width='32' height='16' style='display:inline-block' alt='Logo'></a>" +
             "<img src='https://example.com/banner.png' width='280' height='70'></td></tr></table></body></html>";
         string safe = HtmlEmailDocument.Build(authored);
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            await Throws<OperationCanceledException>(() =>
+            {
+                HtmlEmailDocument.Build(new string('<', 100000) + "div>", canceled.Token);
+                return Task.CompletedTask;
+            });
+        }
         Equal(1, Regex.Matches(safe, "<html(?:>| )").Count, "Nested HTML documents");
         Equal(1, Regex.Matches(safe, "<head>").Count, "Nested heads");
         Equal(1, Regex.Matches(safe, "<body(?:>| )").Count, "Nested bodies");
@@ -4286,6 +5005,32 @@ internal static class Program
         var handle = await MessageCacheService.TryGetCachedAsync(Account.Key, "INBOX:7:200");
         Assert(handle != null, "Initial message was not cached");
         string orphanPath = Path.Combine(ApplicationData.Current.LocalCacheFolder.Path, handle.RawFileName);
+        Equal(0, Directory.GetFiles(ApplicationData.Current.LocalCacheFolder.Path, "message-index-v1.json*.tmp").Length,
+            "Successful index replacement left private temporary metadata");
+        Equal(0, Directory.GetFiles(ApplicationData.Current.LocalCacheFolder.Path, "msg-v1-write-*.tmp").Length,
+            "Successful raw replacement left a temporary message original");
+
+        // A transient index read failure is not corruption: no pending-delete
+        // rebuild may remove this or any other account's offline originals.
+        byte[] readableIndex = File.ReadAllBytes(Path.Combine(
+            ApplicationData.Current.LocalCacheFolder.Path, "message-index-v1.json"));
+        try
+        {
+            StorageFile.BeforeOpenReadAsync = file =>
+            {
+                if (file.Name == "message-index-v1.json")
+                    throw new IOException("Simulated transient index read failure");
+                return Task.CompletedTask;
+            };
+            await Throws<IOException>(() => MessageCacheService.TryGetCachedAsync(Account.Key, "INBOX:7:200"));
+        }
+        finally { StorageFile.BeforeOpenReadAsync = null; }
+        Assert(File.Exists(orphanPath), "Transient index I/O deleted a cached original");
+        Assert(readableIndex.SequenceEqual(File.ReadAllBytes(Path.Combine(
+            ApplicationData.Current.LocalCacheFolder.Path, "message-index-v1.json"))),
+            "Transient index I/O rewrote the durable index");
+        Assert(await MessageCacheService.TryGetCachedAsync(Account.Key, "INBOX:7:200") != null,
+            "Cache did not recover after transient index I/O");
 
         // A destroyed index rebuilds empty and removes unrecoverable raw files.
         // It must not pretend the unindexed original is still a valid cache hit.
@@ -4877,6 +5622,19 @@ internal static class Program
             Assert(!StreamSocket.Connections.Last().Written.Contains("UID SEARCH"),
                 "Reset must not scan the old mailbox");
 
+            // A persisted cursor at/above UIDNEXT is also a reset decision from
+            // GmailImap. MailSyncService must consume it rather than repeatedly
+            // searching from the impossible high-water mark.
+            Reply(Open(1) + StatusLine(0, 10, 9));
+            var cursorReset = await MailSyncService.RequestAsync(MailSyncTrigger.Foreground, CancellationToken.None);
+            Assert(cursorReset.Results[0].IsBaseline && cursorReset.Results[0].IsSuccess,
+                "Invalid high-water cursor did not become a successful baseline");
+            Equal(9L, SyncStateStore.Load(key).HighWaterUid, "Invalid cursor was not reset");
+            Equal(9L, SyncStateStore.Load(key).LastNotifiedUid,
+                "Cursor reset retained the old notification floor");
+            Assert(!StreamSocket.Connections.Last().Written.Contains("UID SEARCH"),
+                "Invalid cursor recovery searched from the stale high-water mark");
+
             // No stored state value may contain the account secret.
             foreach (var pair in ApplicationData.Current.LocalSettings.Values)
             {
@@ -4919,7 +5677,7 @@ internal static class Program
             Equal(active.Key, run.Results[0].AccountKey, "Active account first");
             Equal(offline.Key, run.Results[1].AccountKey, "Remaining accounts in address order");
             Equal(healthy.Key, run.Results[2].AccountKey, "Last saved account");
-            Assert(run.Results[0].IsRejected && !run.Results[0].IsSuccess, "Rejected account reported");
+            Assert(run.Results[0].IsRejected && !run.Results[0].IsSuccess, "Rejected account reported: " + run.Results[0].Error);
             Assert(run.Results[1].IsRecoverable && !run.Results[1].IsSuccess, "Offline account recoverable");
             Assert(run.Results[2].IsSuccess && run.Results[2].IsBaseline, "Later account continues after failures");
             Assert(!SyncStateStore.Load(active.Key).IsBaselineInitialized, "Rejected state not advanced");
@@ -5036,6 +5794,48 @@ internal static class Program
             StreamSocket.DelayMilliseconds = 0;
             SyncStateStore.Clear(active.Key);
             SyncStateStore.Clear(other.Key);
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task SyncRemovalLifecycleCases()
+    {
+        await GoalDAddAccounts("remove-sync-a@example.com", "remove-sync-b@example.com");
+        const string first = "remove-sync-a@example.com";
+        const string second = "remove-sync-b@example.com";
+        GoalDResetStores(first, second);
+        GoalDSaveBaseline(first, 1);
+        GoalDSaveBaseline(second, 1);
+        MailNotificationService.EnsureSubscribed();
+        try
+        {
+            bool removed = false;
+            StreamSocket.ConnectedAsync = async socket =>
+            {
+                if (removed) return;
+                removed = true;
+                Assert(await AuthService.RemoveSavedAccountAsync(first),
+                    "Could not remove the captured sync account");
+            };
+            Reply(Open(1) + StatusLine(1, 101) + "* SEARCH 100\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Removed <removed@example.com>", "Must not publish"), 100) + "A5 OK fetch\r\n");
+            Reply(Open(1) + StatusLine(0, 101) + "* SEARCH\r\nA4 OK search\r\n");
+            var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                MailSyncScope.AllAccounts, null, CancellationToken.None);
+            Assert(removed, "Sync removal fixture did not run");
+            Assert(run.ResultFor(first) == null && run.ResultFor(second) != null,
+                "Removed account committed a result or blocked the remaining account");
+            Assert(!SyncStateStore.Load(first).IsBaselineInitialized,
+                "Captured sync restored state after account removal purge");
+            Assert(!ToastNotifier.Shown.Any(toast => toast.Group == MailNotificationService.GetGroup(first)),
+                "Captured sync published a toast after account removal");
+            Assert(!NotificationLaunchStore.TryGet(first, "INBOX:7:100", out NotificationLaunchRecord record),
+                "Captured sync restored launch metadata after account removal");
+        }
+        finally
+        {
+            StreamSocket.ConnectedAsync = null;
+            GoalDResetStores(first, second);
             await ResetAccounts();
         }
     }
@@ -5325,18 +6125,24 @@ internal static class Program
             Assert(BackgroundSyncService.LastRun.Sync.Results[0].IsBaseline, "Background baseline");
             Equal(0, notifications, "Background runs must not notify the visible page");
 
-            // Task cancellation is linked and still completes the deferral.
+            // Task cancellation is linked and still completes the deferral. The
+            // scripted read has no reply and can finish only if cancellation also
+            // reaches the underlying background-only IMAP operation.
             var canceled = new FakeBackgroundTask();
+            var blockedRead = GoalEScript("");
+            DateTime successfulBeforeCancel = SyncStateStore.Load(Account.Key).LastSuccessfulSyncUtc;
             StreamSocket.ConnectedAsync = socket =>
             {
                 canceled.RaiseCanceled();
                 return Task.CompletedTask;
             };
-            Reply(Open(1) + StatusLine(0, 50));
             await BackgroundSyncService.RunActivationAsync(canceled, null);
             Assert(canceled.Deferral.IsCompleted, "Cancelled deferral completed");
             Equal(BackgroundSyncRunStatus.Cancelled, BackgroundSyncService.LastRun.Status, "Cancelled status");
             StreamSocket.ConnectedAsync = null;
+            await Task.Delay(50);
+            Equal(successfulBeforeCancel, SyncStateStore.Load(Account.Key).LastSuccessfulSyncUtc,
+                "Background work committed after its activation was canceled");
 
             // A dropped session reports a recoverable result and still completes.
             Reply("* OK ready\r\nA1 OK login\r\n* BYE connection lost\r\n");
@@ -5350,7 +6156,8 @@ internal static class Program
             Reply(Open(1) + StatusLine(0, 51) + "* SEARCH\r\nA4 OK search\r\n");
             var foreground = await MailSyncService.RequestAsync(MailSyncTrigger.Foreground, CancellationToken.None);
             Assert(!foreground.IsCancelled, "Foreground pass completed");
-            Assert(foreground.Results[0].IsSuccess, "Foreground result successful");
+            Assert(foreground.Results[0].IsSuccess, "Foreground result successful: " +
+                (foreground.IsCancelled ? "cancelled" : foreground.Results[0].Error));
             Equal(1, notifications, "Foreground sync notifies the visible page");
         }
         finally
@@ -5455,13 +6262,21 @@ internal static class Program
     private sealed class GoalDFakeNavigator : IToastActivationNavigator
     {
         internal readonly List<Email> Messages = new List<Email>();
+        internal readonly List<string> MessageAccounts = new List<string>();
+        internal readonly List<string> InboxAccounts = new List<string>();
         internal int InboxCalls;
         internal bool FailMessage;
-        public Task<bool> ShowInboxAsync() { InboxCalls++; return Task.FromResult(true); }
-        public Task<bool> ShowMessageAsync(Email email)
+        public Task<bool> ShowInboxAsync(string accountKey)
+        {
+            InboxCalls++;
+            InboxAccounts.Add(accountKey);
+            return Task.FromResult(true);
+        }
+        public Task<bool> ShowMessageAsync(string accountKey, Email email)
         {
             if (FailMessage) return Task.FromResult(false);
             Messages.Add(email);
+            MessageAccounts.Add(accountKey);
             return Task.FromResult(true);
         }
     }
@@ -5554,11 +6369,15 @@ internal static class Program
                 GoalDResult(key, "me@example.com", "7", false, 1, retryShow)), "Show failure reported toast");
             Equal(shownBefore, ToastNotifier.Shown.Count, "Show failure added a toast");
             Equal(103L, SyncStateStore.Load(key).LastNotifiedUid, "Show failure advanced dedupe");
+            Equal(106L, SyncStateStore.Load(key).NotificationRetryUid,
+                "Show failure did not persist a retry cursor");
             ToastNotifier.ThrowOnShow = false;
             Equal(1, MailNotificationService.HandleResult(
                 GoalDResult(key, "me@example.com", "7", false, 1, retryShow)), "Retry after Show failure missing");
             Equal(shownBefore + 1, ToastNotifier.Shown.Count, "Retry toast count");
             Equal(106L, SyncStateStore.Load(key).LastNotifiedUid, "Retry dedupe not committed");
+            Equal(0L, SyncStateStore.Load(key).NotificationRetryUid,
+                "Accepted retry did not clear its persistent cursor");
             Equal(0, MailNotificationService.HandleResult(
                 GoalDResult(key, "me@example.com", "7", false, 1, retryShow)), "Retry toast not deduped");
 
@@ -5572,6 +6391,8 @@ internal static class Program
                     GoalDResult(key, "me@example.com", "7", false, 1, retryLaunch)), "Launch record failure showed toast");
                 Equal(shownBefore + 1, ToastNotifier.Shown.Count, "Launch record failure added a toast");
                 Equal(106L, SyncStateStore.Load(key).LastNotifiedUid, "Launch record failure advanced dedupe");
+                Equal(107L, SyncStateStore.Load(key).NotificationRetryUid,
+                    "Launch record failure did not persist its retry cursor");
             }
             finally { StorageFile.FailCopyAndReplace = false; }
             Equal(1, MailNotificationService.HandleResult(
@@ -5732,15 +6553,31 @@ internal static class Program
             Equal(1, BadgeUpdateManager.Updater.Shown.Count, "Badge published once");
             Assert(BadgeUpdateManager.Updater.Shown.Last().Content.GetXml().Contains("value=\"7\""), "Badge value is not the aggregate");
 
-            // Private mode: counts only.
+            // Private mode redacts the pinned tile immediately. A failed write
+            // and a later failed read must not restore detailed rendering.
+            LiveTileService.EnsureSubscribed();
+            int detailedPublications = TileUpdateManager.Updater.Shown.Count;
+            ApplicationDataContainer.FailWrites = true;
             MailUpdateSettings.Current.ShowMessageDetails = false;
-            var privateUpdate = LiveTileService.Refresh();
+            ApplicationDataContainer.FailWrites = false;
+            Equal(detailedPublications + 1, TileUpdateManager.Updater.Shown.Count,
+                "Privacy change did not immediately republish the pinned tile");
+            var privateUpdate = LiveTileService.LastUpdate;
             Equal(7, privateUpdate.TotalUnread, "Private aggregate");
-            Assert(privateUpdate.LatestFrom == null && privateUpdate.LatestAddress == null, "Private update exposed latest fields");
+            Assert(!privateUpdate.ShowDetails && privateUpdate.LatestFrom == null && privateUpdate.LatestAddress == null,
+                "Private update exposed latest fields");
             string privateXml = TileUpdateManager.Updater.Shown.Last().Content.GetXml();
             XDocument.Parse(privateXml);
             Assert(!privateXml.Contains("Second Sender") && !privateXml.Contains("Second") &&
                 !privateXml.Contains(keyB), "Private tile leaked details: " + privateXml);
+            MailUpdateSettings.Current.Reload();
+            Assert(!MailUpdateSettings.Current.ShowMessageDetails,
+                "Stale persisted value replaced a privacy choice whose write failed");
+            ApplicationDataContainer.FailReads = true;
+            MailUpdateSettings.Current.Reload();
+            ApplicationDataContainer.FailReads = false;
+            Assert(!MailUpdateSettings.Current.ShowMessageDetails,
+                "Failed settings read restored detailed notification rendering");
             MailUpdateSettings.Current.ShowMessageDetails = true;
 
             // Hostile toast text also round-trips through DOM escaping.
@@ -5771,6 +6608,8 @@ internal static class Program
         }
         finally
         {
+            ApplicationDataContainer.FailReads = false;
+            ApplicationDataContainer.FailWrites = false;
             GoalDResetStores(keyA, keyB);
             await ResetAccounts();
         }
@@ -5791,8 +6630,17 @@ internal static class Program
                 GoalDEmail("INBOX:7:100", "B Sender", "B Subject"))), "Purge B toast");
             Equal(2, ToastNotifier.Shown.Count, "Both account toasts");
             Assert(MailNotificationService.GetGroup(keyA) != MailNotificationService.GetGroup(keyB), "Account groups collide");
+            string launchFolder = ApplicationData.Current.LocalFolder.Path;
+            string canonicalLaunch = Directory.GetFiles(launchFolder, "mail_notification_launch_*.json")
+                .Single(path => File.ReadAllText(path).Contains("\"account\":\"" + keyA + "\""));
+            string orphanedLaunch = canonicalLaunch + ".orphan.tmp";
+            File.WriteAllText(orphanedLaunch, "private launch metadata");
+            Equal(0, Directory.GetFiles(launchFolder, "mail_notification_launch_*.json.*.tmp")
+                .Count(path => path != orphanedLaunch), "Successful launch saves left temporary metadata");
 
             Assert(await AuthService.RemoveSavedAccountAsync("purge-a@example.com"), "Purge removal failed");
+            Assert(!File.Exists(orphanedLaunch) && !File.Exists(canonicalLaunch),
+                "Account purge left canonical or orphaned launch metadata");
 
             NotificationLaunchRecord record;
             Assert(!NotificationLaunchStore.TryGet(keyA, "INBOX:7:100", out record), "Removed account launch record retained");
@@ -5839,6 +6687,7 @@ internal static class Program
             Equal(keyB, AuthService.Current.Key, "Cold activation did not switch account");
             Equal(1, cold.Messages.Count, "Cold navigation count");
             Equal(betaMail.Id, cold.Messages[0].Id, "Cold message id");
+            Equal(keyB, cold.MessageAccounts[0], "Cold navigation lost the target account");
             Equal("Beta Sender", cold.Messages[0].From, "Cold message sender");
             Equal(0, cold.InboxCalls, "Cold activation opened inbox instead");
 
@@ -5857,6 +6706,7 @@ internal static class Program
             Equal(ToastActivationOutcome.InboxOpened, summaryResult.Outcome, "Summary outcome");
             Equal(keyB, AuthService.Current.Key, "Summary did not switch account");
             Equal(1, summaryNav.InboxCalls, "Summary inbox count");
+            Equal(keyB, summaryNav.InboxAccounts[0], "Summary navigation lost the target account");
             Equal(0, summaryNav.Messages.Count, "Summary opened a message");
 
             // A failing message navigation falls back to the inbox.
@@ -5865,6 +6715,8 @@ internal static class Program
                 MailNotificationService.BuildMessageArgument(keyB, betaMail.Id), failing);
             Equal(ToastActivationOutcome.FallbackInbox, failResult.Outcome, "Navigation failure outcome");
             Equal(1, failing.InboxCalls, "Navigation failure did not fall back");
+            Assert(failing.InboxAccounts[0] == null,
+                "Failed target navigation did not use the current-account safe fallback");
         }
         finally
         {
@@ -5957,6 +6809,15 @@ internal static class Program
             appSource.Contains("ActivationRouter.HandleAsync") && appSource.Contains("EnsureStartupReadyAsync") &&
             appSource.Contains("MailNotificationService.EnsureSubscribed") && appSource.Contains("LiveTileService.EnsureSubscribed"),
             "App activation/subscription wiring missing");
+        string inboxNavigation = MethodBody(appSource, "private async Task<bool> ShowInboxCoreAsync(");
+        Assert(inboxNavigation.Contains("TryShowInbox(accountKey)") &&
+            inboxNavigation.Contains("BackStack.Clear") && inboxNavigation.Contains("ForwardStack.Clear"),
+            "Warm toast activation does not root a canonical INBOX with safe history");
+        Assert(MethodBody(appSource, "private async Task<bool> ShowMessageCoreAsync(")
+            .Contains("EmailOpenRequest(accountKey, email)"), "Toast reader navigation lost account identity");
+        string mainPageSource = File.ReadAllText(Path.Combine(root, "Views/MainPage.xaml.cs"));
+        Assert(MethodBody(mainPageSource, "internal bool TryShowInbox(").Contains("_vm.SelectedFolder = folder"),
+            "Warm summary can remain in Sent/Drafts/Trash");
         string authSource = File.ReadAllText(Path.Combine(root, "Services/AuthService.cs"));
         Assert(authSource.Contains("MailNotificationService.ClearAccount") &&
             authSource.Contains("NotificationLaunchStore.ClearAccount") &&
@@ -6085,6 +6946,16 @@ internal static class Program
         await AuthService.InitializeAsync();
         Assert(AuthService.IsAuthenticated, "Goal E account restore failed");
         MailUpdateSettings.Current.LiveConnectionEnabled = true;
+        // Protocol tests start after a completed baseline. Startup-baseline
+        // behavior is exercised separately with this state explicitly removed.
+        foreach (var address in addresses)
+            SyncStateStore.Save(new SyncState
+            {
+                AccountKey = AccountStore.NormalizeKey(address), UidValidity = "7",
+                HighWaterUid = 49, IsBaselineInitialized = true,
+                NotifiedUidValidity = "7", LastNotifiedUid = 49,
+                LastSuccessfulSyncUtc = DateTime.UtcNow
+            });
     }
 
     private static async Task GoalEResetAsync()
@@ -6227,6 +7098,15 @@ internal static class Program
                     await WaitUntil(() => session.IsInIdle, "first IDLE");
                     var socket = StreamSocket.Connections.Last();
                     await WaitUntil(() => GoalEWritten(socket).Contains("A4 IDLE"), "first IDLE command");
+                    // Expire the token armed by the IDLE write while the healthy
+                    // untimed read continues. DONE must arm a fresh token rather
+                    // than trying to revive this canceled source with CancelAfter.
+                    var wireField = typeof(GmailIdleSession).GetField("wire",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    object wire = wireField.GetValue(session);
+                    var timeoutField = typeof(MailConnection).GetField("timeout",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    ((CancellationTokenSource)timeoutField.GetValue(wire)).CancelAfter(TimeSpan.FromMilliseconds(20));
                     await WaitUntil(() => GoalEWritten(socket).Contains("\r\nDONE"), "clean DONE re-IDLE");
                     script.Append("A4 OK IDLE terminated\r\n+ idling\r\n");
                     await WaitUntil(() => GoalEWritten(socket).Contains("A5 IDLE"), "renewed IDLE command");
@@ -6273,6 +7153,51 @@ internal static class Program
                 }
                 finally { session.Dispose(); }
             }
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task ForegroundRecoveryCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        InboxLiveService.Options = new IdleLiveOptions
+        {
+            DebounceInterval = TimeSpan.FromMilliseconds(10),
+            RecoveryInterval = TimeSpan.FromMilliseconds(60)
+        };
+        try
+        {
+            var script = GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.StartAsync();
+            await GoalEWaitForIdle();
+            DateTime beforeRecovery = SyncStateStore.Load(Account.Key).LastSuccessfulSyncUtc;
+            Reply("* BYE temporarily unavailable\r\n");
+            Reply(Open(1) + StatusLine(0, 51) + "* SEARCH\r\nA4 OK search\r\n");
+            script.Append("* 2 EXISTS\r\n");
+            await WaitUntil(() => SyncStateStore.Load(Account.Key).LastSuccessfulSyncUtc > beforeRecovery,
+                "failed sync recovery without another IDLE event");
+            Assert(InboxLiveService.SyncRequestCount >= 2, "Failed activity was not retried");
+            int requests = InboxLiveService.SyncRequestCount;
+            await Task.Delay(180);
+            Equal(requests, InboxLiveService.SyncRequestCount, "Healthy IDLE kept polling after recovery");
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task ForegroundBaselineCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        SyncStateStore.Clear(Account.Key);
+        try
+        {
+            GoalEScript(Open(1) + StatusLine(0, 50));
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.StartAsync();
+            await GoalEWaitForIdle();
+            var state = SyncStateStore.Load(Account.Key);
+            Assert(state.IsBaselineInitialized && state.HighWaterUid == 49,
+                "Fresh foreground session reached IDLE without establishing history");
+            Assert(!StreamSocket.Connections.Last().IsDisposed, "Baseline closed the live session");
         }
         finally { await GoalEResetAsync(); }
     }
@@ -7200,6 +8125,8 @@ internal static class Program
             connection.Dispose();
             Assert(ReferenceEquals(socket, detached) && !socket.IsDisposed,
                 "ReleaseSocket disposed the transferred socket");
+            Assert(socket.InputStream.CanRead,
+                "ReleaseSocket DataReader disposal closed the detached input stream");
             Equal(readers + 1, Windows.Storage.Streams.DataReader.DisposeCount,
                 "Released DataReader leaked");
             Equal(outputs + 1, StreamSubstitutes.DisposedWriteStreams,

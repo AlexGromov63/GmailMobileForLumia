@@ -71,8 +71,8 @@ namespace GmailMobile.Services
     /// </summary>
     public interface IToastActivationNavigator
     {
-        Task<bool> ShowInboxAsync();
-        Task<bool> ShowMessageAsync(Email email);
+        Task<bool> ShowInboxAsync(string accountKey);
+        Task<bool> ShowMessageAsync(string accountKey, Email email);
     }
 
     /// <summary>
@@ -200,7 +200,7 @@ namespace GmailMobile.Services
 
             if (request.IsSummary)
             {
-                bool shown = await navigator.ShowInboxAsync().ConfigureAwait(false);
+                bool shown = await navigator.ShowInboxAsync(request.AccountKey).ConfigureAwait(false);
                 if (shown)
                     return new ToastActivationResult(ToastActivationOutcome.InboxOpened,
                         request.AccountKey, null, null);
@@ -233,7 +233,7 @@ namespace GmailMobile.Services
                     strings.ToastActivationMessageUnavailable).ConfigureAwait(false);
             }
 
-            bool opened = await navigator.ShowMessageAsync(record.ToEmail()).ConfigureAwait(false);
+            bool opened = await navigator.ShowMessageAsync(request.AccountKey, record.ToEmail()).ConfigureAwait(false);
             if (opened)
             {
                 return new ToastActivationResult(ToastActivationOutcome.MessageOpened,
@@ -247,7 +247,7 @@ namespace GmailMobile.Services
             IToastActivationNavigator navigator, string accountKey, string emailId, string error)
         {
             bool shown = false;
-            try { shown = await navigator.ShowInboxAsync().ConfigureAwait(false); }
+            try { shown = await navigator.ShowInboxAsync(null).ConfigureAwait(false); }
             catch (Exception) { shown = false; }
             // Even a failed inbox navigation reports the same safe outcome;
             // the app simply stays where it is instead of crashing.

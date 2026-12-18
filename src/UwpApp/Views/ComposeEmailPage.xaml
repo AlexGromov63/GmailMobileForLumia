@@ -53,6 +53,26 @@
                      PlaceholderText="{Binding MessagePlaceholder, Source={StaticResource Strings}}"
                      Style="{StaticResource AppTextBoxStyle}" />
 
+            <StackPanel Margin="0,10,0,0"
+                        Visibility="{Binding HasAttachments, Converter={StaticResource BooleanVisibilityConverter}}">
+                <TextBlock Text="{Binding Attachments, Source={StaticResource Strings}}"
+                           Style="{StaticResource AppFieldLabelStyle}" />
+                <ListBox ItemsSource="{Binding Attachments}"
+                         SelectedItem="{Binding SelectedAttachment, Mode=TwoWay}"
+                         MaxHeight="160"
+                         AutomationProperties.Name="{Binding Attachments, Source={StaticResource Strings}}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="{Binding AttachmentsDraftNote, Source={StaticResource Strings}}"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           TextWrapping="Wrap"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+
             <StackPanel Margin="0,8,0,0">
                 <StackPanel Orientation="Horizontal">
                     <ProgressRing IsActive="{Binding IsSending}"
@@ -83,6 +103,13 @@
 
     <Page.BottomAppBar>
         <CommandBar>
+            <AppBarButton x:Name="AttachButton"
+                          Icon="Attach"
+                          Label="{Binding Attach, Source={StaticResource Strings}}"
+                          Click="AttachButton_Click" />
+            <AppBarButton Icon="Delete"
+                          Label="{Binding RemoveAttachment, Source={StaticResource Strings}}"
+                          Command="{Binding RemoveAttachmentCommand}" />
             <!-- The name is also used by the code-behind while a send is in flight. -->
             <AppBarButton x:Name="SendButton"
                           Icon="Send"

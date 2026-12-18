@@ -71,10 +71,14 @@ namespace GmailMobile.Views
         {
             changed = false;
             if (scroll == null) return false;
+            // ScrollViewer.ChangeView takes float? for the zoom factor only;
+            // passing the caller's double? there is CS1503. Convert explicitly
+            // and preserve null (offsets stay double?, matching the API).
+            float? zoom = zoomFactor.HasValue ? (float)zoomFactor.Value : (float?)null;
             try
             {
                 changed = scroll.ChangeView(horizontalOffset, verticalOffset,
-                    zoomFactor, disableAnimation);
+                    zoom, disableAnimation);
                 return true;
             }
             catch (ArgumentException) { return false; }

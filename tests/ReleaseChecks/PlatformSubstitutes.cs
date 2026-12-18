@@ -693,7 +693,7 @@ namespace Windows.Storage.Streams
         private int bufferOffset;
         private byte[] pending;
         private CancellationTokenSource activeRead;
-        private bool disposed;
+        private bool detached, disposed;
 
         public DataReader(Stream source) { this.source = source; }
         private DataReader(IBuffer buffer)
@@ -761,6 +761,10 @@ namespace Windows.Storage.Streams
             if (length > 0) Buffer.BlockCopy(pending, 0, bytes, 0, length);
         }
 
+        // Mirrors WinRT ownership: only a detached reader leaves the socket's
+        // input stream open when the reader is disposed.
+        public void DetachStream() { detached = true; }
+
         public static int DisposeCount;
         public void Dispose()
         {
@@ -772,6 +776,7 @@ namespace Windows.Storage.Streams
             try { activeRead?.Dispose(); }
             catch (Exception) { }
             activeRead = null;
+            if (!detached) source?.Dispose();
         }
     }
 }
@@ -843,7 +848,9 @@ namespace Windows.UI.Xaml.Controls
 {
     public enum ContentDialogResult { None, Primary }
     public enum ContentDialogButton { None, Primary, Secondary, Close }
-    public sealed class ContentDialog
+    // Not sealed: SignInDialog derives from ContentDialog in the app, so the
+    // substitute must allow the same derivation to share its dialog rule.
+    public class ContentDialog
     {
         public static ContentDialogResult NextResult = ContentDialogResult.None;
         public static ContentDialog LastShown;
@@ -852,20 +859,94 @@ namespace Windows.UI.Xaml.Controls
         public string PrimaryButtonText { get; set; }
         public string CloseButtonText { get; set; }
         public ContentDialogButton DefaultButton { get; set; }
-        public Task<ContentDialogResult> ShowAsync() { LastShown = this; return Task.FromResult(NextResult); }
+        public object DataContext { get; set; }
+
+        // UWP shows at most one ContentDialog: a second ShowAsync while
+        // another is still open throws. HoldNextShow models the open window
+        // of the next ShowAsync (the app awaiting it, including the async
+        // Hide() closure); ReleaseShow completes that ShowAsync.
+        private static bool HoldArmed;
+        private static TaskCompletionSource<ContentDialogResult> Held;
+        private static ContentDialogResult HeldResult;
+        public static void HoldNextShow() { HoldArmed = true; }
+        public static void ReleaseShow()
+        {
+            var held = Held;
+            Held = null;
+            if (held != null) held.TrySetResult(HeldResult);
+        }
+        public static void ResetShow() { HoldArmed = false; Held = null; }
+
+        public void Hide()
+        {
+            // Hide only starts closure on UWP; a held ShowAsync completes
+            // when the test releases it. Nothing else to model here.
+        }
+
+        internal Task<ContentDialogResult> ShowAsyncCore(ContentDialogResult result)
+        {
+            if (Held != null)
+                throw new InvalidOperationException("A ContentDialog is already open");
+            LastShown = this;
+            if (HoldArmed)
+            {
+                HoldArmed = false;
+                HeldResult = result;
+                Held = new TaskCompletionSource<ContentDialogResult>();
+                return Held.Task;
+            }
+            return Task.FromResult(result);
+        }
+
+        public Task<ContentDialogResult> ShowAsync() => ShowAsyncCore(NextResult);
     }
+    public sealed class ItemClickEventArgs : EventArgs { public object ClickedItem { get; set; } }
     public enum Symbol { Mail, Send, Edit, Delete, People, Tag, Important, Message }
 }
 namespace GmailMobile.Views
 {
-    public sealed class SignInDialog
+    // Like the real dialog, the sign-in prompt is a ContentDialog: it shares
+    // the substitute's one-open-dialog rule so a nested ShowAsync cannot hide
+    // behind the AccountDialog closure.
+    public sealed class SignInDialog : Windows.UI.Xaml.Controls.ContentDialog
     {
         public static string NextAddress = "me@example.com", NextSecret = "abcdefghijklmnop";
-        public static Windows.UI.Xaml.Controls.ContentDialogResult NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+        public static new Windows.UI.Xaml.Controls.ContentDialogResult NextResult =
+            Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+        public static int ShowCount;
         public string Address => NextAddress;
         public string Secret => NextSecret;
         public void ClearSecret() { }
-        public Task<Windows.UI.Xaml.Controls.ContentDialogResult> ShowAsync() => Task.FromResult(NextResult);
+        public new Task<Windows.UI.Xaml.Controls.ContentDialogResult> ShowAsync()
+        {
+            var task = ShowAsyncCore(NextResult); // throws while another dialog is open
+            ShowCount++;
+            return task;
+        }
+    }
+
+    // Test-side part of AccountDialog standing in for the XAML compiler's
+    // generated .g.cs: the named control field, its event wiring, and tap
+    // drivers that reach the private handlers exactly like a user tap would.
+    public sealed partial class AccountDialog
+    {
+        private readonly Windows.UI.Xaml.Controls.ListView AccountList =
+            new Windows.UI.Xaml.Controls.ListView();
+
+        private void InitializeComponent()
+        {
+            AccountList.ItemClick += AccountList_ItemClick;
+        }
+
+        internal void SimulateAccountTap(GmailMobile.Services.SavedAccountSummary account) =>
+            AccountList_ItemClick(this,
+                new Windows.UI.Xaml.Controls.ItemClickEventArgs { ClickedItem = account });
+
+        internal void SimulateAddTap() =>
+            AddAccountButton_Click(this, new Windows.UI.Xaml.RoutedEventArgs());
+
+        internal void SimulateSignOutTap() =>
+            SignOutButton_Click(this, new Windows.UI.Xaml.RoutedEventArgs());
     }
 }
 namespace Windows.UI
@@ -903,7 +984,12 @@ namespace Windows.Storage
     {
         public new object this[string key]
         {
-            get { return base[key]; }
+            get
+            {
+                if (ApplicationDataContainer.FailReads)
+                    throw new IOException("Simulated LocalSettings read failure");
+                return base[key];
+            }
             set
             {
                 if (ApplicationDataContainer.FailWrites)
@@ -911,10 +997,17 @@ namespace Windows.Storage
                 base[key] = value;
             }
         }
+        public new bool ContainsKey(string key)
+        {
+            if (ApplicationDataContainer.FailReads)
+                throw new IOException("Simulated LocalSettings read failure");
+            return base.ContainsKey(key);
+        }
     }
     public sealed class ApplicationDataContainer
     {
         public static bool FailWrites;
+        public static bool FailReads;
         public SettingsValues Values { get; } = new SettingsValues();
     }
     public sealed class BasicProperties { public DateTimeOffset DateModified { get; set; } public ulong Size { get; set; } }
@@ -984,6 +1077,7 @@ namespace Windows.Storage
     {
         public string Path { get; }
         public string Name => global::System.IO.Path.GetFileName(Path);
+        public string ContentType { get; set; } = "application/octet-stream";
         // Test-only failure injection. Failure happens before replacement, as a
         // real atomic StorageFile operation must leave the destination intact.
         public static bool FailCopyAndReplace;
@@ -1005,8 +1099,9 @@ namespace Windows.Storage
             var hook = BeforeCopyAndReplaceAsync;
             if (hook != null) await hook(this);
             if (FailCopyAndReplace) throw new IOException("Simulated atomic replacement failure");
-            if (File.Exists(target.Path)) File.Replace(Path, target.Path, null);
-            else File.Move(Path, target.Path);
+            // WinRT CopyAndReplaceAsync copies the source; unlike File.Move it
+            // leaves the temporary source for the caller to delete.
+            File.Copy(Path, target.Path, true);
         }
         public global::Windows.Foundation.IAsyncOperation<StorageFile> CopyAsync(StorageFolder folder, string name, NameCollisionOption option)
         {
@@ -1167,7 +1262,8 @@ namespace Windows.UI.Xaml
     public class ResourceDictionary
     {
         private readonly Dictionary<object, object> values = new Dictionary<object, object>();
-        public object this[object key] { get => values.TryGetValue(key, out object value) ? value : null; set => values[key] = value; }
+        public bool ContainsKey(object key) => values.ContainsKey(key);
+        public object this[object key] { get => values[key]; set => values[key] = value; }
     }
     public class Application
     {
@@ -1237,8 +1333,10 @@ namespace Windows.UI.Xaml.Controls
         internal bool ChangeViewResult = true;
         internal int ChangeViewCalls;
         internal double? LastVerticalOffset;
+        // The real UWP projection takes double? offsets and float? zoom; the
+        // float? zoom is exactly what the managed callers must convert to.
         public bool ChangeView(double? horizontalOffset, double? verticalOffset,
-            double? zoomFactor, bool disableAnimation)
+            float? zoomFactor, bool disableAnimation)
         {
             ChangeViewCalls++;
             LastVerticalOffset = verticalOffset;
@@ -1252,6 +1350,10 @@ namespace Windows.UI.Xaml.Controls
     {
         internal Exception ScrollIntoViewFailure;
         internal int ScrollIntoViewCalls;
+        public object ItemsSource { get; set; }
+#pragma warning disable 67
+        public event global::System.EventHandler<ItemClickEventArgs> ItemClick;
+#pragma warning restore 67
         public void ScrollIntoView(object item, ScrollIntoViewAlignment alignment)
         {
             ScrollIntoViewCalls++;

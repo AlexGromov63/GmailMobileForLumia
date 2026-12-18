@@ -10,6 +10,7 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.Models;
+using GmailMobile.Services;
 using GmailMobile.ViewModels;
 
 namespace GmailMobile.Views
@@ -20,6 +21,10 @@ namespace GmailMobile.Views
         // lifetime. Suspension can therefore flush it even while Compose is shown.
         internal static MainPage ActiveInstance { get; private set; }
         private readonly MainPageViewModel _vm;
+        private bool _isMailboxVisible;
+        private readonly MailCategory _folderPosition = new MailCategory(
+            "folder-position", Symbol.Mail, Windows.UI.Colors.Transparent);
+        private MailCategory CurrentPosition => _vm.ShowCategories ? _vm.SelectedCategory : _folderPosition;
         private readonly Dictionary<ListView, CategoryListState> _listStates =
             new Dictionary<ListView, CategoryListState>();
 
@@ -46,6 +51,9 @@ namespace GmailMobile.Views
             _vm = new MainPageViewModel();
             this.DataContext = _vm;
             _vm.PropertyChanged += MainPageViewModel_PropertyChanged;
+            // The view model owns account operations; the shell only hosts
+            // the management dialog its Account button requests.
+            _vm.AccountManagementRequested += ShowAccountDialog;
             ActiveInstance = this;
 
             Debug.WriteLine("GmailMobile startup: MainPage constructed");
@@ -53,21 +61,18 @@ namespace GmailMobile.Views
 
         private void MainPageViewModel_PropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName != nameof(MainPageViewModel.SelectedAccount)) return;
-            // An account switch keeps the same category lists while the view
-            // model swaps in the new account's rows and disk scroll anchor.
-            // Flag every list for restoration; LayoutUpdated applies it once
-            // the restored anchor's row is realized. Only flagging here, not
-            // restoring immediately, avoids completing against the old rows.
+            if (e.PropertyName != nameof(MainPageViewModel.ScrollContextVersion)) return;
+            _folderPosition.ResetScrollPosition();
             foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            // Freeze anchors before activation can mutate observable rows.
+            foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
+            _isMailboxVisible = true;
             _vm.Activate(); // subscribes to changes and refreshes stale data
-            var state = FindState(_vm.SelectedCategory);
-            if (state != null) PrepareRestore(state);
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -77,11 +82,31 @@ namespace GmailMobile.Views
                 SaveCategoryPosition(state);
                 PrepareRestore(state);
             }
+            _isMailboxVisible = false;
             base.OnNavigatedFrom(e);
             _vm.Deactivate(); // unsubscribes events and stops prefetch (no leaks)
         }
 
         internal void RefreshIfStale() => _vm.RefreshIfStale();
+
+        internal bool TryShowInbox(string accountKey)
+        {
+            if (accountKey != null)
+            {
+                var current = Services.AuthService.Current;
+                if (current == null || !string.Equals(current.Key,
+                    Services.AccountStore.NormalizeKey(accountKey), StringComparison.Ordinal)) return false;
+            }
+            foreach (var folder in _vm.Folders)
+                if (string.Equals(folder.Id, "INBOX", StringComparison.Ordinal))
+                {
+                    // MainPage is cached with its previous folder. Notification
+                    // activation is explicitly INBOX-only, even when already warm.
+                    if (!ReferenceEquals(_vm.SelectedFolder, folder)) _vm.SelectedFolder = folder;
+                    return true;
+                }
+            return false;
+        }
 
         // UI-thread entry point for a later IDLE/socket notification agent.
         internal void NotifyInboxChanged() => _vm.MarkInboxCategoriesDirty();
@@ -151,8 +176,11 @@ namespace GmailMobile.Views
 
         private void MainPage_LayoutUpdated(object sender, object e)
         {
-            if (_vm == null) return;
-            var state = FindState(_vm.SelectedCategory);
+            if (_vm == null || !_isMailboxVisible) return;
+            // LayoutUpdated has no reliable sender. Reacquire viewers here after
+            // native list templates are re-created during Back navigation.
+            foreach (var list in _listStates.Keys.ToArray()) EnsureListState(list);
+            var state = FindState(CurrentPosition);
             if (state != null) TryRestore(state);
             // This is gated in the view model by active, loaded, authenticated
             // state, so an early empty Loaded event cannot start speculative I/O.
@@ -163,6 +191,7 @@ namespace GmailMobile.Views
         {
             if (list == null) return null;
             var category = list.DataContext as MailCategory;
+            if (ReferenceEquals(list.DataContext, _vm)) category = _folderPosition;
             // A folder presenter, or a Pivot item whose context is temporarily
             // cleared, must not replace an existing category's saved state.
             if (category == null) return null;
@@ -259,7 +288,8 @@ namespace GmailMobile.Views
         {
             var state = _listStates.Values.FirstOrDefault(value =>
                 value != null && ReferenceEquals(value.Scroll, sender));
-            if (state == null || state.ApplyingRestore) return;
+            if (!_isMailboxVisible || state == null || state.ApplyingRestore ||
+                !ReferenceEquals(CurrentPosition, state.Category)) return;
             if (state.RestorePending) TryRestore(state);
             else SaveCategoryPosition(state);
         }
@@ -306,7 +336,7 @@ namespace GmailMobile.Views
 
         private void SaveCategoryPosition(CategoryListState state)
         {
-            if (state?.Category == null || state.List == null || state.Scroll == null ||
+            if (!_isMailboxVisible || state?.Category == null || state.List == null || state.Scroll == null ||
                 state.ApplyingRestore || state.RestorePending) return;
             state.Category.ScrollVerticalOffset = state.Scroll.VerticalOffset;
             if (!TryGetFirstVisible(state, out Email anchor, out double top)) return;
@@ -316,9 +346,9 @@ namespace GmailMobile.Views
 
         private void TryRestore(CategoryListState state)
         {
-            if (state?.Category == null || state.List == null || state.Scroll == null ||
+            if (!_isMailboxVisible || state?.Category == null || state.List == null || state.Scroll == null ||
                 state.List.Items == null || !state.RestorePending || state.ApplyingRestore || _vm == null ||
-                !_vm.ShowCategories || !ReferenceEquals(_vm.SelectedCategory, state.Category) ||
+                !ReferenceEquals(CurrentPosition, state.Category) ||
                 state.List.ActualWidth <= 0 || state.Scroll.ViewportHeight <= 0) return;
 
             Email anchor = null;
@@ -430,6 +460,44 @@ namespace GmailMobile.Views
         private void ComposeButton_Click(object sender, RoutedEventArgs e)
         {
             if (_vm.CanCompose) Frame.Navigate(typeof(Views.ComposeEmailPage));
+        }
+
+        // Account dialog: presents saved accounts and choices only. Every
+        // operation routes back through MainPageViewModel/AuthService; the
+        // switch reuses the existing SelectedAccount path (cache generation,
+        // obsolete-load cancellation), add reuses SignInAsync, and sign-out
+        // reuses the confirmed localized flow with its fallback handling.
+        // UWP allows one ContentDialog at a time, so the choice captured by a
+        // tap is dispatched exactly once here — after ShowAsync completed and
+        // this dialog has closed — never from an event racing the closure.
+        private async void ShowAccountDialog(object sender, EventArgs e)
+        {
+            var dialog = new AccountDialog(_vm.SavedAccounts, _vm);
+            try
+            {
+                await dialog.ShowAsync();
+            }
+            catch (Exception)
+            {
+                // The dialog host can refuse to show (for example another
+                // dialog is still closing). Nothing else changed and the
+                // Account button simply works on the next tap.
+                return;
+            }
+            if (!dialog.TryTakePendingAction(out AccountDialog.PendingAction action,
+                out SavedAccountSummary account)) return;
+            switch (action)
+            {
+                case AccountDialog.PendingAction.Switch:
+                    _vm.SelectedAccount = account;
+                    break;
+                case AccountDialog.PendingAction.Add:
+                    _ = _vm.AddAccountAsync();
+                    break;
+                case AccountDialog.PendingAction.SignOut:
+                    _ = _vm.SignOutWithConfirmationAsync();
+                    break;
+            }
         }
 
         private void SettingsButton_Click(object sender, RoutedEventArgs e)

@@ -23,6 +23,8 @@ namespace GmailMobile.Localization
         {
             ["MailboxLoadMore"] = "Load more messages",
             ["ReaderReadableView"] = "Readable view",
+            ["ReaderOriginalView"] = "Original view",
+            ["ReaderBackToTop"] = "Back to top",
             ["ReaderPrevious"] = "Previous",
             ["ReaderNext"] = "Next",
             ["ReaderSaveOriginal"] = "Save original",
@@ -53,15 +55,21 @@ namespace GmailMobile.Localization
             ["Compose"] = "Compose",
             ["SignIn"] = "Sign In",
             ["SignOut"] = "Sign Out",
+            ["Account"] = "Account",
+            ["AccountCurrent"] = "Current account",
             ["AddAccount"] = "Add account",
             ["SignOutConfirmTitle"] = "Sign out?",
             ["SignOutConfirmMessage"] = "Sign out of {0} on this device?",
-            ["SignOutFallbackConfirmMessage"] = "Sign out of {0}? Another saved account will become active on this device.",
+            ["SignOutFallbackConfirmMessage"] = "Sign out of {0}? Another saved account will become active, if available.",
             ["SignInButton"] = "Sign in",
             ["Settings"] = "Settings",
             ["Inbox"] = "Inbox",
             ["Sent"] = "Sent",
             ["Drafts"] = "Drafts",
+            ["Spam"] = "Spam",
+            ["MarkSpam"] = "Mark as spam",
+            ["Reply"] = "Reply",
+            ["SpamFailed"] = "Could not mark this message as spam. Please try again.",
             ["Trash"] = "Trash",
             ["Primary"] = "Primary",
             ["Social"] = "Social",
@@ -105,6 +113,14 @@ namespace GmailMobile.Localization
             ["DraftRemoveError"] = "Sent, but the saved draft could not be removed.",
             ["ComposeNeedsFields"] = "Please fill in both To and Subject.",
             ["SendingFailed"] = "Sending failed. Please try again.",
+            ["SendingOutcomeUnknown"] = "Sending may have completed. Check Sent before retrying.",
+            ["Attach"] = "Attach",
+            ["Attachments"] = "Attachments",
+            ["RemoveAttachment"] = "Remove attachment",
+            ["AttachmentLimit"] = "You can attach up to 5 files.",
+            ["AttachmentTooLarge"] = "Attachments must be 10 MB or less in total.",
+            ["AttachmentReadFailed"] = "Could not read the attachment.",
+            ["AttachmentsDraftNote"] = "Attachments are not saved in drafts.",
             ["ConnectGmail"] = "Connect Gmail",
             ["Cancel"] = "Cancel",
             ["AppPasswordTitle"] = "Use a Google app password",
@@ -129,7 +145,7 @@ namespace GmailMobile.Localization
             ["MailUpdatesBackgroundTitle"] = "Check for new mail in the background",
             ["MailUpdatesBackgroundDescription"] = "Windows periodically checks for new mail while the app is closed. Live delivery is a separate setting.",
             ["MailUpdatesLiveTitle"] = "Live connection",
-            ["MailUpdatesLiveDescription"] = "Near-real-time delivery via IMAP IDLE and Windows socket activity when supported. If IDLE is unavailable, the open app falls back to checking every 5 minutes.",
+            ["MailUpdatesLiveDescription"] = "Near-real-time delivery via IMAP IDLE and Windows socket activity when supported. If IDLE is unavailable, the open app falls back to checking every 30 seconds.",
             ["MailUpdatesIntervalTitle"] = "Check every",
             ["MailUpdatesIntervalDescription"] = "How often the fallback background check runs.",
             ["MailUpdatesInterval15"] = "15 minutes",
@@ -144,6 +160,11 @@ namespace GmailMobile.Localization
             ["MailUpdatesTimingNote"] = "Windows controls the actual background timing; battery saver and power settings may delay checks. The interval applies only to fallback background checks, not to Live connection socket wakes. The shortest interval is 15 minutes.",
             ["MailUpdatesBrokerAvailable"] = "Socket wake is available; periodic background checks remain the fallback.",
             ["MailUpdatesBrokerFallback"] = "Socket wake is unavailable; use periodic background checks as the fallback.",
+            ["MailUpdatesTestButton"] = "Test notification",
+            ["MailUpdatesTestDescription"] = "Shows a local test toast. It does not create a message or change unread mail.",
+            ["MailUpdatesTestSent"] = "Test notification sent. Check the notification center if the popup was not visible.",
+            ["MailUpdatesTestDisabled"] = "Windows is blocking notifications for Gmail Mobile.",
+            ["MailUpdatesTestError"] = "Could not show the test notification. Check notification settings and try again.",
             ["AppearanceTitle"] = "Appearance",
             ["AppearanceDescription"] = "Follows your phone's light or dark theme and accent color automatically. High Contrast is supported.",
             ["StorageTitle"] = "Storage",
@@ -182,6 +203,8 @@ namespace GmailMobile.Localization
         {
             ["MailboxLoadMore"] = "Загрузить ещё письма",
             ["ReaderReadableView"] = "Режим чтения",
+            ["ReaderOriginalView"] = "Исходный вид",
+            ["ReaderBackToTop"] = "В начало письма",
             ["ReaderPrevious"] = "Назад",
             ["ReaderNext"] = "Далее",
             ["ReaderSaveOriginal"] = "Сохранить оригинал",
@@ -212,15 +235,21 @@ namespace GmailMobile.Localization
             ["Compose"] = "Написать",
             ["SignIn"] = "Войти",
             ["SignOut"] = "Выйти",
+            ["Account"] = "Аккаунт",
+            ["AccountCurrent"] = "Текущий аккаунт",
             ["AddAccount"] = "Добавить аккаунт",
             ["SignOutConfirmTitle"] = "Выйти из аккаунта?",
             ["SignOutConfirmMessage"] = "Выйти из аккаунта {0} на этом устройстве?",
-            ["SignOutFallbackConfirmMessage"] = "Выйти из аккаунта {0}? После выхода будет активирован другой сохранённый аккаунт.",
+            ["SignOutFallbackConfirmMessage"] = "Выйти из аккаунта {0}? Другой сохранённый аккаунт станет активным, если он доступен.",
             ["SignInButton"] = "Войти",
             ["Settings"] = "Параметры",
             ["Inbox"] = "Входящие",
             ["Sent"] = "Отправленные",
             ["Drafts"] = "Черновики",
+            ["Spam"] = "Спам",
+            ["MarkSpam"] = "В спам",
+            ["Reply"] = "Ответить",
+            ["SpamFailed"] = "Не удалось переместить письмо в спам. Повторите попытку.",
             ["Trash"] = "Корзина",
             ["Primary"] = "Основные",
             ["Social"] = "Соцсети",
@@ -264,6 +293,14 @@ namespace GmailMobile.Localization
             ["DraftRemoveError"] = "Письмо отправлено, но черновик не удалось удалить.",
             ["ComposeNeedsFields"] = "Заполните поля «Кому» и «Тема».",
             ["SendingFailed"] = "Не удалось отправить письмо. Попробуйте снова.",
+            ["SendingOutcomeUnknown"] = "Письмо могло быть отправлено. Проверьте папку «Отправленные» перед повторной попыткой.",
+            ["Attach"] = "Прикрепить",
+            ["Attachments"] = "Вложения",
+            ["RemoveAttachment"] = "Удалить вложение",
+            ["AttachmentLimit"] = "Можно прикрепить не более 5 файлов.",
+            ["AttachmentTooLarge"] = "Общий размер вложений не должен превышать 10 МБ.",
+            ["AttachmentReadFailed"] = "Не удалось прочитать вложение.",
+            ["AttachmentsDraftNote"] = "Вложения не сохраняются в черновиках.",
             ["ConnectGmail"] = "Подключить Gmail",
             ["Cancel"] = "Отмена",
             ["AppPasswordTitle"] = "Используйте пароль приложения Google",
@@ -288,7 +325,7 @@ namespace GmailMobile.Localization
             ["MailUpdatesBackgroundTitle"] = "Проверять почту в фоне",
             ["MailUpdatesBackgroundDescription"] = "Windows периодически проверяет новую почту, пока приложение закрыто. Живая доставка настраивается отдельно.",
             ["MailUpdatesLiveTitle"] = "Живое подключение",
-            ["MailUpdatesLiveDescription"] = "Почти мгновенная доставка через IMAP IDLE и активность сокета Windows, когда они поддерживаются. Если IDLE недоступен, открытое приложение проверяет почту каждые 5 минут.",
+            ["MailUpdatesLiveDescription"] = "Почти мгновенная доставка через IMAP IDLE и активность сокета Windows, когда они поддерживаются. Если IDLE недоступен, открытое приложение проверяет почту каждые 30 секунд.",
             ["MailUpdatesIntervalTitle"] = "Проверять каждые",
             ["MailUpdatesIntervalDescription"] = "Как часто выполняется резервная фоновая проверка.",
             ["MailUpdatesInterval15"] = "15 минут",
@@ -303,6 +340,11 @@ namespace GmailMobile.Localization
             ["MailUpdatesTimingNote"] = "Фактическое время фоновой проверки определяет Windows; экономия заряда и настройки питания могут отложить проверку. Интервал относится только к резервным фоновым проверкам и не действует на пробуждения живого подключения. Минимальный интервал — 15 минут.",
             ["MailUpdatesBrokerAvailable"] = "Пробуждение по сокету доступно; периодические фоновые проверки остаются резервными.",
             ["MailUpdatesBrokerFallback"] = "Пробуждение по сокету недоступно; используйте периодические фоновые проверки как резервные.",
+            ["MailUpdatesTestButton"] = "Проверить уведомление",
+            ["MailUpdatesTestDescription"] = "Показывает локальное тестовое уведомление. Оно не создаёт письмо и не меняет непрочитанные письма.",
+            ["MailUpdatesTestSent"] = "Тестовое уведомление отправлено. Проверьте центр уведомлений, если всплывающее окно не появилось.",
+            ["MailUpdatesTestDisabled"] = "Windows блокирует уведомления для Gmail Mobile.",
+            ["MailUpdatesTestError"] = "Не удалось показать тестовое уведомление. Проверьте параметры уведомлений и повторите попытку.",
             ["AppearanceTitle"] = "Оформление",
             ["AppearanceDescription"] = "Автоматически использует светлую или тёмную тему телефона и цвет акцента. Поддерживается режим высокой контрастности.",
             ["StorageTitle"] = "Хранилище",
@@ -364,12 +406,18 @@ namespace GmailMobile.Localization
         public string SignOutConfirmMessage => T(nameof(SignOutConfirmMessage));
         public string SignOutFallbackConfirmMessage => T(nameof(SignOutFallbackConfirmMessage));
         public string SignOut => T("SignOut");
+        public string Account => T("Account");
+        public string AccountCurrent => T("AccountCurrent");
         public string AddAccount => T(nameof(AddAccount));
         public string SignInButton => T("SignInButton");
         public string Settings => T("Settings");
         public string Inbox => T("Inbox");
         public string Sent => T("Sent");
         public string Drafts => T("Drafts");
+        public string Spam => T("Spam");
+        public string MarkSpam => T("MarkSpam");
+        public string Reply => T("Reply");
+        public string SpamFailed => T("SpamFailed");
         public string Trash => T("Trash");
         public string Primary => T("Primary");
         public string Social => T("Social");
@@ -413,6 +461,14 @@ namespace GmailMobile.Localization
         public string DraftRemoveError => T("DraftRemoveError");
         public string ComposeNeedsFields => T("ComposeNeedsFields");
         public string SendingFailed => T("SendingFailed");
+        public string SendingOutcomeUnknown => T("SendingOutcomeUnknown");
+        public string Attach => T("Attach");
+        public string Attachments => T("Attachments");
+        public string RemoveAttachment => T("RemoveAttachment");
+        public string AttachmentLimit => T("AttachmentLimit");
+        public string AttachmentTooLarge => T("AttachmentTooLarge");
+        public string AttachmentReadFailed => T("AttachmentReadFailed");
+        public string AttachmentsDraftNote => T("AttachmentsDraftNote");
         public string ConnectGmail => T("ConnectGmail");
         public string Cancel => T("Cancel");
         public string AppPasswordTitle => T("AppPasswordTitle");
@@ -452,6 +508,11 @@ namespace GmailMobile.Localization
         public string MailUpdatesTimingNote => T("MailUpdatesTimingNote");
         public string MailUpdatesBrokerAvailable => T(nameof(MailUpdatesBrokerAvailable));
         public string MailUpdatesBrokerFallback => T(nameof(MailUpdatesBrokerFallback));
+        public string MailUpdatesTestButton => T(nameof(MailUpdatesTestButton));
+        public string MailUpdatesTestDescription => T(nameof(MailUpdatesTestDescription));
+        public string MailUpdatesTestSent => T(nameof(MailUpdatesTestSent));
+        public string MailUpdatesTestDisabled => T(nameof(MailUpdatesTestDisabled));
+        public string MailUpdatesTestError => T(nameof(MailUpdatesTestError));
         public string AppearanceTitle => T("AppearanceTitle");
         public string AppearanceDescription => T("AppearanceDescription");
         public string StorageTitle => T("StorageTitle");
@@ -511,11 +572,14 @@ namespace GmailMobile.Localization
                 case "SENT": return Sent;
                 case "DRAFTS": return Drafts;
                 case "TRASH": return Trash;
+                case "SPAM": return Spam;
                 default: return folder ?? string.Empty;
             }
         }
 
         public string ReaderReadableView => T(nameof(ReaderReadableView));
+        public string ReaderOriginalView => T(nameof(ReaderOriginalView));
+        public string ReaderBackToTop => T(nameof(ReaderBackToTop));
         public string ReaderPrevious => T(nameof(ReaderPrevious));
         public string ReaderNext => T(nameof(ReaderNext));
         public string ReaderSaveOriginal => T(nameof(ReaderSaveOriginal));
@@ -568,6 +632,8 @@ namespace GmailMobile.Localization
         private void RaiseAll()
         {
             Raise(nameof(ReaderReadableView));
+            Raise(nameof(ReaderOriginalView));
+            Raise(nameof(ReaderBackToTop));
             Raise(nameof(ReaderPrevious));
             Raise(nameof(ReaderNext));
             Raise(nameof(ReaderSaveOriginal));
@@ -599,6 +665,8 @@ namespace GmailMobile.Localization
             Raise(nameof(Compose));
             Raise(nameof(SignIn));
             Raise(nameof(SignOut));
+            Raise(nameof(Account));
+            Raise(nameof(AccountCurrent));
             Raise(nameof(AddAccount));
             Raise(nameof(SignOutConfirmTitle));
             Raise(nameof(SignOutConfirmMessage));
@@ -608,6 +676,10 @@ namespace GmailMobile.Localization
             Raise(nameof(Inbox));
             Raise(nameof(Sent));
             Raise(nameof(Drafts));
+            Raise(nameof(Spam));
+            Raise(nameof(MarkSpam));
+            Raise(nameof(Reply));
+            Raise(nameof(SpamFailed));
             Raise(nameof(Trash));
             Raise(nameof(Primary));
             Raise(nameof(Social));
@@ -651,6 +723,14 @@ namespace GmailMobile.Localization
             Raise(nameof(DraftRemoveError));
             Raise(nameof(ComposeNeedsFields));
             Raise(nameof(SendingFailed));
+            Raise(nameof(SendingOutcomeUnknown));
+            Raise(nameof(Attach));
+            Raise(nameof(Attachments));
+            Raise(nameof(RemoveAttachment));
+            Raise(nameof(AttachmentLimit));
+            Raise(nameof(AttachmentTooLarge));
+            Raise(nameof(AttachmentReadFailed));
+            Raise(nameof(AttachmentsDraftNote));
             Raise(nameof(ConnectGmail));
             Raise(nameof(Cancel));
             Raise(nameof(AppPasswordTitle));
@@ -690,6 +770,11 @@ namespace GmailMobile.Localization
             Raise(nameof(MailUpdatesTimingNote));
             Raise(nameof(MailUpdatesBrokerAvailable));
             Raise(nameof(MailUpdatesBrokerFallback));
+            Raise(nameof(MailUpdatesTestButton));
+            Raise(nameof(MailUpdatesTestDescription));
+            Raise(nameof(MailUpdatesTestSent));
+            Raise(nameof(MailUpdatesTestDisabled));
+            Raise(nameof(MailUpdatesTestError));
             Raise(nameof(AppearanceTitle));
             Raise(nameof(AppearanceDescription));
             Raise(nameof(StorageTitle));

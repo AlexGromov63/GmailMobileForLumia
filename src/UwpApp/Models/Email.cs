@@ -59,4 +59,17 @@ namespace GmailMobile.Models
             }
         }
     }
+
+    // Toast navigation carries account identity separately from the preview's
+    // mailbox/UIDVALIDITY/UID, which is unique only within one account.
+    internal sealed class EmailOpenRequest
+    {
+        internal EmailOpenRequest(string accountKey, Email email)
+        {
+            AccountKey = accountKey;
+            Email = email;
+        }
+        internal string AccountKey { get; }
+        internal Email Email { get; }
+    }
 }

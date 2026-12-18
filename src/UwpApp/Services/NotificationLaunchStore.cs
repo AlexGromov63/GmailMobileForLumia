@@ -159,11 +159,17 @@ namespace GmailMobile.Services
         public static bool Record(string accountKey, Email email)
         {
             var key = AccountStore.NormalizeKey(accountKey);
-            if (key == null || email == null) return false;
+            var record = CreateRecord(key, email);
+            return record != null && RecordRecord(record);
+        }
+
+        private static NotificationLaunchRecord CreateRecord(string key, Email email)
+        {
+            if (key == null || email == null) return null;
             string folder, validity;
             long uid;
-            if (!TryParseStableId(email.Id, out folder, out validity, out uid)) return false;
-            var record = new NotificationLaunchRecord
+            if (!TryParseStableId(email.Id, out folder, out validity, out uid)) return null;
+            return new NotificationLaunchRecord
             {
                 AccountKey = key,
                 EmailId = email.Id.Trim(),
@@ -179,7 +185,31 @@ namespace GmailMobile.Services
                 IsPartial = email.IsPartial,
                 StoredUtc = DateTime.UtcNow
             };
-            return RecordRecord(record);
+        }
+
+        // One serialized load/save cycle for an entire toast burst.
+        internal static bool RecordBatch(string accountKey, IReadOnlyList<Email> messages, bool includeSummary)
+        {
+            var key = AccountStore.NormalizeKey(accountKey);
+            if (key == null || messages == null || messages.Count == 0) return false;
+            lock (Sync)
+            {
+                var existing = LoadLocked(key);
+                var items = new List<NotificationLaunchRecord>(existing.Items);
+                foreach (var message in messages)
+                {
+                    var record = CreateRecord(key, message);
+                    if (record == null) return false;
+                    items.RemoveAll(item => string.Equals(item.EmailId, record.EmailId, StringComparison.Ordinal));
+                    items.Add(record);
+                }
+                items.Sort(CompareNewestFirst);
+                if (items.Count > MaxRecordsPerAccount)
+                    items.RemoveRange(MaxRecordsPerAccount, items.Count - MaxRecordsPerAccount);
+                existing.Items = items;
+                if (includeSummary) existing.SummaryAccountKey = key;
+                return SaveLocked(key, existing);
+            }
         }
 
         internal static bool RecordRecord(NotificationLaunchRecord record)
@@ -452,7 +482,6 @@ namespace GmailMobile.Services
                     await output.FlushAsync().ConfigureAwait(false);
                 }
                 await temporary.CopyAndReplaceAsync(target).AsTask().ConfigureAwait(false);
-                temporary = null;
                 return true;
             }
             catch (Exception)
@@ -471,14 +500,23 @@ namespace GmailMobile.Services
 
         private static async Task<bool> ClearCoreAsync(string normalizedKey)
         {
+            bool removed = true;
             try
             {
                 var folder = ApplicationData.Current.LocalFolder;
-                StorageFile file;
-                try { file = await folder.GetFileAsync(FileName(normalizedKey)).AsTask().ConfigureAwait(false); }
-                catch (FileNotFoundException) { return true; }
-                await file.DeleteAsync().AsTask().ConfigureAwait(false);
-                return true;
+                string canonical = FileName(normalizedKey);
+                var files = await folder.GetFilesAsync().AsTask().ConfigureAwait(false);
+                foreach (var file in files)
+                {
+                    bool target = file.Name.Equals(canonical, StringComparison.OrdinalIgnoreCase);
+                    bool temporary = file.Name.StartsWith(canonical + ".", StringComparison.OrdinalIgnoreCase) &&
+                        file.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+                    if (!target && !temporary) continue;
+                    try { await file.DeleteAsync().AsTask().ConfigureAwait(false); }
+                    catch (FileNotFoundException) { }
+                    catch (Exception) { removed = false; }
+                }
+                return removed;
             }
             catch (Exception)
             {
