@@ -17,7 +17,7 @@ namespace GmailMobile.Views
         private static readonly SemaphoreSlim DraftLock = new SemaphoreSlim(1, 1);
 
         private readonly ComposeEmailViewModel _vm;
-        private readonly string _draftFile = Services.AuthService.DraftFileName;
+        private string _draftFile = Services.AuthService.DraftFileName;
 
         public ComposeEmailPage()
         {
@@ -36,6 +36,14 @@ namespace GmailMobile.Views
                 ToTextBox.IsEnabled = SubjectTextBox.IsEnabled = BodyEditor.IsEnabled = false;
                 AttachButton.IsEnabled = false;
                 _restoreFailed = false;
+                if (e.Parameter is GmailMobile.Models.ReplyRequest reply)
+                {
+                    if (AuthService.Current?.Key != reply.AccountKey)
+                        throw new InvalidOperationException("The reply account changed.");
+                    _draftFile = reply.DraftFileName;
+                    _vm.To = reply.To;
+                    _vm.Subject = reply.Subject;
+                }
                 await RestoreDraftAsync();
             }
             catch (Exception)

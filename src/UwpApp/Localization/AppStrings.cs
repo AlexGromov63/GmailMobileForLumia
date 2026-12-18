@@ -204,7 +204,7 @@ namespace GmailMobile.Localization
             ["MailboxLoadMore"] = "Загрузить ещё письма",
             ["ReaderReadableView"] = "Режим чтения",
             ["ReaderOriginalView"] = "Исходный вид",
-            ["ReaderBackToTop"] = "В начало письма",
+            ["ReaderBackToTop"] = "В начало списка",
             ["ReaderPrevious"] = "Назад",
             ["ReaderNext"] = "Далее",
             ["ReaderSaveOriginal"] = "Сохранить оригинал",

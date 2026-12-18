@@ -901,7 +901,7 @@ namespace Windows.UI.Xaml.Controls
         public Task<ContentDialogResult> ShowAsync() => ShowAsyncCore(NextResult);
     }
     public sealed class ItemClickEventArgs : EventArgs { public object ClickedItem { get; set; } }
-    public enum Symbol { Mail, Send, Edit, Delete, People, Tag, Important, Message }
+    public enum Symbol { ReportHacked, Mail, Send, Edit, Delete, People, Tag, Important, Message }
 }
 namespace GmailMobile.Views
 {

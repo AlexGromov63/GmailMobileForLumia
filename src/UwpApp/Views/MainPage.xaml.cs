@@ -185,6 +185,7 @@ namespace GmailMobile.Views
             // This is gated in the view model by active, loaded, authenticated
             // state, so an early empty Loaded event cannot start speculative I/O.
             _vm.NotifyMailboxRendered();
+            UpdateTopButton();
         }
 
         private CategoryListState EnsureListState(ListView list)
@@ -292,6 +293,25 @@ namespace GmailMobile.Views
                 !ReferenceEquals(CurrentPosition, state.Category)) return;
             if (state.RestorePending) TryRestore(state);
             else SaveCategoryPosition(state);
+            UpdateTopButton();
+        }
+
+        private void UpdateTopButton()
+        {
+            var state = FindState(CurrentPosition);
+            ReturnToTopButton.Visibility = _isMailboxVisible && state?.Scroll != null &&
+                !state.RestorePending && state.Scroll.VerticalOffset >= Math.Max(240, state.Scroll.ViewportHeight)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ReturnToTop_Click(object sender, RoutedEventArgs e)
+        {
+            var state = FindState(CurrentPosition);
+            if (state?.Scroll == null) return;
+            state.Category.ResetScrollPosition();
+            bool changed;
+            SafeVisualTree.TryChangeView(state.Scroll, null, 0, null, true, out changed);
+            UpdateTopButton();
         }
 
         private static bool TryGetContainerTop(FrameworkElement container,

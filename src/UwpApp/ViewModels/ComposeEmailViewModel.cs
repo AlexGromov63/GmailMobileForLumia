@@ -14,6 +14,7 @@ namespace GmailMobile.ViewModels
 {
     public class ComposeEmailViewModel : INotifyPropertyChanged
     {
+        private readonly MailAccount _composeAccount = AuthService.Current;
         private string _to = string.Empty;
         public string To
         {
@@ -169,6 +170,11 @@ namespace GmailMobile.ViewModels
                 return false;
             }
 
+            if (!ReferenceEquals(_composeAccount, AuthService.Current))
+            {
+                LastError = AppStrings.Current.MessageMoved;
+                return false;
+            }
             IsSending = true;
             LastError = null;
             try

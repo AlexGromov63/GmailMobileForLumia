@@ -108,10 +108,10 @@ namespace GmailMobile.Views
 
         private void OriginalView_Click(object sender, RoutedEventArgs e) => _vm.RestoreHtmlView();
 
-        private async void ReturnToTop_Click(object sender, RoutedEventArgs e)
+        private void Reply_Click(object sender, RoutedEventArgs e)
         {
-            if (_vm.UseHtml) htmlPresenter?.ReturnToTop();
-            else await _vm.ReturnToTopAsync();
+            var reply = _vm.CreateReply();
+            if (reply != null) Frame.Navigate(typeof(ComposeEmailPage), reply);
         }
 
         private void AttachmentToggle_Click(object sender, RoutedEventArgs e)

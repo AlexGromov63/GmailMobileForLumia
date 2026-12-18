@@ -220,6 +220,37 @@
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />
 
+            <Button x:Name="ReturnToTopButton" Visibility="Collapsed" Width="44" Height="44" Padding="0"
+                    Margin="0,0,16,16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Background="{ThemeResource AppPageBackgroundBrush}"
+                    Foreground="{ThemeResource AppPrimaryTextBrush}"
+                    AutomationProperties.Name="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    ToolTipService.ToolTip="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    Click="ReturnToTop_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TopButtonBorder" CornerRadius="22" Background="{TemplateBinding Background}"
+                                BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.85" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.65" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.4" /></VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+                <SymbolIcon Symbol="Up" />
+            </Button>
             <StackPanel HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         MaxWidth="300"

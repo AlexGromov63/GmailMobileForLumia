@@ -44,6 +44,8 @@ internal static class Program
         await Check("IMAP category search and UID-based preview", ImapPreview);
         await Check("IMAP download, mark-read, move and UIDVALIDITY protection", ImapMutations);
         await Check("IMAP literal folder names", ImapLiteralFolders);
+        await Check("Spam move, fallback, UID guard and folder discovery", SpamCases);
+        await Check("Reply recipient, subject, draft and account isolation", ReplyCases);
         await Check("SMTP UTF-8 headers, body wrapping and recipient validation", SmtpCases);
         await Check("Credential restoration, rejection and empty-vault sign-out", AuthCases);
         await Check("Vault removal failures, fallback safety and draft naming", MultiAccountVaultCases);
@@ -784,6 +786,41 @@ internal static class Program
         using (var imap = new GmailImap()) await imap.TrashAsync(Account, "INBOX:7:9");
         Assert(StreamSocket.Connections.Last().Written.Contains("UID MOVE 9 \"[Gmail]/Trash\""), "Move command absent");
     }
+    private static async Task SpamCases()
+    {
+        string prefix = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1{0}\r\nA2 OK capability\r\n* LIST (\\Junk) \"/\" \"[Gmail]/Spam\"\r\nA3 OK list\r\n* OK [UIDVALIDITY 7]\r\nA4 OK selected\r\n";
+        foreach (bool move in new[] { true, false })
+        {
+            Reply(string.Format(prefix, move ? " MOVE" : "") + "A5 OK moved\r\n");
+            using (var imap = new GmailImap()) await imap.SpamAsync(Account, "INBOX:7:9");
+            Assert(StreamSocket.Connections.Last().Written.Contains(move
+                ? "UID MOVE 9 \"[Gmail]/Spam\"" : "UID STORE 9 +X-GM-LABELS (\"[Gmail]/Spam\")"), "Spam command incorrect");
+        }
+        Reply(string.Format(prefix, " MOVE"));
+        using (var imap = new GmailImap()) await Throws<IOException>(() => imap.SpamAsync(Account, "INBOX:8:9"));
+        Assert(!StreamSocket.Connections.Last().Written.Contains("UID MOVE"), "Stale UIDVALIDITY moved mail");
+        Reply("* OK ready\r\nA1 OK login\r\n* LIST (\\Junk) \"/\" \"[Gmail]/Spam\"\r\nA2 OK list\r\n* 0 EXISTS\r\n* OK [UIDVALIDITY 7]\r\nA3 OK examined\r\n");
+        using (var imap = new GmailImap()) Equal(0, (await imap.FetchAsync(Account, "SPAM", 25)).Length, "Spam folder lookup");
+    }
+
+    private static async Task ReplyCases()
+    {
+        var request = ReplyRequest.Create(new Email { Id = "INBOX:7:9", From = "Name <sender@example.com>", Subject = "Hello" }, Account.Key);
+        Equal("sender@example.com", request.To, "Reply recipient");
+        Equal("Re: Hello", request.Subject, "Reply subject");
+        var same = ReplyRequest.Create(new Email { Id = "INBOX:7:9", From = request.To, Subject = "RE: Hello" }, Account.Key);
+        Equal("RE: Hello", same.Subject, "Duplicate reply prefix");
+        Equal(request.DraftFileName, same.DraftFileName, "Reply draft unstable");
+        Assert(ReplyRequest.Create(new Email { From = "sender@example.com\r\nBcc: other@example.com" }, Account.Key) == null, "Unsafe reply header accepted");
+        var other = ReplyRequest.Create(new Email { Id = "INBOX:7:9", From = request.To }, "other@example.com");
+        Assert(request.DraftFileName != other.DraftFileName, "Reply drafts cross accounts");
+        await SignIn();
+        var vm = new ComposeEmailViewModel { To = request.To, Subject = request.Subject, Body = "Reply", IsReady = true };
+        await AuthService.SignOutAsync();
+        Assert(!await vm.SendAsync(), "Old composer sent after account changed");
+        await ResetAccounts();
+    }
+
     private static async Task ImapLiteralFolders()
     {
         Reply("* OK ready\r\nA1 OK login\r\n* LIST (\\Sent) \"/\" {12}\r\n[Gmail]/Sent\r\nA2 OK list\r\n* 0 EXISTS\r\n* OK [UIDVALIDITY 7]\r\nA3 OK examined\r\n");
@@ -3434,6 +3471,10 @@ internal static class Program
     private static Task CategoryScrollSourceCases()
     {
         string app = Path.Combine(Root(), "src/UwpApp");
+        string readerMarkup = File.ReadAllText(Path.Combine(app, "Views/EmailDetailPage.xaml"));
+        string listMarkup = File.ReadAllText(Path.Combine(app, "Views/MainPage.xaml"));
+        Assert(!readerMarkup.Contains("ReturnToTopButton") && listMarkup.Contains("ReturnToTopButton"),
+            "Floating top button must belong to the mailbox list");
         string view = File.ReadAllText(Path.Combine(app, "Views/MainPage.xaml.cs"));
         string xaml = File.ReadAllText(Path.Combine(app, "Views/MainPage.xaml"));
         Assert(view.Contains("ScrollAnchorId") && view.Contains("ScrollAnchorTop") &&

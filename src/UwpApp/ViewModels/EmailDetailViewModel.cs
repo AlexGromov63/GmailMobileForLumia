@@ -171,6 +171,11 @@ namespace GmailMobile.ViewModels
         public event Action DeleteSucceeded;
 
         private bool HasCurrentDocument => documentSession?.IsCurrent == true && document?.Complete == true;
+        public bool CanReply => CreateReply() != null;
+
+        internal Models.ReplyRequest CreateReply() => !closed && !IsDeleting && !accountChanged &&
+            documentSession?.IsCurrent == true ? Models.ReplyRequest.Create(SelectedEmail, documentSession.Account.Key) : null;
+
         private bool CanUseFiles => !closed && !busy && !IsDeleting && HasCurrentDocument;
         private string DiagnosticMessageId
         {
@@ -626,7 +631,7 @@ namespace GmailMobile.ViewModels
         private void Update()
         {
             Notify(nameof(IsLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); Notify(nameof(IsDeleting)); Notify(nameof(CanRetry));
-            Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus)); Notify(nameof(CanRestoreHtml));
+            Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus)); Notify(nameof(CanRestoreHtml)); Notify(nameof(CanReply));
             Notify(nameof(LastError)); Notify(nameof(PageInfo)); UpdateCommands();
         }
         private void UpdateCommands()

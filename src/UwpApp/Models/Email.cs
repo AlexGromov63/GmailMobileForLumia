@@ -60,6 +60,37 @@ namespace GmailMobile.Models
         }
     }
 
+    internal sealed class ReplyRequest
+    {
+        internal string AccountKey { get; private set; }
+        internal string MessageId { get; private set; }
+        internal string To { get; private set; }
+        internal string Subject { get; private set; }
+        internal static ReplyRequest Create(Email email, string accountKey)
+        {
+            if (email == null || string.IsNullOrEmpty(accountKey)) return null;
+            string sender = (email.From ?? "").Trim();
+            if (sender.IndexOfAny(new[] { '\r', '\n' }) >= 0) return null;
+            int open = sender.LastIndexOf('<');
+            if (open >= 0 && sender.EndsWith(">", StringComparison.Ordinal))
+                sender = sender.Substring(open + 1, sender.Length - open - 2).Trim();
+            if (!Services.MailConnection.IsAddress(sender)) return null;
+            string subject = (email.Subject ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return new ReplyRequest { AccountKey = accountKey, MessageId = email.Id,
+                To = sender, Subject = subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
+                    ? subject : "Re: " + subject };
+        }
+        internal string DraftFileName
+        {
+            get
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    return "reply-" + BitConverter.ToString(sha.ComputeHash(
+                        System.Text.Encoding.UTF8.GetBytes(AccountKey + "\n" + MessageId))).Replace("-", "") + ".json";
+            }
+        }
+    }
+
     // Toast navigation carries account identity separately from the preview's
     // mailbox/UIDVALIDITY/UID, which is unique only within one account.
     internal sealed class EmailOpenRequest
