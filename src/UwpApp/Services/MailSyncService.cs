@@ -68,6 +68,9 @@ namespace GmailMobile.Services
         /// <summary>Total new UIDs seen; can exceed NewMessages.Count.</summary>
         public int NewMessageCount { get; internal set; }
 
+        /// <summary>Fresh arrivals, excluding retries of previously discovered notifications.</summary>
+        public bool HasNewArrivals { get; internal set; }
+
         /// <summary>True when this run established a baseline and reported no history.</summary>
         public bool IsBaseline { get; internal set; }
 
@@ -775,6 +778,7 @@ namespace GmailMobile.Services
             result.UnreadCount = snapshot.UnreadCount;
             result.IsBaseline = baseline;
             result.NewMessageCount = baseline ? 0 : snapshot.NewMessageCount;
+            result.HasNewArrivals = !baseline && snapshot.HighestFetchedUid > state.HighWaterUid;
             result.NewMessages = baseline
                 ? MailSyncResult.NoMessages
                 : new System.Collections.ObjectModel.ReadOnlyCollection<Email>(snapshot.NewMessages);

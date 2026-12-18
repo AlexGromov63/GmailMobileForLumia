@@ -102,8 +102,12 @@
     </Grid>
     <Page.BottomAppBar>
         <CommandBar>
-            <AppBarButton Icon="Reply" Label="{Binding Reply, Source={StaticResource Strings}}"
-                          IsEnabled="{Binding CanReply}" Click="Reply_Click" />
+            <AppBarButton Label="{Binding Reply, Source={StaticResource Strings}}"
+                          IsEnabled="{Binding CanReply}" Click="Reply_Click">
+                <AppBarButton.Icon>
+                    <PathIcon Data="M 9,4 L 2,10 L 9,16 L 9,12 C 14,12 17,14 20,18 C 20,11 16,7 9,7 Z" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton Icon="Download" Label="{Binding ReaderSaveOriginal, Source={StaticResource Strings}}"
                           Command="{Binding SaveOriginalCommand}" />
             <AppBarButton Icon="Attach" Label="{Binding ReaderAttachments, Source={StaticResource Strings}}"

@@ -51,6 +51,7 @@ namespace GmailMobile.Services
             internal bool PendingActivity;
             internal bool DebounceWorkerRunning;
             internal bool SyncNeedsRetry;
+            internal DateTime LastReconciledUtc;
             internal Task RecoveryTask;
             internal TaskCompletionSource<bool> SuspendGate;
             internal int ConsecutiveFailures;
@@ -60,6 +61,7 @@ namespace GmailMobile.Services
                 Account = account;
                 AccountKey = account.Key;
                 Generation = generation;
+                LastReconciledUtc = Options.UtcNow();
                 RuntimeToken = Cancellation.Token;
                 ActivityCancellation = CancellationTokenSource.CreateLinkedTokenSource(RuntimeToken);
                 ActivityToken = ActivityCancellation.Token;
@@ -618,6 +620,14 @@ namespace GmailMobile.Services
 
                         session.MailboxActivity += activityHandler;
                         attachedActivity = true;
+                        // SELECT reports arrivals that occurred while disconnected;
+                        // Gmail need not repeat them as a new EXISTS during IDLE.
+                        var saved = SyncStateStore.Load(rt.AccountKey);
+                        bool catchUp = !saved.IsBaselineInitialized ||
+                            (session.SelectedUidValidity != null && saved.UidValidity != session.SelectedUidValidity) ||
+                            (session.SelectedUidNext > 0 && saved.HighWaterUid < session.SelectedUidNext - 1);
+                        PlatformDiagnostics.Step("mail live: IDLE connected; catch-up=" + catchUp);
+                        if (catchUp) ScheduleActivity(rt);
                         StartStableReset(rt, session, cancellation);
                         await session.RunIdleAsync(cancellation, adopted).ConfigureAwait(false);
 
@@ -749,9 +759,9 @@ namespace GmailMobile.Services
             }
         }
 
-        // A dropped IDLE connection or failed STATUS must not wait for another
-        // mailbox event (which may never arrive). Healthy IDLE sessions do not
-        // open polling connections; recovery is bounded to one pass per interval.
+        // Recover failed syncs and reconcile a silent foreground session at a
+        // bounded interval. A half-open socket can look Idle while never delivering
+        // an event. This safety check stops with the foreground runtime.
         private static async Task RunRecoveryAsync(LiveRuntime rt, CancellationToken cancellation)
         {
             try
@@ -764,8 +774,14 @@ namespace GmailMobile.Services
                     if (!CanRun(rt)) return;
                     bool needed;
                     lock (Sync)
+                    {
+                        bool overdue = Options.ForegroundSafetyInterval > TimeSpan.Zero &&
+                            Options.UtcNow() - rt.LastReconciledUtc >= Options.ForegroundSafetyInterval;
                         needed = state != InboxLiveConnectionState.NoIdleFallback &&
-                            (rt.SyncNeedsRetry || state == InboxLiveConnectionState.Backoff);
+                            (rt.SyncNeedsRetry || state == InboxLiveConnectionState.Backoff || overdue);
+                        PlatformDiagnostics.Step("mail live: state=" + state + "; retry=" + rt.SyncNeedsRetry +
+                            "; safety-due=" + overdue + "; sync-requests=" + syncRequests);
+                    }
                     if (needed) ScheduleActivity(rt);
                 }
             }
@@ -792,8 +808,13 @@ namespace GmailMobile.Services
             lock (Sync)
             {
                 rt.SyncNeedsRetry = !success;
-                if (success) lastSyncError = null;
+                if (success)
+                {
+                    lastSyncError = null;
+                    rt.LastReconciledUtc = Options.UtcNow();
+                }
             }
+            PlatformDiagnostics.Step("mail live: sync completed; success=" + success);
         }
 
         private static void StartStableReset(LiveRuntime rt, GmailIdleSession session,

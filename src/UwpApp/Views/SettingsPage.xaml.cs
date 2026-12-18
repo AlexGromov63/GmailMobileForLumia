@@ -86,9 +86,15 @@ namespace GmailMobile.Views
             try
             {
                 var notifier = ToastNotificationManager.CreateToastNotifier();
-                if (notifier == null || notifier.Setting != NotificationSetting.Enabled)
+                if (notifier == null)
                 {
-                    ShowTestNotificationStatus(strings.MailUpdatesTestDisabled, true);
+                    ShowTestNotificationStatus(strings.MailUpdatesTestError, true);
+                }
+                else if (notifier.Setting != NotificationSetting.Enabled)
+                {
+                    var setting = notifier.Setting;
+                    PlatformDiagnostics.Step("test toast blocked: " + setting);
+                    ShowTestNotificationStatus(MailNotificationService.DescribeNotificationSetting(setting), true);
                 }
                 else
                 {

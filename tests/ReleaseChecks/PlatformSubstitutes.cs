@@ -1887,7 +1887,7 @@ namespace Windows.Data.Xml.Dom
 
 namespace Windows.UI.Notifications
 {
-    public enum NotificationSetting { Enabled = 0, DisabledForUser = 1, DisabledByGroupPolicy = 2, DisabledByManifest = 3 }
+    public enum NotificationSetting { Enabled = 0, DisabledForApplication = 1, DisabledForUser = 2, DisabledByGroupPolicy = 3, DisabledByManifest = 4 }
 
     public sealed class ToastNotification
     {

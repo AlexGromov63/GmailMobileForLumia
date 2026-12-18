@@ -72,6 +72,7 @@ internal static class Program
         await Check("Category scroll-anchor lifecycle source checks", CategoryScrollSourceCases);
         await Check("Category scroll visual-tree startup lifecycle", CategoryScrollVisualTreeCases);
         await Check("Mailbox scroll session reset and message return", ScrollSessionCases);
+        await Check("Cross-category temporary new-mail status", NewMailNoticeCases);
         await Check("Settings notification status uses declarative theme resources", NotificationStatusResourceCases);
         await Check("Persistent preview order, bounds, atomic recovery and account isolation", PersistentPreviewStorageCases);
         await Check("Persistent first-page cursor and stale/offline restart", PersistentPreviewPagingCases);
@@ -121,6 +122,7 @@ internal static class Program
         await Check("Goal E CAPABILITY, IDLE events and no-IDLE fallback", GoalEIdleProtocolCases);
         await Check("Goal E DONE/re-IDLE cadence and cancellation", GoalEIdleReIdleCases);
         await Check("Foreground startup establishes baseline before IDLE", ForegroundBaselineCases);
+        await Check("Reconnect catch-up and silent IDLE update inbox and notify", LiveCatchupCases);
         await Check("Failed foreground sync retries without another arrival", ForegroundRecoveryCases);
         await Check("Goal E live activity coalesces into one foreground sync", GoalELiveCoalescingCases);
         await Check("Goal E live activity uses the shared notification path once", GoalENotificationCases);
@@ -383,6 +385,22 @@ internal static class Program
     private static Task UwpCompatibilityChecks()
     {
         string root = Path.Combine(Root(), "src/UwpApp");
+        // Audited Windows.UI.Xaml.Controls.Symbol names used by this app,
+        // available at minimum OS 15063. Icon strings are converted only when
+        // Windows instantiates XAML; C# compilation cannot reject Icon="Reply".
+        // https://learn.microsoft.com/en-us/uwp/api/windows.ui.xaml.controls.symbol
+        var supportedIcons = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "MailReply", "Attach", "Delete", "Send", "AlignLeft", "Back", "Download",
+            "ReportHacked", "ViewAll", "Contact", "Mail", "Refresh", "Setting", "Up"
+        };
+        foreach (string markup in Directory.GetFiles(Path.Combine(root, "Views"), "*.xaml"))
+            foreach (var attribute in XDocument.Load(markup).Descendants().Attributes()
+                .Where(a => (a.Name.LocalName == "Icon" || a.Name.LocalName == "Symbol") &&
+                    !a.Value.StartsWith("{Binding ", StringComparison.Ordinal)))
+                Assert(supportedIcons.Contains(attribute.Value),
+                    "Unaudited or invalid UWP symbol '" + attribute.Value + "' in " + Path.GetFileName(markup));
+
         var winrtConfigureAwaitOperations = new HashSet<string>(StringComparer.Ordinal)
         {
             "GetFileAsync", "CreateFileAsync", "DeleteAsync", "CopyAndReplaceAsync",
@@ -1753,7 +1771,7 @@ internal static class Program
         string accountDialog = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/AccountDialog.xaml"));
         Assert(xaml.Contains("Command=\"{Binding AccountCommand}\"") &&
             xaml.Contains("Label=\"{Binding AccountButtonText}\"") &&
-            xaml.Contains("AutomationProperties.Name=\"{Binding AccountSubtitle}\"") &&
+            xaml.Contains("AutomationProperties.Name=\"{Binding HeaderSubtitle}\"") &&
             accountDialog.Contains("x:Name=\"AccountList\"") &&
             accountDialog.Contains("AddAccountButton_Click") && accountDialog.Contains("SignOutButton_Click") &&
             xaml.Contains("ItemsSource=\"{Binding Folders}\"") &&
@@ -1960,7 +1978,8 @@ internal static class Program
             Reply(PreviewPage(66));
             events.Clear();
             AuthService.Reject(AuthService.Current);
-            await WaitForIdle(vm);
+            await WaitUntil(() => !vm.IsLoading && vm.Emails.Any(email => email.Id == "INBOX:7:66"),
+                "rejection fallback reconciliation");
             Equal(second.Key, AuthService.Current.Key, "Rejection did not fall back");
             Equal(1, events.Count, "Rejection raised the wrong number of AuthChanged events");
             Equal(1, vm.SavedAccounts.Count, "Rejected account remained in the picker list");
@@ -2168,6 +2187,7 @@ internal static class Program
             Reply(PreviewPage(12));
             Task load = vm.LoadEmailsAsync();
             Assert(vm.IsLoading, "In-flight load fixture did not start");
+            await WaitUntil(() => StreamSocket.Replies.Count == 0, "mailbox load owns its scripted reply");
             SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.None;
             await vm.AddAccountAsync();
             Assert(vm.IsLoading, "Cancelled add-account cancelled the in-flight load");
@@ -2188,6 +2208,7 @@ internal static class Program
             Reply(PreviewPage(13));
             Task load2 = vm.LoadEmailsAsync();
             Assert(vm.IsLoading, "In-flight load fixture did not start");
+            await WaitUntil(() => StreamSocket.Replies.Count == 0, "mailbox load owns its scripted reply");
             SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
             await vm.AddAccountAsync(); // verification finds no reply: fails
             Assert(AuthService.IsAuthenticated && vm.SavedAccounts.Count == 1,
@@ -3433,6 +3454,40 @@ internal static class Program
         }
     }
 
+    private static async Task NewMailNoticeCases()
+    {
+        await SignIn();
+        Reply(PreviewPage(1));
+        var vm = new MainPageViewModel();
+        try
+        {
+            vm.Activate(); await WaitForIdle(vm);
+            Reply(PreviewPage(2));
+            vm.SelectedCategory = vm.Categories[1]; await WaitForIdle(vm);
+            GoalDSaveBaseline(Account.Key, 0, highWater: 2, notified: 2);
+            Reply(Open(1) + StatusLine(1, 4) + "* SEARCH 3\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender <sender@example.com>", "New arrival"), uid: 3) + "A5 OK fetch\r\n");
+            await MailSyncService.RequestAsync(MailSyncTrigger.Foreground, MailSyncScope.ActiveOnly,
+                Account.Key, CancellationToken.None);
+            Assert(vm.HasNewMailNotice, "New mail in another category was invisible");
+            Equal(AppStrings.Current.NewMailNotice, vm.HeaderSubtitle, "Arrival did not replace account subtitle");
+            Equal(Account.Address, vm.AccountSubtitle, "Temporary status changed the account identity");
+            Equal("social", vm.SelectedCategory.Id, "Arrival changed the selected category");
+            await Task.Delay(6200);
+            Assert(!vm.HasNewMailNotice, "Temporary status did not expire");
+            Equal(vm.AccountSubtitle, vm.HeaderSubtitle, "Account email did not return after notice");
+            Equal("social", vm.SelectedCategory.Id, "Status expiration changed category");
+            SyncStateStore.SetNotificationRetry(Account.Key, "7", 3);
+            Reply(Open(1) + StatusLine(1, 4) + "* SEARCH 3\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender <sender@example.com>", "New arrival"), uid: 3) + "A5 OK fetch\r\n");
+            var retry = await MailSyncService.RequestAsync(MailSyncTrigger.Foreground, MailSyncScope.ActiveOnly,
+                Account.Key, CancellationToken.None);
+            Assert(!retry.ResultFor(Account.Key).HasNewArrivals && !vm.HasNewMailNotice,
+                "Blocked notification retry announced the old message as new again");
+        }
+        finally { vm.Deactivate(); await ResetAccounts(); }
+    }
+
     private static async Task ScrollSessionCases()
     {
         await SignIn();
@@ -3487,6 +3542,23 @@ internal static class Program
             xaml.Contains("LayoutUpdated=\"MailboxList_LayoutUpdated\""),
             "Virtualized list is not configured to retain its visible items");
         Assert(!view.Contains("DispatcherTimer"), "Scroll restoration races layout with an arbitrary timer");
+        Assert(!view.Contains("_categoryHeaders") &&
+            xaml.Contains("x:Name=\"CategoryHeaderRoot\" Tag=\"{Binding Id}\"") &&
+            xaml.Contains("LayoutUpdated=\"MailboxPivot_LayoutUpdated\""),
+            "Underline must resolve currently attached category headers after layout");
+        string indicator = MethodBody(view, "private void UpdateCategoryUnderline(");
+        Assert(indicator.Contains("_vm.SelectedCategory?.Id") &&
+            indicator.IndexOf("_underlineTarget = target", StringComparison.Ordinal) >
+            indicator.IndexOf("_underlineAnimation.Begin()", StringComparison.Ordinal),
+            "Underline must use current selection and leave failed animation retryable");
+        string returnToMailbox = MethodBody(view, "protected override void OnNavigatedTo(");
+        Assert(returnToMailbox.Contains("ResetCategoryUnderline()") &&
+            returnToMailbox.Contains("QueueCategoryUnderlineUpdate()"),
+            "Cached mailbox return must explicitly reposition the underline");
+        string propertyChanged = MethodBody(view, "private void MainPageViewModel_PropertyChanged(");
+        Assert(propertyChanged.Contains("nameof(MainPageViewModel.SelectedCategory)") &&
+            propertyChanged.Contains("QueueCategoryUnderlineUpdate()"),
+            "View-model category changes must refresh underline independently of Pivot event timing");
         string reset = MethodBody(view, "private void ResetStaleScrollViewer(");
         Assert(reset.Contains("DetachScrollViewer(state)") && !reset.Contains("RestorePending = false") &&
             !reset.Contains("CompleteRestore") && !reset.Contains("ScrollAnchorId =") &&
@@ -6545,6 +6617,19 @@ internal static class Program
             Assert(privateXml.Contains(AppStrings.Current.NotificationPrivateMessageBody), "Private generic text missing");
             settings.ShowMessageDetails = true;
 
+            var blockingSettings = new[] { NotificationSetting.DisabledForApplication,
+                NotificationSetting.DisabledForUser, NotificationSetting.DisabledByGroupPolicy,
+                NotificationSetting.DisabledByManifest };
+            var reasons = new HashSet<string>();
+            foreach (var blockingSetting in blockingSettings)
+            {
+                reasons.Add(MailNotificationService.DescribeNotificationSetting(blockingSetting));
+                ToastNotifier.NextSetting = blockingSetting;
+                Equal(0, MailNotificationService.HandleResult(GoalDResult(key, "me@example.com", "7", false, 1,
+                    GoalDEmail("INBOX:7:114", "D <d@example.com>", "S114"))), "Blocked toast shown");
+                Equal(114L, SyncStateStore.Load(key).NotificationRetryUid, "Blocked toast lost retry cursor");
+            }
+            Equal(4, reasons.Count, "Notification blockers must have distinct actionable explanations");
             // System setting disabled -> no crash, no toast; re-enabled works.
             ToastNotifier.NextSetting = NotificationSetting.DisabledForUser;
             Equal(0, MailNotificationService.HandleResult(GoalDResult(key, "me@example.com", "7", false, 1,
@@ -7196,6 +7281,52 @@ internal static class Program
             }
         }
         finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task LiveCatchupCases()
+    {
+        foreach (bool reconnect in new[] { true, false })
+        {
+            await GoalEAccountAsync(Account.Address);
+            GoalDResetStores(Account.Key);
+            GoalDSaveBaseline(Account.Key, 0);
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.ForegroundOverrideForTests = true;
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            MailUpdateSettings.Current.NotifyWhileForeground = true;
+            InboxLiveService.Options = new IdleLiveOptions
+            {
+                DebounceInterval = TimeSpan.FromMilliseconds(5),
+                RecoveryInterval = TimeSpan.FromMilliseconds(20),
+                ForegroundSafetyInterval = reconnect ? TimeSpan.FromMinutes(1) : TimeSpan.FromMilliseconds(60)
+            };
+            int changes = 0;
+            EventHandler<MailSyncCompletedEventArgs> handler = (sender, args) => Interlocked.Increment(ref changes);
+            MailSyncService.InboxChanged += handler;
+            try
+            {
+                string greeting = GoalEIdleOpen();
+                if (reconnect) greeting = greeting.Replace("A3 OK selected", "* OK [UIDNEXT 101]\r\nA3 OK selected");
+                GoalEScript(greeting + "+ idling\r\n");
+                Reply(Open(1) + StatusLine(1, 101) + "* SEARCH 100\r\nA4 OK search\r\n" +
+                    HeaderFetch(SyncHeader("Sender <sender@example.com>", "New arrival"), uid: 100) + "A5 OK fetch\r\n");
+                await InboxLiveService.StartAsync();
+                await WaitUntil(() => Volatile.Read(ref changes) >= 1 && ToastNotifier.Shown.Count >= 1,
+                    reconnect ? "SELECT catch-up without EXISTS" : "silent IDLE safety sync");
+                Equal(100L, SyncStateStore.Load(Account.Key).HighWaterUid, "Catch-up did not advance processed UID");
+                Equal(1, ToastNotifier.Shown.Count, "Catch-up duplicated notification");
+                Assert(!ToastNotifier.Shown[0].SuppressPopup, "Foreground popup preference ignored");
+                Assert(InboxLiveService.CurrentSession != null, "Safety sync replaced the live session");
+            }
+            finally
+            {
+                MailSyncService.InboxChanged -= handler;
+                await GoalEResetAsync();
+                MailNotificationService.ResetForTests();
+                ToastNotificationManager.ResetForTests();
+                MailUpdateSettings.Current.NotifyWhileForeground = false;
+            }
+        }
     }
 
     private static async Task ForegroundRecoveryCases()

@@ -95,7 +95,8 @@
             </ListView>
         </DataTemplate>
         <DataTemplate x:Key="CategoryHeaderTemplate">
-            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6" AutomationProperties.Name="{Binding Name}">
+            <StackPanel x:Name="CategoryHeaderRoot" Tag="{Binding Id}"
+                        Width="{Binding HeaderWidth}" Padding="0,6" AutomationProperties.Name="{Binding Name}">
                 <SymbolIcon Symbol="{Binding Symbol}" Foreground="{Binding AccentBrush}" HorizontalAlignment="Center" />
                 <TextBlock Text="{Binding Name}" FontSize="11" TextAlignment="Center" TextTrimming="CharacterEllipsis"
                            MaxLines="1" Margin="0,4,0,0" />
@@ -130,10 +131,12 @@
                 <!-- Read-only identity line: full account management lives in
                      the bottom Account button's dialog, never in the header. -->
                 <TextBlock Margin="0,1,0,0"
-                           Text="{Binding AccountSubtitle}"
+                           Text="{Binding HeaderSubtitle}"
                            Style="{StaticResource AppSecondaryTextStyle}"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.Name="{Binding AccountSubtitle}" />
+                           AutomationProperties.Name="{Binding HeaderSubtitle}"
+                           AutomationProperties.LiveSetting="Polite" />
+
             </StackPanel>
 
             <ComboBox x:Name="FolderPicker"
@@ -189,13 +192,14 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="3" Background="Transparent">
+        <Grid x:Name="MailboxSurface" Grid.Row="3" Background="Transparent">
             <Pivot x:Name="MailboxPivot" ItemsSource="{Binding Categories}"
                    SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
-                   IsHeaderItemsCarouselEnabled="True"
+                   IsHeaderItemsCarouselEnabled="False"
                    HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
                    ItemTemplate="{StaticResource MailboxListTemplate}"
                    SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
+                   LayoutUpdated="MailboxPivot_LayoutUpdated"
                    SelectionChanged="MailboxPivot_SelectionChanged"
                    Padding="0" Margin="0"
                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
@@ -216,6 +220,13 @@
                     </Style>
                 </Pivot.Resources>
             </Pivot>
+            <!-- Overlay follows the realized header, without intercepting swipes. -->
+            <Border x:Name="CategoryUnderline" Width="24" Height="3" CornerRadius="1.5"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="0"
+                    IsHitTestVisible="False" Background="{ThemeResource SystemControlForegroundAccentBrush}"
+                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
+                <Border.RenderTransform><TranslateTransform x:Name="CategoryUnderlineOffset" /></Border.RenderTransform>
+            </Border>
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MailboxListTemplate}"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />

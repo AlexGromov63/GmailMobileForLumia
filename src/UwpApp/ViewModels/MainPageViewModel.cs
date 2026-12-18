@@ -199,6 +199,7 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        public string HeaderSubtitle => HasNewMailNotice ? AppStrings.Current.NewMailNotice : AccountSubtitle;
         public string AccountSubtitle => AuthService.Current?.Address ?? AppStrings.Current.SignInToGmail;
         public bool CanCompose => AuthService.IsAuthenticated;
         // Short fixed label for the single bottom Account button: a long
@@ -468,6 +469,8 @@ namespace GmailMobile.ViewModels
         {
             if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             _cacheAccount = AuthService.Current;
+            HasNewMailNotice = false;
+            ++_noticeVersion;
             _activeLoadGeneration = ++_generationCounter;
             _prefetchStarted = false;
             _prefetchCancelled = false;
@@ -637,6 +640,35 @@ namespace GmailMobile.ViewModels
         /// </summary>
         public event EventHandler AccountManagementRequested;
         public RelayCommand AccountCommand { get; }
+        private int _noticeVersion;
+        private static readonly TimeSpan NewMailNoticeDuration = TimeSpan.FromSeconds(6);
+        private bool _hasNewMailNotice;
+        public bool HasNewMailNotice
+        {
+            get => _hasNewMailNotice;
+            private set { _hasNewMailNotice = value; OnPropertyChanged(); OnPropertyChanged(nameof(HeaderSubtitle)); }
+        }
+        private void OnMailSyncCompleted(object sender, MailSyncCompletedEventArgs args)
+        {
+            string key = AuthService.Current?.Key;
+            var result = key == null ? null : args?.Run?.ResultFor(key);
+            if (result == null || !result.IsSuccess || result.IsBaseline || !result.HasNewArrivals) return;
+            RunOnUi(() =>
+            {
+                if (!_isActive || AuthService.Current?.Key != key) return;
+                HasNewMailNotice = true;
+                _ = ClearNewMailNoticeAsync(++_noticeVersion, key);
+            });
+        }
+        private async Task ClearNewMailNoticeAsync(int version, string accountKey)
+        {
+            await Task.Delay(NewMailNoticeDuration);
+            RunOnUi(() =>
+            {
+                if (version == _noticeVersion && AuthService.Current?.Key == accountKey)
+                    HasNewMailNotice = false;
+            });
+        }
 
         private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
         private bool _subscribed;
@@ -693,6 +725,7 @@ namespace GmailMobile.ViewModels
                 AppStrings.Current.LanguageChanged += OnLanguageChanged;
                 AuthService.AuthChanged += OnAuthChanged;
                 EmailService.EmailChanged += OnEmailChanged;
+                MailSyncService.SyncCompleted += OnMailSyncCompleted;
                 _subscribed = true;
             }
             // Accounts may have been added, removed, or rejected while this
@@ -710,6 +743,8 @@ namespace GmailMobile.ViewModels
             SaveCurrentMailbox(true);
             QueuePersistAllMailboxes();
             _isActive = false;
+            ++_noticeVersion;
+            HasNewMailNotice = false;
             _activeLoadGeneration = ++_generationCounter;
             CancelLoad();
             if (_subscribed)
@@ -717,6 +752,7 @@ namespace GmailMobile.ViewModels
                 AppStrings.Current.LanguageChanged -= OnLanguageChanged;
                 AuthService.AuthChanged -= OnAuthChanged;
                 EmailService.EmailChanged -= OnEmailChanged;
+                MailSyncService.SyncCompleted -= OnMailSyncCompleted;
                 _subscribed = false;
             }
         }
@@ -1930,7 +1966,11 @@ namespace GmailMobile.ViewModels
         }
 
         public event PropertyChangedEventHandler PropertyChanged;
-        protected void OnPropertyChanged([CallerMemberName] string name = null) =>
+        protected void OnPropertyChanged([CallerMemberName] string name = null)
+        {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+            if (name == nameof(AccountSubtitle))
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderSubtitle)));
+        }
     }
 }

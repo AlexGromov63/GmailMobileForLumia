@@ -21,6 +21,7 @@ namespace GmailMobile.Services
         internal TimeSpan DebounceInterval { get; set; } = TimeSpan.FromMilliseconds(300);
         internal TimeSpan NoIdleFallbackInterval { get; set; } = TimeSpan.FromSeconds(30);
         internal TimeSpan RecoveryInterval { get; set; } = TimeSpan.FromSeconds(30);
+        internal TimeSpan ForegroundSafetyInterval { get; set; } = TimeSpan.FromSeconds(60);
         internal int[] BackoffSeconds { get; set; } = { 5, 10, 30, 60, 120 };
         internal TimeSpan StableConnectionDuration { get; set; } = TimeSpan.FromSeconds(60);
         internal TimeSpan BrokerKeepAlive { get; set; } = TimeSpan.FromMinutes(25);
@@ -115,6 +116,8 @@ namespace GmailMobile.Services
 
         internal MailAccount Account => account;
         internal bool SupportsIdle { get; private set; }
+        internal long SelectedUidNext { get; private set; }
+        internal string SelectedUidValidity => validity;
         internal bool IsInIdle => inIdle;
         internal bool IsBrokerPrepared => brokerPrepared;
         internal bool HasCapability(string capability) => capabilities.Contains(capability);
@@ -186,6 +189,9 @@ namespace GmailMobile.Services
                     exists = int.Parse(existsMatch.Groups[1].Value, CultureInfo.InvariantCulture);
                 var uid = Regex.Match(line, @"\[UIDVALIDITY (\d+)\]", RegexOptions.IgnoreCase);
                 if (uid.Success) validity = uid.Groups[1].Value;
+                var next = Regex.Match(line, @"\[UIDNEXT (\d+)\]", RegexOptions.IgnoreCase);
+                if (next.Success && long.TryParse(next.Groups[1].Value, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out long parsed)) SelectedUidNext = parsed;
             }, 65536, false).ConfigureAwait(false);
             if (validity == null) throw new IOException("Gmail did not identify the mailbox.");
             ConnectedUtc = options.UtcNow();

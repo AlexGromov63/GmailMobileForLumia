@@ -208,17 +208,23 @@ namespace GmailMobile.Services
             try
             {
                 notifier = ToastNotificationManager.CreateToastNotifier();
-                if (notifier == null || notifier.Setting != NotificationSetting.Enabled)
+                if (notifier == null)
                 {
-                    PlatformDiagnostics.Step("mail toast skipped: Windows notifications unavailable or disabled");
+                    PlatformDiagnostics.Step("mail toast skipped: Windows returned no notifier");
+                    return 0;
+                }
+                var setting = notifier.Setting;
+                if (setting != NotificationSetting.Enabled)
+                {
+                    PlatformDiagnostics.Step("mail toast blocked: " + setting + " — " + DescribeNotificationSetting(setting));
                     return 0;
                 }
             }
             catch (Exception ex)
             {
                 PlatformDiagnostics.Failure("MailNotificationService notifier settings", ex);
-                // A setting that cannot be read must not crash sync; the
-                // toast attempt below is contained the same way.
+                // A setting that cannot be read must not crash sync.
+                // Keep the retry cursor so a later pass can try again.
                 return 0;
             }
 
@@ -362,6 +368,19 @@ namespace GmailMobile.Services
             element.SetAttribute("id", id.ToString(CultureInfo.InvariantCulture));
             element.AppendChild(doc.CreateTextNode(text));
             binding.AppendChild(element);
+        }
+
+        internal static string DescribeNotificationSetting(NotificationSetting setting)
+        {
+            var strings = AppStrings.Current;
+            switch (setting)
+            {
+                case NotificationSetting.DisabledForApplication: return strings.ToastBlockedApp;
+                case NotificationSetting.DisabledForUser: return strings.ToastBlockedUser;
+                case NotificationSetting.DisabledByGroupPolicy: return strings.ToastBlockedPolicy;
+                case NotificationSetting.DisabledByManifest: return strings.ToastBlockedManifest;
+                default: return strings.MailUpdatesTestError;
+            }
         }
 
         private static MailUpdateSettings CurrentSettings()

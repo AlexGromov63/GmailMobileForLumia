@@ -6,7 +6,7 @@ Run from the source checkout with the .NET 8 SDK:
 dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj
 ```
 
-After the first restore, `--no-restore` can be added. The current run passes all **107/107** groups against the shipping `1.1.0.0` manifest version (publisher `CN=GmailMobile Lumia`), including the Goal D manifest assertion. Failures produce a nonzero exit code.
+After the first restore, `--no-restore` can be added. The current run passes all **109/109** groups against the shipping `1.1.0.0` manifest version (publisher `CN=GmailMobile Lumia`), including the Goal D manifest assertion. Failures produce a nonzero exit code.
 
 This standalone console program has no test-framework or NuGet package dependencies. It compiles the shipping mail services, reader, models, localization, commands, view models and both native/HTML body presenters with C# 7.3 enabled. Roslyn from the installed SDK also parses every application C# file, including the Windows-only pages.
 

@@ -44,7 +44,7 @@ namespace GmailMobile.Localization
             ["ReaderUnknownCharset"] = "An unknown character set was read as UTF-8. Save original preserves the source.",
             ["ReaderMoreAttachments"] = "Additional attachments are available in Save original.",
             ["ReaderIncompleteMime"] = "The message structure is incomplete. Partial content is shown; Save original preserves the source.",
-            ["ReaderNoReadableText"] = "No readable text. Check the attachments or save the original message.",
+            ["ReaderNoReadableText"] = "No message text.",
             ["ReaderMessageTooLarge"] = "This message is larger than 64 MiB and cannot be opened on the phone.",
             ["ReaderInlineImage"] = "[image: {0}]",
             ["ReaderInlineImageOnly"] = "[image]",
@@ -66,6 +66,7 @@ namespace GmailMobile.Localization
             ["Inbox"] = "Inbox",
             ["Sent"] = "Sent",
             ["Drafts"] = "Drafts",
+            ["NewMailNotice"] = "New message received",
             ["Spam"] = "Spam",
             ["MarkSpam"] = "Mark as spam",
             ["Reply"] = "Reply",
@@ -91,7 +92,7 @@ namespace GmailMobile.Localization
             ["MoveToTrash"] = "Move to Trash",
             ["ShowingPreview"] = "Showing preview.",
             ["ShowingFirst4Mb"] = "Showing only the first 4 MB of this message.",
-            ["NoReadableText"] = "No readable text in this message.",
+            ["NoReadableText"] = "No message text.",
             ["NoSubject"] = "(no subject)",
             ["UnknownSender"] = "(Unknown sender)",
             ["NoPreview"] = "(no preview)",
@@ -163,6 +164,10 @@ namespace GmailMobile.Localization
             ["MailUpdatesTestButton"] = "Test notification",
             ["MailUpdatesTestDescription"] = "Shows a local test toast. It does not create a message or change unread mail.",
             ["MailUpdatesTestSent"] = "Test notification sent. Check the notification center if the popup was not visible.",
+            ["ToastBlockedApp"] = "Notifications for Gmail Mobile are off. Enable them in Windows Settings → System → Notifications.",
+            ["ToastBlockedUser"] = "Windows notifications are off for this user. Enable notifications in Windows Settings → System → Notifications.",
+            ["ToastBlockedPolicy"] = "A Windows policy blocks notifications. Contact the administrator of this Windows installation.",
+            ["ToastBlockedManifest"] = "Windows reports that the installed package cannot send notifications. Rebuild and redeploy Gmail Mobile; its source manifest enables toasts.",
             ["MailUpdatesTestDisabled"] = "Windows is blocking notifications for Gmail Mobile.",
             ["MailUpdatesTestError"] = "Could not show the test notification. Check notification settings and try again.",
             ["AppearanceTitle"] = "Appearance",
@@ -224,7 +229,7 @@ namespace GmailMobile.Localization
             ["ReaderUnknownCharset"] = "Неизвестная кодировка прочитана как UTF-8. Исходник сохранён в оригинале.",
             ["ReaderMoreAttachments"] = "Остальные вложения доступны в сохранённом оригинале.",
             ["ReaderIncompleteMime"] = "Структура письма повреждена. Показана доступная часть; исходник сохранён в оригинале.",
-            ["ReaderNoReadableText"] = "Нет читаемого текста. Проверьте вложения или сохраните оригинал письма.",
+            ["ReaderNoReadableText"] = "Нет текста письма.",
             ["ReaderMessageTooLarge"] = "Письмо больше 64 МиБ и не может быть открыто на телефоне.",
             ["ReaderInlineImage"] = "[изображение: {0}]",
             ["ReaderInlineImageOnly"] = "[изображение]",
@@ -246,6 +251,7 @@ namespace GmailMobile.Localization
             ["Inbox"] = "Входящие",
             ["Sent"] = "Отправленные",
             ["Drafts"] = "Черновики",
+            ["NewMailNotice"] = "Получено новое письмо",
             ["Spam"] = "Спам",
             ["MarkSpam"] = "В спам",
             ["Reply"] = "Ответить",
@@ -271,7 +277,7 @@ namespace GmailMobile.Localization
             ["MoveToTrash"] = "В корзину",
             ["ShowingPreview"] = "Показан предпросмотр.",
             ["ShowingFirst4Mb"] = "Показаны только первые 4 МБ сообщения.",
-            ["NoReadableText"] = "В сообщении нет читаемого текста.",
+            ["NoReadableText"] = "Нет текста письма.",
             ["NoSubject"] = "(без темы)",
             ["UnknownSender"] = "(Неизвестный отправитель)",
             ["NoPreview"] = "(нет предпросмотра)",
@@ -343,6 +349,10 @@ namespace GmailMobile.Localization
             ["MailUpdatesTestButton"] = "Проверить уведомление",
             ["MailUpdatesTestDescription"] = "Показывает локальное тестовое уведомление. Оно не создаёт письмо и не меняет непрочитанные письма.",
             ["MailUpdatesTestSent"] = "Тестовое уведомление отправлено. Проверьте центр уведомлений, если всплывающее окно не появилось.",
+            ["ToastBlockedApp"] = "Уведомления Gmail Mobile отключены. Включите их в параметрах Windows → Система → Уведомления.",
+            ["ToastBlockedUser"] = "Уведомления Windows отключены для этого пользователя. Включите их в параметрах Windows → Система → Уведомления.",
+            ["ToastBlockedPolicy"] = "Политика Windows блокирует уведомления. Обратитесь к администратору этой системы Windows.",
+            ["ToastBlockedManifest"] = "Windows сообщает, что установленный пакет не поддерживает уведомления. Пересоберите и разверните Gmail Mobile: в исходном манифесте уведомления включены.",
             ["MailUpdatesTestDisabled"] = "Windows блокирует уведомления для Gmail Mobile.",
             ["MailUpdatesTestError"] = "Не удалось показать тестовое уведомление. Проверьте параметры уведомлений и повторите попытку.",
             ["AppearanceTitle"] = "Оформление",
@@ -414,6 +424,7 @@ namespace GmailMobile.Localization
         public string Inbox => T("Inbox");
         public string Sent => T("Sent");
         public string Drafts => T("Drafts");
+        public string NewMailNotice => T("NewMailNotice");
         public string Spam => T("Spam");
         public string MarkSpam => T("MarkSpam");
         public string Reply => T("Reply");
@@ -511,6 +522,10 @@ namespace GmailMobile.Localization
         public string MailUpdatesTestButton => T(nameof(MailUpdatesTestButton));
         public string MailUpdatesTestDescription => T(nameof(MailUpdatesTestDescription));
         public string MailUpdatesTestSent => T(nameof(MailUpdatesTestSent));
+        public string ToastBlockedApp => T(nameof(ToastBlockedApp));
+        public string ToastBlockedUser => T(nameof(ToastBlockedUser));
+        public string ToastBlockedPolicy => T(nameof(ToastBlockedPolicy));
+        public string ToastBlockedManifest => T(nameof(ToastBlockedManifest));
         public string MailUpdatesTestDisabled => T(nameof(MailUpdatesTestDisabled));
         public string MailUpdatesTestError => T(nameof(MailUpdatesTestError));
         public string AppearanceTitle => T("AppearanceTitle");
@@ -676,6 +691,7 @@ namespace GmailMobile.Localization
             Raise(nameof(Inbox));
             Raise(nameof(Sent));
             Raise(nameof(Drafts));
+            Raise(nameof(NewMailNotice));
             Raise(nameof(Spam));
             Raise(nameof(MarkSpam));
             Raise(nameof(Reply));
@@ -773,6 +789,10 @@ namespace GmailMobile.Localization
             Raise(nameof(MailUpdatesTestButton));
             Raise(nameof(MailUpdatesTestDescription));
             Raise(nameof(MailUpdatesTestSent));
+            Raise(nameof(ToastBlockedApp));
+            Raise(nameof(ToastBlockedUser));
+            Raise(nameof(ToastBlockedPolicy));
+            Raise(nameof(ToastBlockedManifest));
             Raise(nameof(MailUpdatesTestDisabled));
             Raise(nameof(MailUpdatesTestError));
             Raise(nameof(AppearanceTitle));
