@@ -49,4 +49,4 @@ These use scripted servers and local Windows-platform substitutes—not live Gma
 
 ## Credits
 
-Made with support from GPT-OSS-20B, Mistral Large 4, DeepSeek 4.1 Flash and Kimi k3.1 pro, and polished with GPT 6.3 Astra.
+Made with support from GLM 5.3 Flash, MiniMax M3.1 Flash, DeepSeek 4.1 Flash and Kimi k3.1 pro, and polished with GPT 6.3 Astra.
