@@ -197,7 +197,7 @@ namespace GmailMobile.Services
             BackgroundAccessStatus access;
             try
             {
-                access = await BackgroundExecutionManager.RequestAccessAsync().AsTask().ConfigureAwait(false);
+                access = await BackgroundTaskAccess.RequestAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -216,7 +216,8 @@ namespace GmailMobile.Services
 
             int interval = settings.BackgroundIntervalMinutes;
             var existing = FindRegistrations();
-            if (existing.Count == 1 && !force && ReadRegisteredInterval() == interval)
+            if (existing.Count == 1 && !force && ReadRegisteredInterval() == interval &&
+                !BackgroundTaskAccess.NeedsRefresh(TaskName))
                 return Publish(BackgroundSyncRegistrationStatus.AlreadyRegistered, access, interval, null);
 
             // Clear stale or duplicate registrations before adding the one this
@@ -232,6 +233,7 @@ namespace GmailMobile.Services
                 builder.AddCondition(new SystemCondition(SystemConditionType.InternetAvailable));
                 builder.IsNetworkRequested = true;
                 builder.Register();
+                BackgroundTaskAccess.Registered(TaskName);
                 WriteRegisteredInterval(interval);
                 return Publish(BackgroundSyncRegistrationStatus.Registered, access, interval, null);
             }
@@ -342,7 +344,11 @@ namespace GmailMobile.Services
                 cancellation.CancelAfter(TimeSpan.FromSeconds(RunTimeoutSeconds));
                 try { ApplicationData.Current.LocalSettings.Values[LastAttemptKey] = DateTime.UtcNow.Ticks; }
                 catch (Exception) { }
-                await RunBackgroundAsync(cancellation.Token).ConfigureAwait(false);
+                var run = await RunBackgroundAsync(cancellation.Token).ConfigureAwait(false);
+                var account = AuthService.Current;
+                if (run.IsCompleted && account != null && run.Sync?.ResultFor(account.Key)?.IsSuccess == true)
+                    await InboxLiveService.RepairBackgroundConnectionAsync(TimeSpan.FromSeconds(8),
+                        cancellation.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

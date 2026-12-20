@@ -1678,6 +1678,20 @@ namespace Windows.UI.Xaml
     }
 }
 
+namespace Windows.ApplicationModel
+{
+    public sealed class Package
+    {
+        public static Package Current { get; } = new Package();
+        public PackageId Id { get; } = new PackageId();
+    }
+
+    public sealed class PackageId
+    {
+        public string FullName { get; set; } = "GmailMobile_1.1.0.0_x86__test";
+    }
+}
+
 namespace Windows.ApplicationModel.Background
 {
     // Minimal, observable stand-in for the UWP background-task surface used by
@@ -1704,9 +1718,11 @@ namespace Windows.ApplicationModel.Background
             return new global::Windows.Foundation.AsyncOperation<BackgroundAccessStatus>(
                 Task.FromResult(NextStatus));
         }
-        public static void RemoveAccess() { }
+        public static int RemoveCount;
+        public static void RemoveAccess() { RemoveCount++; }
         public static void ResetForTests()
         {
+            RemoveCount = 0;
             NextStatus = BackgroundAccessStatus.AlwaysAllowed;
             RequestCount = 0;
         }

@@ -213,13 +213,20 @@ namespace GmailMobile.Services
             }
         }
 
+        internal bool HasIncompleteLine { get; private set; }
+
         internal async Task<string> LineUntimedAsync(CancellationToken cancellation, int maxLength = 65536)
         {
             if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
             var line = new StringBuilder();
             while (true)
             {
-                if (position == end) await FillUntimedAsync(cancellation);
+                if (position == end)
+                {
+                    HasIncompleteLine = line.Length > 0;
+                    await FillUntimedAsync(cancellation);
+                    HasIncompleteLine = false;
+                }
                 byte b = buffer[position++];
                 if (b == 10) return line.ToString().TrimEnd('\r');
                 if (line.Length >= maxLength) throw new IOException("Gmail response line too long.");

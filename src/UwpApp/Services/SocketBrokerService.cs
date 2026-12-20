@@ -36,7 +36,8 @@ namespace GmailMobile.Services
         ReconnectFailed = 7,
         HandedBack = 8,
         Cancelled = 9,
-        Failed = 10
+        Failed = 10,
+        SyncFailed = 11
     }
 
     public sealed class SocketBrokerStatusChangedEventArgs : EventArgs
@@ -59,6 +60,8 @@ namespace GmailMobile.Services
         internal string AccountKey;
         internal string IdleTag;
         internal int Sequence;
+        internal DateTime? RenewUtc;
+        internal DateTime? CheckUtc;
     }
 
     internal sealed class SocketBrokerReclaimResult
@@ -69,6 +72,8 @@ namespace GmailMobile.Services
         internal string AccountKey;
         internal string IdleTag;
         internal int Sequence;
+        internal DateTime? RenewUtc;
+        internal DateTime? CheckUtc;
         internal int DiscardedStale;
         internal int DiscardedDuplicates;
     }
@@ -286,7 +291,7 @@ namespace GmailMobile.Services
             BackgroundAccessStatus access;
             try
             {
-                access = await BackgroundExecutionManager.RequestAccessAsync().AsTask().ConfigureAwait(false);
+                access = await BackgroundTaskAccess.RequestAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -301,7 +306,8 @@ namespace GmailMobile.Services
             }
 
             var existing = FindRegistrations();
-            if (existing.Count > 0 && !force)
+            bool updated = existing.Count > 0 && BackgroundTaskAccess.NeedsRefresh(TaskName);
+            if (existing.Count > 0 && !force && !updated)
             {
                 var current = existing[0];
                 bool already = IsRegistered && TaskId == current.TaskId;
@@ -312,6 +318,7 @@ namespace GmailMobile.Services
                     : PublishStatus(SocketBrokerRegistrationStatus.Registered, null);
             }
 
+            if (updated) DiscardAllBrokeredSockets();
             foreach (var registration in existing) Unregister(registration);
 
             try
@@ -323,6 +330,7 @@ namespace GmailMobile.Services
                 builder.SetTrigger(trigger);
                 builder.IsNetworkRequested = true;
                 var registration = builder.Register();
+                BackgroundTaskAccess.Registered(TaskName);
                 lock (Sync)
                 {
                     registered = true;
@@ -704,16 +712,33 @@ namespace GmailMobile.Services
             }
         }
 
+        internal static bool CanRepairConnection()
+        {
+            if (!MailUpdateSettings.Current.LiveConnectionEnabled ||
+                !CheckEnvironment(out _, out _)) return false;
+            var tasks = FindRegistrations();
+            if (tasks.Count != 1 || BackgroundTaskAccess.NeedsRefresh(TaskName) ||
+                SnapshotAllSockets().Count != 0) return false;
+            lock (Sync)
+            {
+                if (ClaimedSocketIds.Count != 0) return false;
+                AdoptExisting(tasks[0], wakeFromLowPowerSupported);
+                return true;
+            }
+        }
+
+        internal static bool CanConnectNow()
+        {
+            if (CheckEnvironment(out var status, out _)) return true;
+            // Keep the registered trigger across short network and power
+            // changes. The next successful timer check can reuse it.
+            RecordHandoff("Unavailable." + status);
+            return false;
+        }
+
         internal static bool TryEnableTransferOwnership(StreamSocket socket)
         {
-            SocketBrokerRegistrationStatus environmentStatus;
-            string environmentError;
-            if (!CheckEnvironment(out environmentStatus, out environmentError))
-            {
-                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
-                    environmentRecoverable: true);
-                return false;
-            }
+            if (!CanConnectNow()) return false;
 
             Guid id;
             lock (Sync)
@@ -804,12 +829,15 @@ namespace GmailMobile.Services
         }
 
         internal static SocketActivityContext CreateContext(string accountKey,
-            string idleTag, int sequence)
+            string idleTag, int sequence, DateTime? renewUtc = null, DateTime? checkUtc = null)
         {
             string key = AccountStore.NormalizeKey(accountKey);
             if (key == null || !IsExactIdleTag(idleTag, sequence)) return null;
             string value = ContextPrefix + key + "\n" + idleTag + "\n" +
                 sequence.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (renewUtc.HasValue)
+                value += "\n" + renewUtc.Value.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + "\n" + (checkUtc?.Ticks ?? 0L).ToString(System.Globalization.CultureInfo.InvariantCulture);
             using (var writer = new DataWriter())
             {
                 writer.WriteBytes(Encoding.UTF8.GetBytes(value));
@@ -845,7 +873,11 @@ namespace GmailMobile.Services
                 string value = Encoding.UTF8.GetString(bytes, 0, bytes.Length);
                 if (!value.StartsWith(ContextPrefix, StringComparison.Ordinal)) return false;
                 string[] parts = value.Substring(ContextPrefix.Length).Split('\n');
-                if (parts.Length != 3) return false;
+                // Existing sockets have only the account, IDLE tag and sequence.
+                if (parts.Length != 3 && parts.Length != 5) return false;
+                long renew = 0, check = 0;
+                if (parts.Length == 5 && (!long.TryParse(parts[3], out renew) || renew <= 0 ||
+                    !long.TryParse(parts[4], out check) || check < 0)) return false;
                 string key = AccountStore.NormalizeKey(parts[0]);
                 int sequence;
                 if (key == null || !int.TryParse(parts[2], System.Globalization.NumberStyles.None,
@@ -855,7 +887,9 @@ namespace GmailMobile.Services
                 {
                     AccountKey = key,
                     IdleTag = parts[1],
-                    Sequence = sequence
+                    Sequence = sequence,
+                    RenewUtc = renew == 0 ? (DateTime?)null : new DateTime(renew, DateTimeKind.Utc),
+                    CheckUtc = check == 0 ? (DateTime?)null : new DateTime(check, DateTimeKind.Utc)
                 };
                 return true;
             }
@@ -873,10 +907,11 @@ namespace GmailMobile.Services
 
         // Suspension handoff: CancelIOAsync first, make sure the brokered socket
         // is not accessed after success, and attach a unique id plus an
-        // account-key-only context and a keepalive matching 25 minute re-IDLE.
+        // IDLE context with the original renewal deadline across ordinary wakes.
         internal static async Task<bool> TransferOwnershipAsync(StreamSocket socket, string accountKey,
             TimeSpan keepAlive, CancellationToken cancellation, string idleTag = null, int sequence = 0,
-            string returningId = null, bool ioCancelled = false)
+            string returningId = null, bool ioCancelled = false, bool checkPending = false,
+            DateTime? renewUtc = null, DateTime? checkUtc = null)
         {
             if (socket == null || !IsExactIdleTag(idleTag, sequence)) return false;
             string key = AccountStore.NormalizeKey(accountKey);
@@ -885,14 +920,7 @@ namespace GmailMobile.Services
                 !MailUpdateSettings.Current.LiveConnectionEnabled)
                 return false;
 
-            SocketBrokerRegistrationStatus environmentStatus;
-            string environmentError;
-            if (!CheckEnvironment(out environmentStatus, out environmentError))
-            {
-                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
-                    environmentRecoverable: true);
-                return false;
-            }
+            if (!CanConnectNow()) return false;
 
             string socketId = returningId ?? ("gmail-idle-" + Guid.NewGuid().ToString("N"));
             Exception failure = null;
@@ -909,7 +937,28 @@ namespace GmailMobile.Services
                     if (!ioCancelled)
                         await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
                     cancellation.ThrowIfCancellationRequested();
-                    var context = CreateContext(key, idleTag, sequence);
+                    if (AuthService.Current?.Key != key || !MailUpdateSettings.Current.LiveConnectionEnabled)
+                        return false;
+                    if (returningId == null && (InboxLiveService.IsAppActive ||
+                        (TryReadPersistedOwnership(out string existing, out _) &&
+                         SnapshotAllSockets().Exists(pair => pair.Key == existing)))) return false;
+
+                    var now = InboxLiveService.Options.UtcNow();
+                    if (renewUtc.HasValue && renewUtc.Value - now < keepAlive)
+                    {
+                        keepAlive = renewUtc.Value - now;
+                        if (keepAlive < TimeSpan.FromMinutes(1)) keepAlive = TimeSpan.FromMinutes(1);
+                    }
+                    // If the OS stops us during the separate mail fetch, check
+                    // its durable result at the next early renewal.
+                    if (checkPending)
+                    {
+                        checkUtc = DateTime.UtcNow;
+                        if (keepAlive > TimeSpan.FromMinutes(1)) keepAlive = TimeSpan.FromMinutes(1);
+                    }
+                    var due = now + keepAlive;
+                    if (renewUtc.HasValue && renewUtc.Value < due) due = renewUtc.Value;
+                    var context = CreateContext(key, idleTag, sequence, due, checkUtc);
                     if (context == null) throw new IOException("Invalid IDLE transfer state.");
                     socket.TransferOwnership(socketId, context, keepAlive);
                     if (!PersistOwnership(socketId, key))
@@ -921,6 +970,7 @@ namespace GmailMobile.Services
                     }
                     lock (Sync)
                     {
+                        if (returningId != null) ClaimedSocketIds.Remove(returningId);
                         transferCount++;
                         lastError = null;
                     }
@@ -1076,6 +1126,8 @@ namespace GmailMobile.Services
                 result.AccountKey = protocol.AccountKey;
                 result.IdleTag = protocol.IdleTag;
                 result.Sequence = protocol.Sequence;
+                result.RenewUtc = protocol.RenewUtc;
+                result.CheckUtc = protocol.CheckUtc;
                 // Reclaim transfers ownership back to this process. A later
                 // TransferOwnershipAsync persists the record again after transfer.
                 ClearPersistedOwnership(socketId);
@@ -1248,6 +1300,7 @@ namespace GmailMobile.Services
             var current = AuthService.Current;
             GmailIdleSession session = null;
             bool needSync = details.Reason == SocketActivityTriggerReason.SocketActivity;
+            bool returnedToBroker = false;
             try
             {
                 if (current == null || current.Key != claim.AccountKey)
@@ -1265,28 +1318,30 @@ namespace GmailMobile.Services
                 {
                     session = AttachClaimedSession(current, claim, cancellation);
                     bool renewal = details.Reason == SocketActivityTriggerReason.KeepAliveTimerExpired;
-                    if (renewal)
-                    {
-                        await session.RenewIdleForBrokerAsync(cancellation).ConfigureAwait(false);
-                        needSync = session.ConsumePendingActivity();
-                    }
-                    else
-                    {
+                    if (!renewal)
                         needSync = await session.ProcessAvailableAsync(cancellation).ConfigureAwait(false);
+                    // Continuous traffic must not postpone IDLE renewal forever.
+                    var renewUtc = claim.RenewUtc ?? InboxLiveService.Options.UtcNow().AddMinutes(1);
+                    if (renewal || renewUtc <= InboxLiveService.Options.UtcNow())
+                    {
+                        renewal = true;
+                        await session.RenewIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                        needSync |= session.ConsumePendingActivity();
+                    }
+                    bool retry = false;
+                    if (renewal && claim.CheckUtc.HasValue)
+                    {
+                        var saved = SyncStateStore.Load(current.Key);
+                        retry = saved.LastSuccessfulSyncUtc < claim.CheckUtc.Value || saved.NotificationRetryUid > 0;
                     }
 
-                    if (needSync)
-                    {
-                        RecordWakeStatus(details.Reason, "CheckingMail");
-                        await SyncAfterWakeAsync(current.Key, cancellation).ConfigureAwait(false);
-                        needSync = false;
-                    }
                     if (InboxLiveService.IsForegroundActiveFor(current.Key) &&
                         await InboxLiveService.TryHandBackSessionAsync(session, current.Key, cancellation)
                             .ConfigureAwait(false))
                     {
                         session = null; // Foreground now owns the reader.
-                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        await FinishWakeAsync(details, current.Key, needSync || retry,
+                            SocketBrokerActivationOutcome.HandedBack, cancellation).ConfigureAwait(false);
                         return;
                     }
 
@@ -1296,20 +1351,27 @@ namespace GmailMobile.Services
                     if (raw != null)
                     {
                         RecordWakeStatus(details.Reason, "ReturningSocket");
-                        bool returned = await TransferOwnershipAsync(raw, current.Key,
+                        returnedToBroker = await TransferOwnershipAsync(raw, current.Key,
                             InboxLiveService.Options.BrokerKeepAlive, cancellation,
-                            tag, sequence, claim.SocketId).ConfigureAwait(false);
-                        if (returned)
+                            tag, sequence, claim.SocketId, checkPending: needSync,
+                            renewUtc: renewal ? (DateTime?)null : renewUtc,
+                            checkUtc: renewal ? null : claim.CheckUtc).ConfigureAwait(false);
+                        if (returnedToBroker)
                         {
-                            PublishActivation(details, renewal ? SocketBrokerActivationOutcome.KeepAliveRenewed
-                                : SocketBrokerActivationOutcome.Processed);
+                            // Return the reader before the independent mail fetch.
+                            // The next wake may arrive while that fetch is running.
+                            await FinishWakeAsync(details, current.Key, needSync || retry,
+                                renewal ? SocketBrokerActivationOutcome.KeepAliveRenewed :
+                                SocketBrokerActivationOutcome.Processed, cancellation).ConfigureAwait(false);
                             return;
                         }
                         DisposeQuietly(raw);
                     }
                 }
             }
-            catch (Exception ex) when (IsClosedSocket(ex) || ex is IOException)
+            catch (Exception ex) when (!returnedToBroker && !cancellation.IsCancellationRequested &&
+                (IsClosedSocket(ex) || ex is IOException || ex is System.Runtime.InteropServices.COMException ||
+                 ex is OperationCanceledException))
             {
                 PlatformDiagnostics.Failure("SocketBrokerService wake", ex);
                 if (session != null) needSync |= session.ConsumePendingActivity();
@@ -1317,7 +1379,9 @@ namespace GmailMobile.Services
             finally
             {
                 session?.Dispose();
-                ReleaseClaim(claim.SocketId);
+                // Successful return released the claim under OwnershipGate. A
+                // later activation may already own the same ID.
+                if (!returnedToBroker) ReleaseClaim(claim.SocketId);
             }
 
             // Even if the socket died before EXISTS could be read, use the
@@ -1328,21 +1392,34 @@ namespace GmailMobile.Services
             await ReconnectAfterWakeAsync(claim.AccountKey, details, cancellation).ConfigureAwait(false);
         }
 
-        private static async Task SyncAfterWakeAsync(string key, CancellationToken cancellation)
+        private static async Task FinishWakeAsync(SocketActivityTriggerDetails details, string key,
+            bool check, SocketBrokerActivationOutcome outcome, CancellationToken cancellation)
+        {
+            if (check)
+            {
+                RecordWakeStatus(details.Reason, "CheckingMail");
+                if (!await SyncAfterWakeAsync(key, cancellation).ConfigureAwait(false))
+                    outcome = SocketBrokerActivationOutcome.SyncFailed;
+            }
+            PublishActivation(details, outcome);
+        }
+
+        private static async Task<bool> SyncAfterWakeAsync(string key, CancellationToken cancellation)
         {
             try
             {
-                await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
                     MailSyncScope.ActiveOnly, key, cancellation).ConfigureAwait(false);
+                return run.ResultFor(key)?.IsSuccess == true;
             }
             catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { PlatformDiagnostics.Failure("Socket broker catch-up", ex); }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Socket broker catch-up", ex); return false; }
         }
 
         private static async Task ReconnectAfterWakeAsync(string accountKey,
             SocketActivityTriggerDetails details, CancellationToken cancellation)
         {
-            if (!IsBrokerReady || !MailUpdateSettings.Current.LiveConnectionEnabled)
+            if (!IsBrokerReady || !MailUpdateSettings.Current.LiveConnectionEnabled || !CanConnectNow())
             {
                 PublishActivation(details, SocketBrokerActivationOutcome.Failed);
                 return;
@@ -1371,14 +1448,15 @@ namespace GmailMobile.Services
                 await replacement.EnterIdleForBrokerAsync(cancellation).ConfigureAwait(false);
                 // SELECT already includes arrivals during disconnection. Gmail
                 // need not announce them again after the new IDLE starts.
-                if (replacement.ConsumePendingActivity() || replacement.NeedsCatchUp(current.Key))
-                    await SyncAfterWakeAsync(current.Key, cancellation).ConfigureAwait(false);
+                bool check = replacement.ConsumePendingActivity() || replacement.NeedsCatchUp(current.Key);
                 if (InboxLiveService.IsForegroundActiveFor(current.Key))
                 {
                     if (await InboxLiveService.TryHandBackSessionAsync(replacement, current.Key, cancellation)
                         .ConfigureAwait(false))
                     {
-                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        replacement = null;
+                        await FinishWakeAsync(details, current.Key, check,
+                            SocketBrokerActivationOutcome.HandedBack, cancellation).ConfigureAwait(false);
                         return;
                     }
                 }
@@ -1393,11 +1471,11 @@ namespace GmailMobile.Services
                 }
                 bool transferred = await TransferOwnershipAsync(raw, current.Key,
                     InboxLiveService.Options.BrokerKeepAlive, cancellation,
-                    transferTag, transferSequence).ConfigureAwait(false);
+                    transferTag, transferSequence, checkPending: check).ConfigureAwait(false);
                 if (!transferred) DisposeQuietly(raw);
-                PublishActivation(details, transferred
+                await FinishWakeAsync(details, current.Key, check, transferred
                     ? SocketBrokerActivationOutcome.Reconnected
-                    : SocketBrokerActivationOutcome.ReconnectFailed);
+                    : SocketBrokerActivationOutcome.ReconnectFailed, cancellation).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

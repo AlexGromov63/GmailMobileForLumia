@@ -160,6 +160,7 @@ namespace GmailMobile.Services
         private readonly Action<string, Exception> reportFailure;
         private CoreDispatcher dispatcher;
         private bool scheduled;
+        private bool paused;
         private long nextScheduleId;
         private long accountGeneration;
         private long pendingAccountGeneration;
@@ -187,6 +188,47 @@ namespace GmailMobile.Services
             }
         }
 
+        // A background pass may finish either side of window restoration.
+        // Merged foreground passes already use InboxChanged.
+        internal void OnBackgroundSyncCompleted(object sender, MailSyncCompletedEventArgs args)
+        {
+            var run = args?.Run;
+            if (run == null || run.HasForegroundRequest) return;
+            var key = AuthService.Current?.Key;
+            var result = key == null ? null : run.ResultFor(key);
+            if (result != null && result.IsSuccess && result.HasNewArrivals)
+                Notify(key);
+        }
+
+        internal void Pause()
+        {
+            lock (Sync)
+            {
+                paused = true;
+                // Keep the pending account, but retire any posted UI callback.
+                scheduled = false;
+            }
+        }
+
+        // The first foreground callback consumes the pause. A background task
+        // can advance the stored UID without leaving this window a queued event,
+        // so the visible mailbox always gets one chance to reconcile.
+        internal void Resume(Action<bool> refreshMailbox)
+        {
+            string key;
+            lock (Sync)
+            {
+                if (!paused) return;
+                paused = false;
+                key = pendingAccountGeneration == accountGeneration ? pendingAccountKey : null;
+                pendingAccountKey = null;
+            }
+
+            // Already on the UI thread. Do not depend on the dispatcher from
+            // before suspension still accepting callbacks.
+            refreshMailbox(key != null && IsCurrentAccount(key));
+        }
+
         internal void Notify(string accountKey)
         {
             string key = AccountStore.NormalizeKey(accountKey);
@@ -196,6 +238,12 @@ namespace GmailMobile.Services
             long scheduleId;
             lock (Sync)
             {
+                if (paused)
+                {
+                    pendingAccountGeneration = accountGeneration;
+                    pendingAccountKey = key;
+                    return;
+                }
                 target = dispatcher;
                 if (target == null) return;
                 if (scheduled)
@@ -346,16 +394,32 @@ namespace GmailMobile.Services
                     foregroundTokens = new List<CancellationToken>(1);
                     foregroundTokens.Add(callerCancellation);
                 }
-                else if (callerCancellation.CanBeCanceled)
+                else
                 {
                     backgroundTokens = new List<CancellationToken>(1);
                     backgroundTokens.Add(callerCancellation);
                 }
             }
 
-            internal CancellationToken[] BackgroundTokens()
+            // Timer and socket activations can share the same queued check.
+            // Expiring one deferral must not cancel another live caller's work.
+            internal CancellationTokenRegistration[] ObserveBackgroundCancellation(
+                CancellationTokenSource work, bool hasForegroundRequest)
             {
-                return backgroundTokens == null ? new CancellationToken[0] : backgroundTokens.ToArray();
+                if (hasForegroundRequest || backgroundTokens == null ||
+                    backgroundTokens.Exists(token => !token.CanBeCanceled))
+                    return new CancellationTokenRegistration[0];
+
+                int remaining = backgroundTokens.Count;
+                var registrations = new CancellationTokenRegistration[remaining];
+                for (int i = 0; i < registrations.Length; i++)
+                {
+                    registrations[i] = backgroundTokens[i].Register(() =>
+                    {
+                        if (Interlocked.Decrement(ref remaining) == 0) work.Cancel();
+                    });
+                }
+                return registrations;
             }
 
             // A foreground trigger whose only caller already cancelled its wait
@@ -594,11 +658,9 @@ namespace GmailMobile.Services
 
             var results = new List<MailSyncResult>(ordered.Count);
             bool cancelled = false;
-            var backgroundTokens = request.BackgroundTokens();
-            using (var work = backgroundTokens.Length == 0
-                ? new CancellationTokenSource()
-                : CancellationTokenSource.CreateLinkedTokenSource(backgroundTokens))
+            using (var work = new CancellationTokenSource())
             {
+                var registrations = request.ObserveBackgroundCancellation(work, hasForegroundRequest);
                 EventHandler<AuthChangedEventArgs> invalidate = null;
                 if (request.Scope == MailSyncScope.ActiveOnly)
                 {
@@ -652,6 +714,7 @@ namespace GmailMobile.Services
                 finally
                 {
                     if (invalidate != null) AuthService.AuthChanged -= invalidate;
+                    foreach (var registration in registrations) registration.Dispose();
                 }
             }
 
@@ -798,6 +861,16 @@ namespace GmailMobile.Services
                     highWater = snapshot.HighestFetchedUid;
             }
 
+            // Windows can stop a background run after one account is saved
+            // but before SyncCompleted publishes its toast. Save both cursors
+            // together so a later check can replay the unannounced messages.
+            long retryUid = baseline ? 0 : state.NotificationRetryUid;
+            if (!MailUpdateSettings.Current.NotificationsEnabled || snapshot.NewMessageCount == 0)
+                retryUid = 0;
+            else if (trigger == MailSyncTrigger.Background && result.HasNewArrivals && retryUid == 0 &&
+                NotificationLaunchStore.TryParseStableId(result.NewMessages[0].Id, out _, out _, out long firstUid))
+                retryUid = firstUid;
+
             var next = new SyncState
             {
                 AccountKey = account.Key,
@@ -813,8 +886,8 @@ namespace GmailMobile.Services
                 NotifiedUidValidity = snapshot.UidValidity,
                 LastNotifiedUid = baseline ? highWater : state.LastNotifiedUid,
                 LastNotificationUtc = baseline ? default(DateTime) : state.LastNotificationUtc,
-                NotificationRetryUid = baseline ? 0 : state.NotificationRetryUid,
-                NotificationRetryUidValidity = baseline ? null : state.NotificationRetryUidValidity
+                NotificationRetryUid = retryUid,
+                NotificationRetryUidValidity = retryUid > 0 ? snapshot.UidValidity : null
             };
             bool stateSaved;
             lock (AccountStore.SyncRoot)

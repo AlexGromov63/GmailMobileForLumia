@@ -145,6 +145,7 @@ namespace GmailMobile.Services
         {
             var saved = SyncStateStore.Load(key);
             return !saved.IsBaselineInitialized ||
+                (saved.NotificationRetryUid > 0 && MailUpdateSettings.Current.NotificationsEnabled) ||
                 (SelectedUidValidity != null && saved.UidValidity != SelectedUidValidity) ||
                 (SelectedUidNext > 0 && saved.HighWaterUid < SelectedUidNext - 1);
         }
@@ -163,9 +164,11 @@ namespace GmailMobile.Services
                 adoptedIdleTag, adoptedSequence, adoptedSocketId);
         }
 
-        internal async Task<bool> ConnectAsync(CancellationToken cancellation = default(CancellationToken))
+        internal async Task<bool> ConnectAsync(CancellationToken cancellation = default(CancellationToken),
+            Action<string> progress = null)
         {
             cancellation.ThrowIfCancellationRequested();
+            progress?.Invoke("Connect");
             await wire.ConnectAsync(false, socket =>
             {
                 if (prepareSocketForBroker == null) return;
@@ -173,16 +176,19 @@ namespace GmailMobile.Services
                 catch (Exception) { brokerPrepared = false; }
             }).ConfigureAwait(false);
 
+            progress?.Invoke("Greeting");
             string greeting = await wire.LineAsync().ConfigureAwait(false);
             if (!greeting.StartsWith("* OK", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Gmail IMAP unavailable.");
 
             GmailImap.ValidateCredentials(account);
             cancellation.ThrowIfCancellationRequested();
+            progress?.Invoke("Login");
             await SendCommandAsync("LOGIN \"" + account.Address + "\" \"" + account.Password + "\"",
                 null, 65536, true).ConfigureAwait(false);
 
             cancellation.ThrowIfCancellationRequested();
+            progress?.Invoke("Capability");
             capabilities.Clear();
             await SendCommandAsync("CAPABILITY", line =>
             {
@@ -193,6 +199,7 @@ namespace GmailMobile.Services
             SupportsIdle = capabilities.Contains("IDLE");
 
             cancellation.ThrowIfCancellationRequested();
+            progress?.Invoke("Select");
             await SendCommandAsync("SELECT \"INBOX\"", line =>
             {
                 var existsMatch = Regex.Match(line, @"^\* (\d+) EXISTS\b", RegexOptions.IgnoreCase);
@@ -410,8 +417,11 @@ namespace GmailMobile.Services
                             // second cancellation or attach a new reader.
                             return;
                         }
-                        catch (IOException) when (suspendRequested)
+                        catch (Exception ex) when (suspendRequested &&
+                            (ex is IOException || ex.HResult == unchecked((int)0x800703E3) ||
+                             ex.HResult == unchecked((int)0x80004004)))
                         {
+                            // WinRT may surface ERROR_OPERATION_ABORTED or E_ABORT.
                             return;
                         }
                         catch (OperationCanceledException) when (!runToken.IsCancellationRequested && !suspendRequested)
@@ -473,6 +483,8 @@ namespace GmailMobile.Services
                     }
                     catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
                     {
+                        if (wire.HasIncompleteLine)
+                            throw new IOException("Incomplete Gmail response during socket wake.");
                         await wire.CancelPendingIoAsync().ConfigureAwait(false);
                         wire.ResetInputAfterCancel();
                         break;
@@ -509,27 +521,34 @@ namespace GmailMobile.Services
             {
                 suspendRequested = true;
                 if (idleLoopStarted) stopped = idleStopped?.Task;
-                try { idleWaitCts?.Cancel(); }
-                catch (Exception) { }
             }
             SocketBrokerService.RecordHandoff("CancelRead");
+            // Stop the WinRT socket first. Cancelling DataReader.LoadAsync
+            // independently while CancelIOAsync runs races the TLS transport.
             await wire.CancelForTransferAsync(cancellation).ConfigureAwait(false);
             if (stopped != null)
             {
+                lock (stateLock)
+                {
+                    // A read can start just as CancelIOAsync completes.
+                    try { idleWaitCts?.Cancel(); }
+                    catch (ObjectDisposedException) { }
+                }
                 // If the bounded suspension deadline expires before the read
                 // loop acknowledges the cancel, do not release the socket
                 // concurrently with a still-running reader.
                 SocketBrokerService.RecordHandoff("StopReader");
                 await WithCancellation(stopped, cancellation).ConfigureAwait(false);
             }
+            if (wire.HasIncompleteLine)
+                return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = true };
             while (wire.TryReadBufferedLine(out string line))
                 ProcessUntaggedLine(line);
             bool pending = ConsumePendingActivity();
             if (wire.HasBufferedBytes)
             {
-                // A split line cannot be carried in broker context; closing and
-                // letting the timer sync avoids protocol desynchronization.
-                return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = pending };
+                // A split line could be EXISTS. Replace the socket and check mail.
+                return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = true };
             }
 
             // The foreground reader already has a confirmed IDLE. Preserve

@@ -421,9 +421,16 @@ namespace GmailMobile.Services
                         IsPartial = r.IsPartial
                     });
                 }
-                var json = Serialize(dto);
-                if (string.IsNullOrEmpty(json) || json.Length > MaxJsonBytes) return false;
-                var bytes = Encoding.UTF8.GetBytes(json);
+                // Match the reader's byte limit even for escaped or multibyte
+                // previews. Discard older entries before dropping a new toast.
+                var bytes = Serialize(dto);
+                while (bytes.Length > MaxJsonBytes && dto.Items.Count > 1)
+                {
+                    int keep = Math.Max(1, dto.Items.Count * MaxJsonBytes / bytes.Length);
+                    dto.Items.RemoveRange(keep, dto.Items.Count - keep);
+                    bytes = Serialize(dto);
+                }
+                if (bytes.Length > MaxJsonBytes) return false;
                 return Task.Run(() => SaveCoreAsync(normalizedKey, bytes)).GetAwaiter().GetResult();
             }
             catch (Exception)
@@ -555,12 +562,12 @@ namespace GmailMobile.Services
             }
         }
 
-        private static string Serialize(LaunchDto dto)
+        private static byte[] Serialize(LaunchDto dto)
         {
             using (var stream = new MemoryStream())
             {
                 new DataContractJsonSerializer(typeof(LaunchDto)).WriteObject(stream, dto);
-                return Encoding.UTF8.GetString(stream.ToArray());
+                return stream.ToArray();
             }
         }
 

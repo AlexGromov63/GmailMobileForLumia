@@ -205,7 +205,9 @@ namespace GmailMobile.Services
             }
             // Persist the retry floor before any platform/launch operation that
             // can reject publication. RecordNotification clears it on success.
-            SyncStateStore.SetNotificationRetry(key, result.UidValidity, minUid);
+            if (state.NotificationRetryUid == 0 || state.NotificationRetryUid > minUid ||
+                state.NotificationRetryUidValidity != result.UidValidity)
+                SyncStateStore.SetNotificationRetry(key, result.UidValidity, minUid);
             bool foreground = IsAppForeground();
             bool suppressPopup = foreground && !settings.NotifyWhileForeground;
 
@@ -233,7 +235,7 @@ namespace GmailMobile.Services
                 return 0;
             }
 
-            bool retrying = state.NotificationRetryUid > 0;
+            bool retrying = state.NotificationRetryUid > 0 && !result.HasNewArrivals;
             int effectiveCount = retrying ? candidates.Count :
                 result.NewMessageCount > 0 ? result.NewMessageCount : candidates.Count;
             bool summary = effectiveCount > 1 || candidates.Count > 1;

@@ -172,6 +172,7 @@ namespace GmailMobile.Localization
             ["TimerIncomplete"] = "Check started at {0:g}. No successful mail sync recorded yet.",
             ["TimerOff"] = "Periodic checks are off.",
             ["TimerDenied"] = "Windows blocks background checks. Allow Gmail Mobile to run in the background in battery settings.",
+            ["BackgroundAccess"] = "Windows background access",
             ["TimerRegistered"] = "Background checks registered every {0} min. Windows may delay them.",
             ["TimerMissing"] = "Background checks are not registered. Check sign-in and background permissions.",
             ["BrokerAwakeOnly"] = "Live mail can arrive while the phone is awake. This connection cannot wake it from sleep.",
@@ -373,6 +374,7 @@ namespace GmailMobile.Localization
             ["TimerIncomplete"] = "Проверка началась в {0:g}. Успешная синхронизация пока не зарегистрирована.",
             ["TimerOff"] = "Периодические проверки отключены.",
             ["TimerDenied"] = "Windows запрещает фоновые проверки. Разрешите Gmail Mobile работу в фоне в параметрах батареи.",
+            ["BackgroundAccess"] = "Фоновый доступ Windows",
             ["TimerRegistered"] = "Фоновые проверки каждые {0} мин. Windows может отложить проверку.",
             ["TimerMissing"] = "Фоновые проверки не зарегистрированы. Проверьте вход и разрешения на работу в фоне.",
             ["BrokerAwakeOnly"] = "Почта может поступать, пока телефон активен. Это соединение не может вывести телефон из спящего режима.",
@@ -562,6 +564,7 @@ namespace GmailMobile.Localization
         public string TimerIncomplete => T(nameof(TimerIncomplete));
         public string TimerOff => T(nameof(TimerOff));
         public string TimerDenied => T(nameof(TimerDenied));
+        public string BackgroundAccess => T(nameof(BackgroundAccess));
         public string TimerRegistered => T(nameof(TimerRegistered));
         public string TimerMissing => T(nameof(TimerMissing));
         public string BrokerAwakeOnly => T(nameof(BrokerAwakeOnly));

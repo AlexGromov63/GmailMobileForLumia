@@ -857,10 +857,15 @@ namespace GmailMobile.ViewModels
                 if (read.Status != PreviewCacheLoadStatus.Loaded || read.Snapshot == null)
                     return new RestoreOutcome();
                 PreviewCacheSnapshot snapshot = read.Snapshot;
-                // Account/folder/selection changes reject both payload and scroll.
-                if (selectionGeneration != _activeLoadGeneration ||
-                    !ReferenceEquals(account, AuthService.Current) ||
+                // A second refresh of the same visible mailbox joins this
+                // read. It can still use the snapshot if both network requests
+                // fail. A successful response advances the cache generation
+                // checked below, so disk can never overwrite fresher rows.
+                if (!ReferenceEquals(account, AuthService.Current) ||
                     !ReferenceEquals(account, _cacheAccount)) return new RestoreOutcome();
+                if (selectionGeneration != _activeLoadGeneration &&
+                    (!_isActive || key != MailboxKey || !ReferenceEquals(target, Emails)))
+                    return new RestoreOutcome { TransientFailure = true };
                 _folderValidity.TryGetValue(folder, out string currentValidity);
                 string requiredValidity = currentValidity ?? expectedValidity;
                 if (!string.IsNullOrEmpty(requiredValidity) &&
@@ -1108,13 +1113,29 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        // The sync cursor covers all Inbox mail, but each category has its
+        // own first page. Refresh the selected page even if the cached copy
+        // is recent. Other categories can load as the user selects them.
+        internal void RefreshOnReturn(bool receivedMail)
+        {
+            if (!AuthService.IsAuthenticated)
+            {
+                RefreshIfStale();
+                return;
+            }
+            MarkInboxCategoriesDirty(receivedMail, returning: true);
+            if (!ShowCategories) RefreshIfStale();
+        }
+
         /// <summary>
         /// Notification/IDLE entry point. It is safe to call from any UI callback:
         /// all Inbox categories become dirty, the selected category is refreshed
         /// first, and one coalesced follow-up is queued while a load is running.
         /// A background socket agent should marshal onto the UI thread first.
         /// </summary>
-        public void MarkInboxCategoriesDirty()
+        public void MarkInboxCategoriesDirty() => MarkInboxCategoriesDirty(true);
+
+        private void MarkInboxCategoriesDirty(bool prefetch, bool returning = false)
         {
             foreach (var category in Categories)
             {
@@ -1132,16 +1153,16 @@ namespace GmailMobile.ViewModels
             _pendingInboxDirty = true;
             if (!_isActive) return;
 
-            _queueAfterLoad = true;
-            if (IsLoading)
+            _queueAfterLoad |= prefetch;
+            if (IsLoading || _accountOperationBusy)
             {
                 _pendingInboxDirty = false;
                 _reloadWhenIdle = true;
-                if (_isPrefetchLoading)
-                {
-                    _prefetchCancelled = true;
-                    CancelLoad();
-                }
+                // An IMAP read started before suspension can take a full
+                // timeout to fail. Queue the new page before cancelling it,
+                // since cancellation may finish the old load synchronously.
+                if (_isPrefetchLoading) _prefetchCancelled = true;
+                if (_isPrefetchLoading || returning) CancelLoad();
                 return;
             }
             _pendingInboxDirty = false;
@@ -1669,6 +1690,8 @@ namespace GmailMobile.ViewModels
             return true;
         }
 
+        internal event Action<MailCategory> NewestRowInsertedAtTop;
+
         private Task CommitFirstPageAsync(MailAccount account, string folder,
             string category, ObservableCollection<Email> target, MailboxPage result,
             long revision, bool selected, Func<bool> canApply)
@@ -1744,6 +1767,13 @@ namespace GmailMobile.ViewModels
             bool sessionHasMore = hadOlderPages ? oldHasMore : firstHasMore;
             DateTime loaded = DateTime.UtcNow;
 
+            // KeepItemsInView should hold a scrolled reader's place. At
+            // offset zero, however, the anchor is the top of the list, not
+            // the former first row which has just moved down.
+            var position = CategoryFor(folder, category);
+            bool followNewest = position != null && position.ScrollVerticalOffset <= 0.5 &&
+                target.Count > 0 && serverRows.Length > 0 &&
+                MessageUid(serverRows[0].Id) > MessageUid(target[0].Id);
             CachedMailbox cached;
             if (selected)
             {
@@ -1788,6 +1818,11 @@ namespace GmailMobile.ViewModels
             }
             _dirtyMailboxes.Remove(key);
             cached.Dirty = false;
+            if (followNewest)
+            {
+                position.ResetScrollPosition();
+                if (selected) NewestRowInsertedAtTop?.Invoke(position);
+            }
             QueuePersistMailbox(account, folder, category, cached);
             if (folder == "INBOX")
             {

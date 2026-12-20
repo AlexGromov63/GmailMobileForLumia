@@ -984,9 +984,52 @@ namespace GmailMobile.Services
             }
         }
 
-        internal static async Task SuspendAsync(bool early = false)
+        private static int handoffsInProgress;
+
+        // A timer wake can restore the listener after a failed transfer or a
+        // disconnected wake. Never request background access from this path.
+        internal static async Task RepairBackgroundConnectionAsync(TimeSpan budget, CancellationToken cancellation)
+        {
+            if (budget <= TimeSpan.Zero || cancellation.IsCancellationRequested || IsAppActive ||
+                Interlocked.CompareExchange(ref handoffsInProgress, 1, 0) != 0) return;
+            try
+            {
+                var account = AuthService.Current;
+                if (account == null || !MailUpdateSettings.Current.LiveConnectionEnabled ||
+                    !SocketBrokerService.CanRepairConnection()) return;
+                using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+                {
+                    limit.CancelAfter(budget);
+                    try
+                    {
+                        var transfer = await OpenSuspensionSocketAsync(account, limit.Token).ConfigureAwait(false);
+                        if (transfer?.Socket == null)
+                        {
+                            SocketBrokerService.RecordHandoff("ReconnectUnavailable");
+                            return;
+                        }
+                        if (await TrySuspendTransferAsync(transfer, account.Key, limit.Token).ConfigureAwait(false)
+                            && transfer.PendingActivity)
+                            await RunPendingTrafficSyncAsync(account.Key, limit.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        SocketBrokerService.RecordHandoff("Timeout." + SocketBrokerService.LastHandoffStatus);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SocketBrokerService.RecordHandoff("ReconnectFailed", ex);
+                PlatformDiagnostics.Failure("InboxLiveService background repair", ex);
+            }
+            finally { Interlocked.Decrement(ref handoffsInProgress); }
+        }
+
+        internal static async Task SuspendAsync(bool early = false, TimeSpan? budget = null)
         {
             LiveRuntime rt;
+            bool pending;
             lock (Sync)
             {
                 if (suspended && current == null) return;
@@ -1000,6 +1043,10 @@ namespace GmailMobile.Services
                     state = InboxLiveConnectionState.Suspended;
                     return;
                 }
+                // A foreground request may have consumed EXISTS just before
+                // its wait was cancelled. Carry it across the lifecycle boundary.
+                Interlocked.Increment(ref handoffsInProgress);
+                pending = rt.PendingActivity || rt.DebounceWorkerRunning || rt.SyncNeedsRetry;
                 rt.Suspending = true;
                 if (rt.SuspendGate == null)
                     rt.SuspendGate = new TaskCompletionSource<bool>();
@@ -1010,7 +1057,7 @@ namespace GmailMobile.Services
 
             var suspendCts = new CancellationTokenSource();
             if (Options.SuspensionTimeout > TimeSpan.Zero)
-                suspendCts.CancelAfter(early ? TimeSpan.FromSeconds(6) : Options.SuspensionTimeout);
+                suspendCts.CancelAfter(budget ?? (early ? TimeSpan.FromSeconds(6) : Options.SuspensionTimeout));
 
             GmailIdleSession session;
             lock (Sync)
@@ -1066,7 +1113,8 @@ namespace GmailMobile.Services
                     }
                 }
 
-                bool pending = transfer != null && transfer.PendingActivity;
+                pending |= transfer != null && transfer.PendingActivity;
+                if (transfer != null) transfer.PendingActivity = pending;
                 bool sent = await TrySuspendTransferAsync(transfer, rt.AccountKey, suspendCts.Token)
                     .ConfigureAwait(false);
                 // Replace a missing or closed connection once, sharing the
@@ -1077,13 +1125,17 @@ namespace GmailMobile.Services
                         SocketBrokerService.RecordHandoff("Unavailable." + SocketBrokerService.LastStatus);
                 }
                 else if (!sent && !suspendCts.IsCancellationRequested && IsCurrentActiveAccount(rt.AccountKey) &&
-                    MailUpdateSettings.Current.LiveConnectionEnabled && !IsAppActive)
+                    MailUpdateSettings.Current.LiveConnectionEnabled && !IsAppActive && SocketBrokerService.CanConnectNow())
                 {
                     SocketBrokerService.RecordHandoff("Reconnecting");
                     try
                     {
                         transfer = await OpenSuspensionSocketAsync(rt.Account, suspendCts.Token).ConfigureAwait(false);
-                        if (transfer != null) pending |= transfer.PendingActivity;
+                        if (transfer != null)
+                        {
+                            pending |= transfer.PendingActivity;
+                            transfer.PendingActivity = pending;
+                        }
                         if (transfer?.Socket == null)
                             SocketBrokerService.RecordHandoff("ReconnectUnavailable");
                         else
@@ -1109,6 +1161,7 @@ namespace GmailMobile.Services
             }
             finally
             {
+                Interlocked.Decrement(ref handoffsInProgress);
                 try { suspendCts.Dispose(); }
                 catch (Exception) { }
 
@@ -1153,7 +1206,8 @@ namespace GmailMobile.Services
                 SocketBrokerService.RecordHandoff("Transferring");
                 sent = await SocketBrokerService.TransferOwnershipAsync(transfer.Socket, accountKey,
                     transfer.KeepAlive ?? Options.BrokerKeepAlive, cancellation, transfer.IdleTag,
-                    transfer.Sequence, ioCancelled: transfer.IoCancelled).ConfigureAwait(false);
+                    transfer.Sequence, ioCancelled: transfer.IoCancelled,
+                    checkPending: transfer.PendingActivity).ConfigureAwait(false);
                 if (!sent) cancellation.ThrowIfCancellationRequested();
                 if (!sent && SocketBrokerService.LastHandoffStatus == "Transferring")
                     SocketBrokerService.RecordHandoff("TransferFailed");
@@ -1176,8 +1230,10 @@ namespace GmailMobile.Services
             using (var replacement = new GmailIdleSession(account, cancellation, Options,
                 SocketBrokerService.TryEnableTransferOwnership))
             {
-                if (!await replacement.ConnectAsync(cancellation).ConfigureAwait(false) ||
+                if (!await replacement.ConnectAsync(cancellation,
+                    stage => SocketBrokerService.RecordHandoff("Reconnecting." + stage)).ConfigureAwait(false) ||
                     !replacement.IsBrokerPrepared) return null;
+                SocketBrokerService.RecordHandoff("Reconnecting.Idle");
                 await replacement.EnterIdleForBrokerAsync(cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 var result = new GmailIdleBrokerTransfer

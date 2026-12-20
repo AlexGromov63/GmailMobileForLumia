@@ -122,6 +122,7 @@
     <Compile Include="Models\MailFolder.cs" />
     <Compile Include="Services\AuthService.cs" />
     <Compile Include="Services\AccountStore.cs" />
+    <Compile Include="Services\BackgroundTaskAccess.cs" />
     <Compile Include="Services\BackgroundSyncService.cs" />
     <Compile Include="Services\ComposeDraftStore.cs" />
     <Compile Include="Services\GmailImap.cs" />

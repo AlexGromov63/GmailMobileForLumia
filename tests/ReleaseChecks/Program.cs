@@ -54,6 +54,8 @@ internal static class Program
         await Check("Durable sign-out markers and verified same-secret sign-in", SignOutDurabilityCases);
         await Check("SMTP account binding survives an in-flight account switch", SendAccountBindingCases);
         await Check("Cold vault failure surfaces retryable UI and background status", ColdVaultFailureCases);
+        await Check("Minimized Inbox refreshes on background arrivals before cache expiry", MinimizedInboxCases);
+        await Check("Reopening without a queued event refreshes recent mail and follows the newest row only at the top", ReopenInboxCases);
         await Check("Hidden cached inbox applies live changes on activation", HiddenPageInboxCases);
         await Check("Vault read failure keeps picker, switch refusal and later retry", VaultReadFailureCases);
         await Check("Unreadable secret keeps the account name until retrieval succeeds", VaultSecretReadFailureCases);
@@ -114,6 +116,7 @@ internal static class Program
         await Check("Background TimeTrigger registration, interval changes and denied access", BackgroundRegistrationCases);
         await Check("Background activation deferral, cancellation and signed-out no-op", BackgroundActivationCases);
         await Check("Toast single, multiple, baseline suppression and dedupe", GoalDToastCases);
+        await Check("Background delivery survives interruption after saving new mail", InterruptedNotificationCases);
         await Check("Toast foreground, private, notifications-off and system-disabled", GoalDToastPreferenceCases);
         await Check("Live tile aggregate, private mode, zero clear and XML escaping", GoalDLiveTileCases);
         await Check("Account purge clears only its tile, toasts, launch and sync state", GoalDAccountPurgeCases);
@@ -130,12 +133,17 @@ internal static class Program
         await Check("Goal E app-open status fallback without IDLE capability", GoalENoIdleFallbackCases);
         await Check("Goal E reconnect backoff resets after a stable session", GoalEReconnectBackoffCases);
         await Check("Goal E account switch invalidates the old live session", GoalEAccountSwitchCases);
+        await Check("Package update refreshes background access and both registrations once", BackgroundUpdateCases);
         await Check("Goal E socket broker registration and Wake/DoNotWake fallback", GoalEBrokerRegistrationCases);
         await Check("Goal E broker reclaim keeps one socket and discards stale accounts", GoalEBrokerReclaimCases);
         await Check("Minimize replaces a stuck Windows read before suspension", StalledHandoffCases);
         await Check("Closed WinRT sockets recover on suspend and between consecutive mail wakes", ClosedBrokerCases);
         await Check("Suspension during reconnect restores socket and delivers new mail", SuspensionReconnectCases);
         await Check("Goal E suspension transfer and resume adoption", GoalEBrokerSuspendResumeCases);
+        await Check("Suspension during a split EXISTS or loss of network preserves delivery", InterruptedHandoffCases);
+        await Check("Periodic activation repairs timed-out handoff without duplicating a listener", TimerRepairCases);
+        await Check("Consecutive socket wakes during a slow mail fetch", OverlappingMailWakeCases);
+        await Check("Socket renewal retries failed mail check and retains the IDLE deadline", WakeRetryCases);
         await Check("Goal E socket activation, keepalive, close and cancellation", GoalEBrokerActivationCases);
         await Check("Goal E foreground wake handback keeps one live session", GoalEBrokerHandbackCases);
         await Check("Goal E disable, sign-out and suspended account switch", GoalEDisableSignOutBrokerCases);
@@ -1587,6 +1595,149 @@ internal static class Program
         }
     }
 
+    private static async Task MinimizedInboxCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        Windows.UI.Core.CoreWindow.ResetForTests();
+        var vm = new MainPageViewModel();
+        int refreshes = 0;
+        var changes = new InboxChangeDispatcher(key =>
+        {
+            refreshes++;
+            vm.NotifyInboxChanged();
+        }, null);
+        changes.CaptureDispatcher(Windows.UI.Core.CoreWindow.GetForCurrentThread().Dispatcher);
+        MailSyncService.SyncCompleted += changes.OnBackgroundSyncCompleted;
+        try
+        {
+            Reply(PreviewPage(49));
+            vm.Activate();
+            await WaitForIdle(vm);
+            Equal("INBOX:7:49", vm.Emails.Single().Id, "Initial Inbox");
+            var selected = vm.SelectedCategory;
+            changes.Pause();
+            changes.Pause(); // EnteredBackground then Suspending
+            for (int uid = 50; uid <= 51; uid++)
+            {
+                Reply(Open(1) + StatusLine(1, uid + 1) + "* SEARCH " + uid + "\r\nA4 OK search\r\n" +
+                    HeaderFetch(SyncHeader("Sender", "Minimized " + uid), uid) + "A5 OK fetch\r\n");
+                var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                    MailSyncScope.ActiveOnly, Account.Key, CancellationToken.None);
+                Assert(run.ResultFor(Account.Key).HasNewArrivals, "Missing background arrival");
+            }
+            Equal(0, refreshes, "Background sync started a hidden mailbox load");
+            Equal("INBOX:7:49", vm.Emails.Single().Id, "Hidden rows changed");
+            Reply(PreviewPage(51));
+            for (int i = 1; i < vm.Categories.Count; i++) Reply(PreviewPage(30 + i));
+            changes.Resume(receivedMail =>
+            {
+                Assert(receivedMail, "Recent background mail was lost on resume");
+                refreshes++;
+                vm.RefreshOnReturn(receivedMail);
+            });
+            await WaitUntil(() => !vm.IsLoading && vm.Categories.All(c => c.Emails.Count > 0),
+                "resume category reconciliation");
+            Equal("INBOX:7:51", vm.Emails.Single().Id, "Fresh cache hid background arrivals");
+            Assert(ReferenceEquals(selected, vm.SelectedCategory), "Resume switched categories");
+            Equal(1, refreshes, "Multiple arrivals must coalesce into one refresh");
+            changes.Pause();
+            Reply(Open(1) + StatusLine(1, 52) + "* SEARCH\r\nA4 OK search\r\n");
+            var unchanged = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                MailSyncScope.ActiveOnly, Account.Key, CancellationToken.None);
+            Assert(unchanged.ResultFor(Account.Key).IsSuccess, "Unchanged background sync failed");
+            int fallbacks = 0;
+            changes.Resume(receivedMail => { if (!receivedMail) fallbacks++; });
+            Equal(1, fallbacks, "An unchanged sync was treated as a new arrival");
+            changes.Pause();
+            changes.Notify(Account.Key);
+            changes.InvalidateAccount();
+            changes.Resume(receivedMail => { if (!receivedMail) fallbacks++; });
+            Equal(2, fallbacks, "Account change replayed a stale refresh");
+            Equal(1, refreshes, "Invalidated account event reached the Inbox");
+        }
+        finally
+        {
+            MailSyncService.SyncCompleted -= changes.OnBackgroundSyncCompleted;
+            vm.Deactivate();
+            Windows.UI.Core.CoreWindow.ResetForTests();
+            await GoalEResetAsync();
+        }
+    }
+
+    private static async Task ReopenInboxCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        var vm = new MainPageViewModel();
+        var changes = new InboxChangeDispatcher(key => vm.NotifyInboxChanged(), null);
+        int followTop = 0;
+        vm.NewestRowInsertedAtTop += category => followTop++;
+        try
+        {
+            Reply(PreviewPage(49));
+            vm.Activate();
+            await WaitForIdle(vm);
+            var category = vm.SelectedCategory;
+            var rows = vm.Emails;
+            category.ScrollAnchorId = rows.Single().Id;
+            changes.Pause();
+            // The background task saw the arrival, but this dispatcher did
+            // not observe it. The next sync has no fresh UIDs to announce.
+            Reply(ArrivalReply(50));
+            var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                MailSyncScope.ActiveOnly, Account.Key, CancellationToken.None);
+            Assert(run.ResultFor(Account.Key).HasNewArrivals, "Missing first arrival");
+            Equal(50L, SyncStateStore.Load(Account.Key).HighWaterUid, "Background cursor did not advance");
+            int before = StreamSocket.Connections.Count;
+            Reply(PreviewPage(new[] { 49, 50 }, new[] { 49, 50 }, 2));
+            changes.Resume(vm.RefreshOnReturn);
+            changes.Resume(vm.RefreshOnReturn); // Both visibility and LeavingBackground fired.
+            await WaitForIdle(vm);
+            Equal(before + 1, StreamSocket.Connections.Count, "Expected one selected-category refresh");
+            Equal("INBOX:7:50", rows.First().Id, "A fresh cached list hid an already-synced arrival");
+            Assert(ReferenceEquals(category, vm.SelectedCategory) && ReferenceEquals(rows, vm.Emails),
+                "Reopening changed category or replaced the list");
+            Equal(1, followTop, "Old top row hid the new arrival");
+            Assert(category.ScrollAnchorId == null, "Old first message stayed pinned");
+
+            category.ScrollAnchorId = "INBOX:7:49";
+            category.ScrollVerticalOffset = 120;
+            changes.Pause();
+            Reply(PreviewPage(new[] { 49, 50, 51 }, new[] { 49, 50, 51 }, 3));
+            changes.Resume(vm.RefreshOnReturn);
+            await WaitForIdle(vm);
+            Equal("INBOX:7:51", rows.First().Id, "Scrolled mailbox missed new mail");
+            Equal(1, followTop, "Refresh jumped a scrolled mailbox to the top");
+            Equal("INBOX:7:49", category.ScrollAnchorId, "Scrolled mailbox lost its anchor");
+
+            vm.Deactivate();
+            changes.Pause();
+            before = StreamSocket.Connections.Count;
+            changes.Resume(vm.RefreshOnReturn);
+            Equal(before, StreamSocket.Connections.Count, "Hidden mailbox started a network request");
+            Reply(PreviewPage(52));
+            vm.Activate();
+            await WaitForIdle(vm);
+            Equal("INBOX:7:52", rows.First().Id, "Returning from the reader skipped the pending refresh");
+
+            // A pre-suspension connection never returns a greeting. A new
+            // foreground check must not wait for the socket timeout.
+            var stalled = GoalEScript("");
+            var previous = vm.LoadEmailsAsync();
+            await WaitUntil(() => stalled.ReadCallCount > 0, "pre-suspension request to start");
+            changes.Pause();
+            Reply(PreviewPage(53));
+            changes.Resume(vm.RefreshOnReturn);
+            await WaitUntil(() => previous.IsCompleted && !vm.IsLoading, "stalled query replacement");
+            await previous;
+            Equal("INBOX:7:53", rows.First().Id, "Stalled pre-suspension refresh held back new mail");
+        }
+        finally
+        {
+            vm.Deactivate();
+            await GoalEResetAsync();
+        }
+    }
+
     private static async Task HiddenPageInboxCases()
     {
         string root = Path.Combine(Root(), "src/UwpApp");
@@ -1597,7 +1748,7 @@ internal static class Program
             "Hidden inbox delivery must use the cached MainPage for the active account only");
         Assert(!notify.Contains("EmailDetailPage") && !notify.Contains("SettingsPage"),
             "Hidden inbox delivery touched the visible Reader/Settings page");
-        Assert(MethodBody(app, "private async Task ResumeVisibleMailAsync(").Contains("Views.MainPage.ActiveInstance"),
+        Assert(MethodBody(app, "private static void ResumeInbox(").Contains("Views.MainPage.ActiveInstance"),
             "Resume must also reach the cached hidden mailbox");
 
         await SignIn();
@@ -1990,9 +2141,14 @@ internal static class Program
             // deterministic first remaining account and loads it.
             Windows.UI.Xaml.Controls.ContentDialog.NextResult =
                 Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
+            // The console harness has no UI dispatcher. Sequence the cache
+            // restore and server reply as they would run on the UI thread.
+            StreamSocket.ConnectedAsync = socket => WaitUntil(
+                () => vm.Emails.Any(row => row.Id == "INBOX:7:11"), "first account cache restore");
             Reply(PreviewPage(55));
             events.Clear();
             await vm.SignOutWithConfirmationAsync();
+            StreamSocket.ConnectedAsync = null;
             await WaitForIdle(vm);
             Equal(string.Format(AppStrings.Current.Culture, AppStrings.Current.SignOutFallbackConfirmMessage, third.Address),
                 Windows.UI.Xaml.Controls.ContentDialog.LastShown.Content.ToString(),
@@ -2010,11 +2166,14 @@ internal static class Program
 
             // Rejecting the current account updates the picker to its
             // fallback; a stale rejection changes nothing.
+            StreamSocket.ConnectedAsync = socket => WaitUntil(
+                () => vm.Emails.Any(row => row.Id == "INBOX:7:22"), "second account cache restore");
             Reply(PreviewPage(66));
             events.Clear();
             AuthService.Reject(AuthService.Current);
             await WaitUntil(() => !vm.IsLoading && vm.Emails.Any(email => email.Id == "INBOX:7:66"),
                 "rejection fallback reconciliation");
+            StreamSocket.ConnectedAsync = null;
             Equal(second.Key, AuthService.Current.Key, "Rejection did not fall back");
             Equal(1, events.Count, "Rejection raised the wrong number of AuthChanged events");
             Equal(1, vm.SavedAccounts.Count, "Rejected account remained in the picker list");
@@ -2074,6 +2233,7 @@ internal static class Program
         }
         finally
         {
+            StreamSocket.ConnectedAsync = null;
             vm?.Deactivate();
             AuthService.AuthChanged -= handler;
             StreamSocket.DelayMilliseconds = 0;
@@ -3587,6 +3747,9 @@ internal static class Program
             xaml.Contains("LayoutUpdated=\"MailboxList_LayoutUpdated\""),
             "Virtualized list is not configured to retain its visible items");
         Assert(!view.Contains("DispatcherTimer"), "Scroll restoration races layout with an arbitrary timer");
+        Assert(view.Contains("_vm.NewestRowInsertedAtTop += OnNewestRowInsertedAtTop") &&
+            MethodBody(view, "private void OnNewestRowInsertedAtTop(").Contains("PrepareRestore(state)"),
+            "A new first message must be shown after layout if the list was at the top");
         Assert(!view.Contains("_categoryHeaders") &&
             xaml.Contains("x:Name=\"CategoryHeaderRoot\" Tag=\"{Binding Id}\"") &&
             xaml.Contains("LayoutUpdated=\"MailboxPivot_LayoutUpdated\""),
@@ -4585,29 +4748,36 @@ internal static class Program
         Equal(PreviewCacheLoadStatus.Error, errored.Status, "A transient read failure must report Error");
         Assert(errored.Snapshot == null, "A failed read must not carry a snapshot");
 
-        // 3) The view model restore fails transiently, then the next load
-        //    retries the disk read and supplies the cached rows: one
-        //    transient storage failure never becomes a permanent miss.
+        // A second refresh can join a retry while the disk read is still
+        // pending. Both network requests fail, so only disk can supply rows.
         var vm = new MainPageViewModel();
+        var retryStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRetry = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reads = 0;
+        StorageFile.BeforeOpenReadAsync = file =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+                return Task.FromException(new IOException("simulated preview read outage"));
+            retryStarted.TrySetResult(true);
+            return releaseRetry.Task;
+        };
         try
         {
             vm.Activate();
-            await Until(() => reads >= 1);
             await WaitForIdle(vm);
+            await WaitUntil(() => retryStarted.Task.IsCompleted, "retry after preview read outage");
             Equal(0, vm.Emails.Count, "A failed preview read must not show rows");
-
-            StorageFile.BeforeOpenReadAsync = file => { reads++; return Task.CompletedTask; };
-            for (int attempt = 0; attempt < 50 && vm.Emails.Count == 0; attempt++)
-            {
-                await vm.LoadEmailsAsync();
-                await WaitForIdle(vm);
-            }
-            Assert(vm.Emails.Count == 1 && vm.Emails[0].Id == "INBOX:7:11",
-                "The retried disk restore did not supply the cached rows");
-            Assert(reads >= 2, "A transient preview read failure was not retried by a later load");
+            await vm.LoadEmailsAsync();
+            await WaitForIdle(vm);
+            releaseRetry.TrySetResult(true);
+            await WaitUntil(() => vm.Emails.Count == 1, "cached rows after overlapping refresh");
+            Equal("INBOX:7:11", vm.Emails[0].Id, "Retry returned the wrong cached row");
+            Equal(2, reads, "The overlapping refresh should share the pending disk retry");
         }
         finally
         {
+            releaseRetry.TrySetResult(true);
+            StorageFile.BeforeOpenReadAsync = null;
             vm.Deactivate();
         }
     }
@@ -6038,7 +6208,10 @@ internal static class Program
                 MailSyncScope.ActiveOnly, active.Key, CancellationToken.None);
             var allAccounts = MailSyncService.RequestAsync(MailSyncTrigger.Background,
                 MailSyncScope.AllAccounts, null, CancellationToken.None);
+            var expiringWake = MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                MailSyncScope.ActiveOnly, active.Key, cancellation.Token);
             cancellation.Cancel();
+            await Throws<OperationCanceledException>(async () => { await expiringWake; });
             await Throws<OperationCanceledException>(async () => { await cancelledPending; });
 
             await Task.WhenAll(initial, broker, allAccounts);
@@ -6467,6 +6640,45 @@ internal static class Program
             MessageAccounts.Add(accountKey);
             return Task.FromResult(true);
         }
+    }
+
+    private static async Task InterruptedNotificationCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            MailNotificationService.ResetForTests();
+            // No completion subscriber models termination after saving the
+            // mailbox but before the background run can submit a toast.
+            Reply(ArrivalReply(50));
+            var first = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Assert(first.ResultFor(Account.Key).HasNewArrivals, "Missing initial arrival");
+            var saved = SyncStateStore.Load(Account.Key);
+            Equal(50L, saved.HighWaterUid, "Arrival not saved");
+            Equal(50L, saved.NotificationRetryUid, "Interrupted submission lost its retry cursor");
+            MailNotificationService.EnsureSubscribed();
+            int before = ToastNotifier.Shown.Count;
+            Reply(ArrivalReply(50));
+            var replay = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Assert(!replay.ResultFor(Account.Key).HasNewArrivals, "Retry counted twice in the Inbox");
+            Assert(StreamSocket.Connections.Last().Written.Contains("UID SEARCH UID 50:*"), "Skipped undelivered UID");
+            Equal(before + 1, ToastNotifier.Shown.Count, "Missing retry toast");
+            Equal(0L, SyncStateStore.Load(Account.Key).NotificationRetryUid, "Successful replay still pending");
+
+            var large = Enumerable.Range(100, 25).Select(uid =>
+            {
+                var mail = GoalDEmail("INBOX:7:" + uid, new string('界', 200), new string('界', 300));
+                mail.To = new string('界', 200);
+                mail.Snippet = new string('界', 500);
+                return mail;
+            }).ToArray();
+            Assert(NotificationLaunchStore.RecordBatch(Account.Key, large, true), "Large preview batch blocked toast");
+            NotificationLaunchRecord latest;
+            Assert(NotificationLaunchStore.TryGet(Account.Key, "INBOX:7:124", out latest) &&
+                latest.Subject == large.Last().Subject, "Newest multibyte launch record was unreadable");
+        }
+        finally { await GoalEResetAsync(); }
     }
 
     private static async Task GoalDToastCases()
@@ -7735,6 +7947,50 @@ internal static class Program
     }
 
     // ---- Goal E socket broker ----
+    private static async Task BackgroundUpdateCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        var settings = MailUpdateSettings.Current;
+        bool original = settings.BackgroundChecksEnabled;
+        var id = Windows.ApplicationModel.Package.Current.Id;
+        string originalPackage = id.FullName;
+        try
+        {
+            settings.BackgroundChecksEnabled = true;
+            await BackgroundSyncService.EnsureRegisteredAsync();
+            await SocketBrokerService.EnsureRegisteredAsync();
+            var oldBroker = GoalEBrokerRegistration();
+            var oldTimer = (BackgroundTaskRegistration)BackgroundTaskRegistration.AllTasks.Values
+                .Single(t => t.Name == BackgroundSyncService.TaskName);
+            var oldSocket = await GoalECreateBrokeredSocketAsync("old-version", new ScriptedStream(""), Account.Key);
+            int resets = BackgroundExecutionManager.RemoveCount;
+            id.FullName = "GmailMobile_1.1.0.1_x86__test";
+            await Task.WhenAll(SocketBrokerService.EnsureRegisteredAsync(), BackgroundSyncService.EnsureRegisteredAsync());
+            Equal(resets + 1, BackgroundExecutionManager.RemoveCount, "Package access refresh count");
+            Assert(oldTimer.IsUnregistered && oldBroker.IsUnregistered && oldSocket.IsDisposed,
+                "Update reused an obsolete task or socket");
+            Equal(2, BackgroundTaskRegistration.AllTasks.Count, "Update lost or duplicated registrations");
+            var registrations = BackgroundTaskRegistration.AllTasks.Keys.ToArray();
+            await Task.WhenAll(BackgroundSyncService.EnsureRegisteredAsync(), SocketBrokerService.EnsureRegisteredAsync());
+            Equal(resets + 1, BackgroundExecutionManager.RemoveCount, "Same version reset Windows access");
+            Assert(registrations.All(key => BackgroundTaskRegistration.AllTasks.ContainsKey(key)),
+                "Same version restarted the timer or broker");
+
+            id.FullName = "GmailMobile_1.1.0.2_x86__test";
+            BackgroundExecutionManager.NextStatus = BackgroundAccessStatus.DeniedByUser;
+            await Task.WhenAll(BackgroundSyncService.EnsureRegisteredAsync(), SocketBrokerService.EnsureRegisteredAsync());
+            Equal(0, BackgroundTaskRegistration.AllTasks.Count, "Upgrade ignored background denial");
+            Assert(BackgroundSyncService.LastStatus.IsDenied && SocketBrokerService.LastStatus ==
+                SocketBrokerRegistrationStatus.Denied, "Denial after update was not surfaced");
+        }
+        finally
+        {
+            id.FullName = originalPackage;
+            settings.BackgroundChecksEnabled = original;
+            await GoalEResetAsync();
+        }
+    }
+
     private static async Task GoalEBrokerRegistrationCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -7984,6 +8240,169 @@ internal static class Program
         finally { await GoalEResetAsync(); }
     }
 
+    private static string ArrivalReply(int uid) =>
+        Open(1) + StatusLine(1, uid + 1) + "* SEARCH " + uid + "\r\nA4 OK search\r\n" +
+        HeaderFetch(SyncHeader("Sender", "Arrival " + uid), uid) + "A5 OK fetch\r\n";
+
+    private static async Task InterruptedHandoffCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            int before = ToastNotifier.Shown.Count;
+            var input = GoalEScript(GoalEIdleOpen() + "+ idling\r\n* 2 EX");
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => input.ReadCallCount >= 2, "partial EXISTS read");
+            var first = StreamSocket.Connections.Last();
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            Reply(ArrivalReply(50));
+            await InboxLiveService.SuspendAsync();
+            Assert(first.IsDisposed && first.TransferCount == 0, "Split response transferred to Windows");
+            Equal("OK", SocketBrokerService.LastHandoffStatus, "Interrupted reader was not replaced");
+            Equal(before + 1, ToastNotifier.Shown.Count, "Split EXISTS lost an arrival");
+            await InboxLiveService.ResumeAsync();
+            await WaitUntil(() => InboxLiveService.CurrentSession?.IsInIdle == true, "resumed listener");
+            int connections = StreamSocket.Connections.Count;
+            Windows.Networking.Connectivity.NetworkInformation.HasConnectionProfile = false;
+            await InboxLiveService.SuspendAsync();
+            Assert(GoalEBrokerRegistration() != null, "Network loss removed the socket task");
+            Equal(connections, StreamSocket.Connections.Count, "Reconnected while offline");
+            Windows.Networking.Connectivity.NetworkInformation.ResetForTests();
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.RepairBackgroundConnectionAsync(TimeSpan.FromSeconds(2), CancellationToken.None);
+            Equal("OK", SocketBrokerService.LastHandoffStatus, "Failed recovery after network change");
+            Equal(1, SocketActivityInformation.AllSockets.Count, "Recovery did not leave exactly one listener");
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task TimerRepairCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        bool original = MailUpdateSettings.Current.BackgroundChecksEnabled;
+        try
+        {
+            MailUpdateSettings.Current.BackgroundChecksEnabled = true;
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            InboxLiveService.Options = new IdleLiveOptions { BackoffSeconds = new[] { 30 } };
+            GoalEScript("* BYE server disconnected\r\n");
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => InboxLiveService.State == InboxLiveConnectionState.Backoff, "server disconnect");
+            GoalEScript("");
+            await InboxLiveService.SuspendAsync(budget: TimeSpan.FromMilliseconds(150));
+            Equal("Timeout.Reconnecting.Greeting", SocketBrokerService.LastHandoffStatus,
+                "A stalled reconnect must identify the failed stage");
+            Equal(0, SocketActivityInformation.AllSockets.Count, "Transferred incomplete connection");
+            SocketBrokerService.ResetForTests(true);
+            int requests = BackgroundExecutionManager.RequestCount;
+            GoalEScript(Open(1) + StatusLine(1, 50) + "* SEARCH\r\nA4 OK search\r\n");
+            var reader = GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            var timer = new FakeBackgroundTask();
+            await BackgroundSyncService.RunActivationAsync(timer, null);
+            Assert(timer.Deferral.IsCompleted, "Repair left the timer deferral open");
+            Equal("OK", SocketBrokerService.LastHandoffStatus, "Timer failed to restore IDLE");
+            var id = SocketBrokerService.BrokeredSocketId;
+            Assert(id != null && SocketActivityInformation.AllSockets.ContainsKey(id), "No repaired socket");
+            Equal(requests, BackgroundExecutionManager.RequestCount, "Background repair requested permission");
+            Reply(Open(1) + StatusLine(1, 50) + "* SEARCH\r\nA4 OK search\r\n");
+            await BackgroundSyncService.RunActivationAsync(new FakeBackgroundTask(), null);
+            Equal(1, SocketBrokerService.TransferCount, "Timer replaced a healthy listener");
+            int before = ToastNotifier.Shown.Count;
+            reader.Append("* 2 EXISTS\r\n");
+            Reply(ArrivalReply(50));
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails(id, SocketActivityTriggerReason.SocketActivity));
+            Equal(before + 1, ToastNotifier.Shown.Count, "Recovered listener missed arrival");
+        }
+        finally
+        {
+            MailUpdateSettings.Current.BackgroundChecksEnabled = original;
+            await GoalEResetAsync();
+        }
+    }
+
+    private static async Task OverlappingMailWakeCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        var slow = new ScriptedStream("");
+        try
+        {
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            await SocketBrokerService.EnsureRegisteredAsync();
+            var reader = new ScriptedStream("* 2 EXISTS\r\n");
+            var socket = await GoalECreateBrokeredSocketAsync("overlap", reader, Account.Key);
+            int before = ToastNotifier.Shown.Count;
+            StreamSocket.ScriptedInputs.Enqueue(slow);
+            Task first = SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails("overlap", SocketActivityTriggerReason.SocketActivity));
+            await WaitUntil(() => slow.ReadCallCount > 0, "delayed mail check");
+            Assert(!first.IsCompleted && socket.IsOwnedByBroker && socket.TransferCount == 2,
+                "Slow mail check retained the only listener");
+            reader.Append("* 3 EXISTS\r\n");
+            Reply(ArrivalReply(51));
+            Task second = SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails("overlap", SocketActivityTriggerReason.SocketActivity));
+            await WaitUntil(() => socket.TransferCount == 3, "second wake during first sync");
+            slow.Append(ArrivalReply(50));
+            await Task.WhenAll(first, second);
+            Equal(before + 2, ToastNotifier.Shown.Count, "Overlapping wakes lost or duplicated a toast");
+            Equal(51L, SyncStateStore.Load(Account.Key).HighWaterUid, "Overlapping wake UID");
+            Assert(socket.IsOwnedByBroker && !socket.IsDisposed, "Second wake lost the listener");
+        }
+        finally
+        {
+            slow.Dispose();
+            await GoalEResetAsync();
+        }
+    }
+
+    private static async Task WakeRetryCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            var now = DateTime.UtcNow;
+            InboxLiveService.Options = new IdleLiveOptions { UtcNow = () => now };
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            await SocketBrokerService.EnsureRegisteredAsync();
+            var reader = new ScriptedStream("* 2 EXISTS\r\n");
+            var socket = await GoalECreateBrokeredSocketAsync("retry", reader, Account.Key);
+            int before = ToastNotifier.Shown.Count;
+            Reply("* BYE temporarily unavailable\r\n");
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails("retry", SocketActivityTriggerReason.SocketActivity));
+            Equal(SocketBrokerActivationOutcome.SyncFailed, SocketBrokerService.LastActivationOutcome,
+                "A failed mail fetch was reported as processed");
+            Equal(TimeSpan.FromMinutes(1), socket.LastTransferKeepAlive, "Missing early retry");
+            now = now.AddMinutes(1);
+            reader.Append("A4 OK IDLE terminated\r\n+ idling\r\n");
+            Reply(ArrivalReply(50));
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails("retry", SocketActivityTriggerReason.KeepAliveTimerExpired));
+            Equal(before + 1, ToastNotifier.Shown.Count, "Retry missed a message without another EXISTS");
+            Equal(TimeSpan.FromMinutes(25), socket.LastTransferKeepAlive, "Retry caused a short wake loop");
+            for (int i = 1; i <= 2; i++)
+            {
+                now = now.AddMinutes(10);
+                reader.Append("* OK Still here\r\n");
+                await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                    GoalEDetails("retry", SocketActivityTriggerReason.SocketActivity));
+                Equal(TimeSpan.FromMinutes(25 - 10 * i), socket.LastTransferKeepAlive,
+                    "Unrelated traffic postponed IDLE renewal");
+            }
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
     private static async Task GoalEBrokerSuspendResumeCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -8090,7 +8509,7 @@ internal static class Program
             await SocketBrokerService.EnsureRegisteredAsync();
             var script = new ScriptedStream("* 1 EXISTS\r\n");
             var socket = await GoalECreateBrokeredSocketAsync("act-1", script, Account.Key);
-            Reply(Open(1) + StatusLine(1, 51));
+            Reply(ArrivalReply(50));
             var activation = new FakeBackgroundTask();
             var wake = GoalEDetails("act-1", SocketActivityTriggerReason.SocketActivity);
             SocketActivityInformation.RemoveSocket(socket);
@@ -8233,7 +8652,7 @@ internal static class Program
 
             var wakeScript = new ScriptedStream("* 1 EXISTS\r\n");
             var wake = await GoalECreateBrokeredSocketAsync("handback", wakeScript, Account.Key);
-            Reply(Open(1) + StatusLine(1, 51));
+            Reply(ArrivalReply(50));
             int connections = StreamSocket.Connections.Count;
             var instance = new FakeBackgroundTask();
             await SocketBrokerService.RunActivationAsync(instance, null,
@@ -8810,6 +9229,15 @@ internal static class Program
 
         // The moved wiring stays complete, idempotent and per-step contained.
         string wire = MethodBody(app, "private static void EnsureOptionalServicesInitialized(");
+        Assert(wire.Contains("MailSyncService.SyncCompleted += InboxChanges.OnBackgroundSyncCompleted") &&
+            MethodBody(app, "private async void OnEnteredBackground(").Contains("InboxChanges.Pause()") &&
+            MethodBody(app, "private async void OnSuspending(").Contains("InboxChanges.Pause()") &&
+            MethodBody(app, "private void OnLeavingBackground(").Contains("ResumeInbox()") &&
+            MethodBody(app, "private void OnNotificationVisibilityChanged(").Contains("ResumeInbox()") &&
+            MethodBody(app, "private async Task<Frame> EnsureStartupReadyAsync(").Contains("ResumeInbox()") &&
+            MethodBody(app, "private static void ResumeInbox(").Contains("InboxChanges.Resume(") &&
+            MethodBody(app, "private static void ResumeInbox(").Contains("RefreshOnReturn(receivedMail)"),
+            "Background arrivals must survive both short minimizes and suspension");
         Assert(wire.Contains("MailSyncService.InboxChanged += OnInboxChanged") &&
             wire.Contains("MailUpdateSettings.Current.SettingsChanged += OnSettingsChangedForBackground") &&
             wire.Contains("InboxLiveService.Initialize()") &&
@@ -8857,7 +9285,8 @@ internal static class Program
             "Toast activation must keep shared startup, delivery and routing under observation");
         Assert(ctor.Contains("EnteredBackground += OnEnteredBackground") &&
             MethodBody(app, "private async void OnEnteredBackground(").Contains("await BeginMailHandoff(true)") &&
-            MethodBody(app, "private async void OnSuspending(").Contains("BeginMailHandoff(false)") &&
+            MethodBody(app, "private async void OnSuspending(").Contains("BeginMailHandoff(false, budget)") &&
+            app.Contains("e.SuspendingOperation.Deadline") &&
             MethodBody(app, "private void OnLeavingBackground(").Contains("ResumeVisibleMailAsync(mailHandoff)"),
             "Minimize and suspension must share the same handoff before foreground reclaim");
         string onLeavingBackground = MethodBody(app, "private async Task ResumeVisibleMailAsync(");

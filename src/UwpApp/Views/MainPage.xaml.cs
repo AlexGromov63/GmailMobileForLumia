@@ -140,6 +140,7 @@ namespace GmailMobile.Views
             _vm = new MainPageViewModel();
             this.DataContext = _vm;
             _vm.PropertyChanged += MainPageViewModel_PropertyChanged;
+            _vm.NewestRowInsertedAtTop += OnNewestRowInsertedAtTop;
             // The view model owns account operations; the shell only hosts
             // the management dialog its Account button requests.
             _vm.AccountManagementRequested += ShowAccountDialog;
@@ -189,7 +190,16 @@ namespace GmailMobile.Views
             _vm.Deactivate(); // unsubscribes events and stops prefetch (no leaks)
         }
 
-        internal void RefreshIfStale() => _vm.RefreshIfStale();
+        internal void RefreshOnReturn(bool receivedMail) => _vm.RefreshOnReturn(receivedMail);
+
+        private void OnNewestRowInsertedAtTop(MailCategory category)
+        {
+            if (!_isMailboxVisible || !ReferenceEquals(category, CurrentPosition)) return;
+            // LayoutUpdated applies zero after the virtualized panel has
+            // adjusted the old first row for the insert.
+            var state = FindState(category);
+            if (state != null) PrepareRestore(state);
+        }
 
         internal bool TryShowInbox(string accountKey)
         {
@@ -205,6 +215,7 @@ namespace GmailMobile.Views
                     // MainPage is cached with its previous folder. Notification
                     // activation is explicitly INBOX-only, even when already warm.
                     if (!ReferenceEquals(_vm.SelectedFolder, folder)) _vm.SelectedFolder = folder;
+                    if (!_vm.IsLoading) _vm.RefreshOnReturn(true);
                     return true;
                 }
             return false;

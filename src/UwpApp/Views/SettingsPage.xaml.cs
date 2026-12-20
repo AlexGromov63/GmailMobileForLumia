@@ -87,7 +87,8 @@ namespace GmailMobile.Views
             if (!MailUpdateSettings.Current.BackgroundChecksEnabled) checks = strings.TimerOff;
             else if (timer.IsDenied) checks = strings.TimerDenied + " (" + timer.Access + ")";
             else if (timer.IsRegistered) checks = string.Format(strings.Culture, strings.TimerRegistered, timer.IntervalMinutes);
-            else checks = strings.TimerMissing;
+            else checks = strings.TimerMissing + " (" + timer.Status + ")";
+            if (timer.IsRegistered) checks += "\n" + strings.BackgroundAccess + " · " + timer.Access;
             var lastCheck = BackgroundSyncService.LastTimerCheckUtc;
             if (timer.IsRegistered && lastCheck.HasValue)
                 checks += "\n" + string.Format(strings.Culture, strings.LastTimerCheck, lastCheck.Value.ToLocalTime());
