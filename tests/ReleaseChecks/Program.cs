@@ -36,6 +36,7 @@ internal static class Program
         await Check("C# 7.3 syntax, project references, XAML resources and localization", SourceChecks);
         await Check("UWP API compatibility regression guards", UwpCompatibilityChecks);
         await Check("MIME plain UTF-8 and legacy charsets", () => MimeCases());
+        await Check("HTML-free previews preserve intentional plain text", PreviewTextCases);
         await Check("MIME attachments preserve exact bytes", () => AttachmentCases());
         await Check("Empty and unsupported MIME alternatives", () => AlternativeCases());
         await Check("Truncated and malformed Base64 previews decode without throwing", Base64PreviewCases);
@@ -131,6 +132,9 @@ internal static class Program
         await Check("Goal E account switch invalidates the old live session", GoalEAccountSwitchCases);
         await Check("Goal E socket broker registration and Wake/DoNotWake fallback", GoalEBrokerRegistrationCases);
         await Check("Goal E broker reclaim keeps one socket and discards stale accounts", GoalEBrokerReclaimCases);
+        await Check("Minimize replaces a stuck Windows read before suspension", StalledHandoffCases);
+        await Check("Closed WinRT sockets recover on suspend and between consecutive mail wakes", ClosedBrokerCases);
+        await Check("Suspension during reconnect restores socket and delivers new mail", SuspensionReconnectCases);
         await Check("Goal E suspension transfer and resume adoption", GoalEBrokerSuspendResumeCases);
         await Check("Goal E socket activation, keepalive, close and cancellation", GoalEBrokerActivationCases);
         await Check("Goal E foreground wake handback keeps one live session", GoalEBrokerHandbackCases);
@@ -1593,7 +1597,7 @@ internal static class Program
             "Hidden inbox delivery must use the cached MainPage for the active account only");
         Assert(!notify.Contains("EmailDetailPage") && !notify.Contains("SettingsPage"),
             "Hidden inbox delivery touched the visible Reader/Settings page");
-        Assert(MethodBody(app, "private void OnResuming(").Contains("Views.MainPage.ActiveInstance"),
+        Assert(MethodBody(app, "private async Task ResumeVisibleMailAsync(").Contains("Views.MainPage.ActiveInstance"),
             "Resume must also reach the cached hidden mailbox");
 
         await SignIn();
@@ -1903,13 +1907,24 @@ internal static class Program
 
             // An obsolete load for the previous account, started before a
             // picker switch back, must be cancelled and rejected.
-            StreamSocket.DelayMilliseconds = 80;
+            // Bind the previous account's reply to its own socket before
+            // switching. A cancelled connect otherwise leaves it for the next account.
+            var obsoleteConnected = new TaskCompletionSource<bool>();
+            var releaseObsolete = new TaskCompletionSource<bool>();
+            StreamSocket.ConnectedAsync = socket =>
+            {
+                obsoleteConnected.TrySetResult(true);
+                return releaseObsolete.Task;
+            };
             Reply(PreviewPage(33));
             Task obsolete = vm.LoadEmailsAsync();
             Assert(vm.IsLoading, "Obsolete load fixture did not start");
+            await WaitUntil(() => obsoleteConnected.Task.IsCompleted, "obsolete mailbox connection");
+            StreamSocket.ConnectedAsync = null;
             Reply(PreviewPage(11));
             events.Clear();
             vm.SelectedAccount = vm.SavedAccounts[0];
+            releaseObsolete.SetResult(true);
             await obsolete;
             await WaitForIdle(vm);
             StreamSocket.DelayMilliseconds = 0;
@@ -2345,6 +2360,7 @@ internal static class Program
             Reply(PreviewPage(12));
             Task load = vm.LoadEmailsAsync();
             Assert(vm.IsLoading, "In-flight load fixture did not start");
+            await WaitUntil(() => StreamSocket.Replies.Count == 0, "queued refresh owns its scripted reply");
             SignInDialog.NextResult = Windows.UI.Xaml.Controls.ContentDialogResult.Primary;
             Windows.UI.Xaml.Controls.ContentDialog.HoldNextShow();
             Task add = vm.AddAccountAsync(); // suspends on the held sign-in dialog
@@ -2658,7 +2674,7 @@ internal static class Program
             "Partial JSON was not ignored and removed");
 
         await PreviewCacheService.SaveAsync(accountA, "INBOX", "primary", snapshot);
-        json = File.ReadAllText(accountFile).Replace("\"Version\":1", "\"Version\":999");
+        json = File.ReadAllText(accountFile).Replace("\"Version\":2", "\"Version\":999");
         File.WriteAllText(accountFile, json, new UTF8Encoding(false));
         Assert(await PreviewCacheService.LoadAsync(accountA, "INBOX", "primary") == null && !File.Exists(accountFile),
             "Incompatible cache version was accepted");
@@ -2884,7 +2900,9 @@ internal static class Program
         Reply(PreviewPage(220));
         Reply(PreviewPage(240));
         vm.MarkInboxCategoriesDirty();
-        await Until(() => StreamSocket.Connections.Count >= selectionBatch + 2);
+        // The socket is recorded before its response is parsed. Wait for the
+        // social result this case expects to preserve before changing selection.
+        await Until(() => vm.Categories[1].Emails.FirstOrDefault()?.Id == "INBOX:7:210");
         vm.SelectedCategory = vm.Categories[3];
         await WaitForIdle(vm);
         Equal(selectionBatch + 5, StreamSocket.Connections.Count,
@@ -3517,11 +3535,18 @@ internal static class Program
         vm.SelectedCategory.ScrollAnchorId = "INBOX:7:10";
         vm.SelectedCategory.ScrollVerticalOffset = 100;
         int version = vm.ScrollContextVersion;
+        var bookmark = new ReaderBookmark(vm.SelectedCategory, version, "INBOX:7:10", 135.5, 725);
         vm.Deactivate(); vm.Activate();
         Equal(version, vm.ScrollContextVersion, "Reader return reset scroll context");
         Equal("INBOX:7:10", vm.SelectedCategory.ScrollAnchorId, "Reader return lost anchor");
+        vm.SelectedCategory.ResetScrollPosition(); // Simulate native list teardown.
+        Assert(!bookmark.TryRestore(vm.Categories[1], version), "Bookmark crossed categories");
+        Assert(bookmark.TryRestore(vm.SelectedCategory, version), "Reader bookmark was lost");
+        Equal(135.5, vm.SelectedCategory.ScrollAnchorTop, "Tapped row lost its on-screen position");
+        Equal(725.0, vm.SelectedCategory.ScrollVerticalOffset, "Reader fallback offset lost");
         Reply(PreviewPage(10));
         vm.RefreshCommand.Execute(null); await WaitForIdle(vm);
+        Assert(!bookmark.TryRestore(vm.SelectedCategory, vm.ScrollContextVersion), "Stale bookmark survived refresh");
         Assert(vm.ScrollContextVersion > version && vm.SelectedCategory.ScrollAnchorId == null,
             "Explicit refresh did not reset scroll");
         vm.Deactivate();
@@ -5505,7 +5530,7 @@ internal static class Program
             "A reset must not scan the old high-water mark");
 
         // Incremental: only UIDs after the high-water mark, ascending order.
-        // The sync path fetches headers only, never BODY[]/RFC822.
+        // The sync path fetches a bounded MIME prefix without marking mail read.
         string header = SyncHeader("Alice <alice@example.com>", "new mail");
         Reply(Open(4) + StatusLine(3, 105) +
             "* SEARCH 100 102 104\r\nA4 OK search\r\n" +
@@ -5528,12 +5553,20 @@ internal static class Program
         string incremental = StreamSocket.Connections.Last().Written;
         Assert(incremental.Contains("UID SEARCH UID 100:*"), "High-water search missing");
         Assert(incremental.Contains("UID FETCH 100,102,104 ") &&
-            incremental.Contains("UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)]"),
-            "Sync previews must request only the bounded header fields");
-        Assert(!incremental.Contains("BODY.PEEK[]") && !incremental.Contains("RFC822"),
-            "Sync path must not fetch the message body");
-        Assert(!incremental.Contains("BODY.PEEK[]<0.8192>"),
-            "Sync path must not fetch an 8 KiB body preview");
+            incremental.Contains("UID FLAGS BODY.PEEK[]<0.8192>"),
+            "Sync previews must request a bounded, non-marking 8 KiB MIME prefix");
+        Assert(!incremental.Contains("BODY.PEEK[])") && !incremental.Contains("RFC822"),
+            "Sync must not fetch unbounded bodies or attachments");
+
+        var previewMime = "From: Alice <alice@example.com>\r\nSubject: Preview\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Actual &amp; clean preview</p><style>unclosed css";
+        Reply(Open(1) + StatusLine(1, 101) + "* SEARCH 100\r\nA4 OK search\r\n" +
+            HeaderFetch(previewMime, uid: 100) + "A5 OK fetch\r\n");
+        using (var imap = new GmailImap())
+        {
+            var previewSnapshot = await imap.SyncInboxAsync(Account, "7", 99);
+            Equal("Actual & clean preview", previewSnapshot.NewMessages[0].Snippet, "Sync lost clean tile body preview");
+            Equal(string.Empty, previewSnapshot.NewMessages[0].Body, "Sync retained full MIME body");
+        }
 
         // A long absence keeps only the 25 newest new previews.
         var search = new StringBuilder("* SEARCH");
@@ -5570,8 +5603,7 @@ internal static class Program
             Assert(!snapshot.NewMessages[0].IsPartial, "Header-only preview is not a partial body");
         }
         string headerWire = StreamSocket.Connections.Last().Written;
-        Assert(headerWire.Contains("BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)]") &&
-            !headerWire.Contains("BODY.PEEK[]") && !headerWire.Contains("RFC822"),
+        Assert(headerWire.Contains("BODY.PEEK[]<0.8192>") && !headerWire.Contains("RFC822"),
             "Long header sync fetch body command changed");
 
         // An arrival between EXAMINE (0 EXISTS) and STATUS is still found by
@@ -5588,7 +5620,7 @@ internal static class Program
         }
         string arrivalWire = StreamSocket.Connections.Last().Written;
         Assert(arrivalWire.Contains("UID SEARCH UID 99:*") &&
-            arrivalWire.Contains("BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)]"),
+            arrivalWire.Contains("BODY.PEEK[]<0.8192>"),
             "Empty EXAMINE skipped the incremental header search");
     }
 
@@ -6258,6 +6290,26 @@ internal static class Program
             Assert(BackgroundSyncService.LastRun.Sync.Results[0].IsBaseline, "Background baseline");
             Equal(0, notifications, "Background runs must not notify the visible page");
 
+            Assert(BackgroundSyncService.LastTimerCheckUtc.HasValue && BackgroundSyncService.LastAttemptUtc.HasValue &&
+                BackgroundSyncService.LastTimerCheckUtc >= BackgroundSyncService.LastAttemptUtc, "Timer success missing from Settings");
+            // Simulate process loss while keeping the saved baseline and vault.
+            var savedCredential = PasswordVault.Entries.Single();
+            var savedBaseline = SyncStateStore.Load(Account.Key);
+            await ResetAccounts();
+            Assert(SyncStateStore.Save(savedBaseline), "Could not restore the cold activation baseline");
+            Assert(!AuthService.IsAuthenticated, "Cold activation fixture retained the foreground account");
+            PasswordVault.Entries.Add(savedCredential);
+            MailNotificationService.ResetForTests();
+            MailNotificationService.EnsureSubscribed();
+            settings.NotificationsEnabled = true;
+            int beforeToast = ToastNotifier.Shown.Count;
+            Reply(Open(1) + StatusLine(1, 51) + "* SEARCH 50\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender", "Timer arrival"), 50) + "A5 OK fetch\r\n");
+            var arrival = new FakeBackgroundTask();
+            await BackgroundSyncService.RunActivationAsync(arrival, null);
+            Assert(arrival.Deferral.IsCompleted && ToastNotifier.Shown.Count == beforeToast + 1 &&
+                !ToastNotifier.Shown.Last().SuppressPopup, "Scheduled mail check did not publish a background toast");
+
             // Task cancellation is linked and still completes the deferral. The
             // scripted read has no reply and can finish only if cancellation also
             // reaches the underlying background-only IMAP operation.
@@ -6282,6 +6334,8 @@ internal static class Program
             var offline = new FakeBackgroundTask();
             await BackgroundSyncService.RunActivationAsync(offline, null);
             Assert(offline.Deferral.IsCompleted, "Offline deferral completed");
+            Assert(BackgroundSyncService.LastAttemptUtc > BackgroundSyncService.LastTimerCheckUtc,
+                "Failed timer check masked the last successful check");
             Equal(BackgroundSyncRunStatus.Completed, BackgroundSyncService.LastRun.Status, "Offline run reported");
             Assert(BackgroundSyncService.LastRun.Sync.Results[0].IsRecoverable, "Offline result recoverable");
 
@@ -6358,6 +6412,7 @@ internal static class Program
         foreach (var key in keys)
         {
             NotificationLaunchStore.ClearAccount(key);
+            TileMessageStore.Clear(key);
             SyncStateStore.Clear(key);
         }
         MailNotificationService.ResetForTests();
@@ -6671,6 +6726,19 @@ internal static class Program
         return GoalDLiveTileCasesAsync();
     }
 
+    private static Task PreviewTextCases()
+    {
+        Equal("Hello & welcome Next line", MailPreviewText.FromHtml("<html><head><style>.bad{color:red}</style></head><body><p>Hello &amp; welcome</p><div>Next line</div></body></html>"), "HTML formatting/entity cleanup");
+        Equal("Visible", MailPreviewText.FromHtml("<p>Visible</p><script>hidden code"), "Truncated script leaked into preview");
+        Equal("Visible", MailPreviewText.FromHtml("<p>Visible</p><!-- unfinished comment"), "Truncated comment leaked");
+        Equal("2 < 3 && 5 > 4; <b>example</b>", MailPreviewText.Plain("2 < 3 && 5 > 4; <b>example</b>"), "Intentional plain text was stripped");
+        var html = MailMime.Parse(Encoding.UTF8.GetBytes("Content-Type: text/html; charset=utf-8\r\n\r\n<p>First</p><p>Second &lt; 3</p><style>hidden css"));
+        Equal("First Second < 3", html.Snippet, "List MIME preview leaked markup/code");
+        var plain = MailMime.Parse(Encoding.UTF8.GetBytes("Content-Type: text/plain; charset=utf-8\r\n\r\n<b>example</b> &amp;"));
+        Equal("<b>example</b> &amp;", plain.Snippet, "Plain MIME content was reinterpreted as HTML");
+        return Task.CompletedTask;
+    }
+
     private static async Task GoalDLiveTileCasesAsync()
     {
         await GoalDAddAccounts("tile-a@example.com", "tile-b@example.com");
@@ -6680,20 +6748,22 @@ internal static class Program
         GoalDSaveBaseline(keyB, 4);
         try
         {
-            NotificationLaunchStore.Record(keyA, GoalDEmail("INBOX:7:201", "First Sender", "First Subject"));
+            TileMessageStore.Merge(AuthService.GetAllAccounts().Single(a => a.Key == keyA), new[] { GoalDEmail("INBOX:7:201", "First Sender", "First Subject") });
             var latestB = GoalDEmail("INBOX:7:301", "Second Sender", "Second <Subject> & \"quoted\"");
-            NotificationLaunchStore.Record(keyB, latestB);
+            latestB.Snippet = "Readable body excerpt";
+            latestB.Timestamp = DateTime.UtcNow.AddMinutes(1);
+            TileMessageStore.Merge(AuthService.GetAllAccounts().Single(a => a.Key == keyB), new[] { latestB });
 
             var update = LiveTileService.Refresh();
             Equal(7, update.TotalUnread, "Aggregate unread");
             Equal(2, update.AccountCount, "Aggregate account count");
             Equal("Second Sender", update.LatestFrom, "Latest sender");
-            Equal(1, TileUpdateManager.Updater.Shown.Count, "Tile published once");
-            string tileXml = TileUpdateManager.Updater.Shown.Last().Content.GetXml();
+            Equal(2, TileUpdateManager.Updater.Shown.Count, "Each recent message must have a queued tile");
+            string tileXml = TileUpdateManager.Updater.Shown.First().Content.GetXml();
             var tileDoc = XDocument.Parse(tileXml);
-            Assert(tileDoc.Descendants("binding").Any(b => (string)b.Attribute("template") == "TileSquare150x150Text02"), "Square detailed binding missing");
-            Assert(tileDoc.Descendants("binding").Any(b => (string)b.Attribute("template") == "TileWide310x150Text01"), "Wide detailed binding missing");
-            Assert(tileXml.Contains("Second Sender") && tileXml.Contains(keyB), "Detailed tile content missing");
+            Assert(tileDoc.Descendants("binding").Any(b => (string)b.Attribute("template") == "TileMedium"), "Square detailed binding missing");
+            Assert(tileDoc.Descendants("binding").Any(b => (string)b.Attribute("template") == "TileWide"), "Wide detailed binding missing");
+            Assert(tileXml.Contains("Readable body excerpt") && tileXml.Contains("First Subject"), "Detailed tile content missing");
             Assert(tileDoc.Descendants("text").Any(t => t.Value == "Second <Subject> & \"quoted\""),
                 "XML escaping changed hostile subject text");
             Equal(1, BadgeUpdateManager.Updater.Shown.Count, "Badge published once");
@@ -6706,7 +6776,7 @@ internal static class Program
             ApplicationDataContainer.FailWrites = true;
             MailUpdateSettings.Current.ShowMessageDetails = false;
             ApplicationDataContainer.FailWrites = false;
-            Equal(detailedPublications + 1, TileUpdateManager.Updater.Shown.Count,
+            Equal(1, TileUpdateManager.Updater.Shown.Count,
                 "Privacy change did not immediately republish the pinned tile");
             var privateUpdate = LiveTileService.LastUpdate;
             Equal(7, privateUpdate.TotalUnread, "Private aggregate");
@@ -6732,7 +6802,7 @@ internal static class Program
             var parsed = XDocument.Parse(hostileDoc.GetXml());
             Assert(parsed.Descendants("text").Any(t => t.Value.Contains("A<B>")), "Toast XML escaping changed sender");
 
-            // Zero clears badge and tile.
+            // Zero unread clears the badge but keeps recent message tiles.
             GoalDSaveBaseline(keyA, 0);
             GoalDSaveBaseline(keyB, 0);
             int badgeClears = BadgeUpdateManager.Updater.ClearCount;
@@ -6740,11 +6810,42 @@ internal static class Program
             var zero = LiveTileService.Refresh();
             Equal(0, zero.TotalUnread, "Zero aggregate");
             Equal(badgeClears + 1, BadgeUpdateManager.Updater.ClearCount, "Zero did not clear badge");
-            Equal(tileClears + 1, TileUpdateManager.Updater.ClearCount, "Zero did not clear tile");
+            Equal(tileClears, TileUpdateManager.Updater.ClearCount, "Badge update restarted the tile rotation");
             Equal(0, BadgeUpdateManager.Updater.Shown.Count, "Cleared badge still shows");
             Assert(LiveTileService.LastBadgeXml == null, "Cleared badge XML retained");
-            Assert(XDocument.Parse(LiveTileService.LastTileXml) != null &&
-                LiveTileService.LastTileXml.Contains(AppStrings.Current.TileNoUnread), "Neutral zero tile missing");
+            Assert(XDocument.Parse(LiveTileService.LastTileXml) != null && zero.Messages.Count == 2 &&
+                TileUpdateManager.Updater.Shown.Count == 2, "Zero unread incorrectly removed recent mail tiles");
+
+            MailUpdateSettings.Current.ShowMessageDetails = true;
+            var accountB = AuthService.GetAllAccounts().Single(a => a.Key == keyB);
+            var recent = Enumerable.Range(400, 7).Select(uid => new Email {
+                Id = "INBOX:7:" + uid, Subject = "Subject " + uid, Snippet = "Body " + uid,
+                Timestamp = DateTime.UtcNow.AddMinutes(uid) }).ToArray();
+            TileMessageStore.Merge(accountB, recent);
+            var five = LiveTileService.Refresh();
+            Equal(5, five.Messages.Count, "Tile must retain exactly five latest messages");
+            Equal("INBOX:7:406", five.Messages[0].Id, "Newest tile message order");
+            Equal(5, TileUpdateManager.Updater.Shown.Count, "Five-message tile queue");
+            Assert(TileUpdateManager.Updater.NotificationQueueEnabled, "Tile cycling is not enabled");
+            Assert(five.TotalUnread == 0 && five.Messages.Count == 5, "Read messages must remain on the tile");
+            Assert(!TileUpdateManager.Updater.Shown.Any(n => n.Content.GetXml().Contains("Subject 401")),
+                "Old tile messages survived queue replacement");
+            int updates = TileUpdateManager.Updater.UpdateCount;
+            int clears = TileUpdateManager.Updater.ClearCount;
+            LiveTileService.Refresh();
+            Equal(updates, TileUpdateManager.Updater.UpdateCount, "Identical refresh restarted rotation");
+            recent[6].Snippet = "Updated headline excerpt";
+            TileMessageStore.Merge(accountB, recent);
+            LiveTileService.Refresh();
+            Equal(updates + 2, TileUpdateManager.Updater.UpdateCount, "Changed preview must replace both cards containing it");
+            Equal(clears, TileUpdateManager.Updater.ClearCount, "Replacing one preview reset the queue");
+            Assert(TileUpdateManager.Updater.Shown.First().Content.GetXml().Contains("Updated headline excerpt"),
+                "Replacement tile did not reach the queue");
+            MailUpdateSettings.Current.ShowMessageDetails = false;
+            Equal(0, TileUpdateManager.Updater.Shown.Count, "Private mode retained queued previews with zero unread");
+            MailUpdateSettings.Current.ShowMessageDetails = true;
+            TileMessageStore.Remove(keyB, "INBOX:7:406");
+            Assert(TileMessageStore.Load(keyB).All(m => m.Id != "INBOX:7:406"), "Removed message retained on tile");
 
             // No saved accounts -> still zero/cleared, no network.
             await ResetAccounts();
@@ -6992,7 +7093,7 @@ internal static class Program
             "Shared delivery startup must start the timer re-ensure and the live/broker layer with contained failures");
         Assert(appSource.Contains("InboxLiveService.ResumeAsync") &&
             appSource.Contains("InboxLiveService.SuspendAsync"),
-            "OnResuming/OnSuspending live lifecycle wiring missing");
+            "OnLeavingBackground/OnSuspending live lifecycle wiring missing");
 
         // H2: a successful sign-in re-ensures background registration after the
         // account is activated and AuthChanged ran, i.e. outside the auth lock.
@@ -7702,7 +7803,11 @@ internal static class Program
             Equal(SocketBrokerRegistrationStatus.Unsupported, stillLatched,
                 "Healthy power/network must not clear an API-failure latch");
             Equal(latchedRequests, BackgroundExecutionManager.RequestCount,
-                "API-failure latch re-registered without explicit retry");
+                "API-failure latch retried during the cooldown");
+            ApplicationData.Current.LocalSettings.Values[SocketBrokerService.FailureTimeKey] =
+                DateTime.UtcNow.AddMinutes(-2).Ticks;
+            Equal(SocketBrokerRegistrationStatus.Registered, await SocketBrokerService.EnsureRegisteredAsync(),
+                "A transient Windows failure permanently disabled background delivery");
 
             BackgroundExecutionManager.NextStatus = BackgroundAccessStatus.DeniedByUser;
             var denied = await SocketBrokerService.EnsureRegisteredAsync(force: true);
@@ -7764,6 +7869,121 @@ internal static class Program
         finally { await GoalEResetAsync(); }
     }
 
+    private static async Task StalledHandoffCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        var stalled = new TaskCompletionSource<bool>();
+        try
+        {
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => InboxLiveService.CurrentSession?.IsInIdle == true, "confirmed idle before minimize");
+            var original = StreamSocket.Connections.Last();
+            original.CancelIoCompletion = stalled.Task;
+            var incoming = GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.SuspendAsync(early: true);
+            await InboxLiveService.SuspendAsync();
+            Assert(original.IsDisposed && original.TransferCount == 0, "Transferred a reader with stalled cancellation");
+            Equal("OK", SocketBrokerService.LastHandoffStatus, "Stalled reader consumed the full handoff budget");
+            Equal(1, SocketBrokerService.TransferCount, "Minimize plus suspend duplicated the handoff");
+            int before = ToastNotifier.Shown.Count;
+            incoming.Append("* 2 EXISTS\r\n");
+            Reply(Open(1) + StatusLine(1, 51) + "* SEARCH 50\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender", "Minimized"), 50) + "A5 OK fetch\r\n");
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails(SocketBrokerService.BrokeredSocketId, SocketActivityTriggerReason.SocketActivity));
+            Equal(before + 1, ToastNotifier.Shown.Count, "Minimized replacement lost the notification");
+            Assert(!ToastNotifier.Shown.Last().SuppressPopup, "Minimized notification was silent");
+        }
+        finally
+        {
+            stalled.TrySetResult(true);
+            await GoalEResetAsync();
+        }
+    }
+
+    private static async Task ClosedBrokerCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => InboxLiveService.CurrentSession?.IsInIdle == true, "confirmed IDLE");
+            var registration = SocketBrokerService.TaskId;
+            var first = StreamSocket.Connections.Last();
+            first.ClosedOnTransfer = true;
+            var incoming = GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.SuspendAsync();
+            Assert(first.IsDisposed && SocketBrokerService.IsBrokerReady, "Closed suspension disabled the broker");
+            var second = StreamSocket.Connections.Last();
+            Assert(second.IsOwnedByBroker && second != first, "No replacement on suspension");
+            second.ClosedOnTransfer = true;
+            int before = ToastNotifier.Shown.Count;
+            for (int i = 0; i < 2; i++)
+            {
+                var id = SocketBrokerService.BrokeredSocketId;
+                int uid = 50 + i;
+                int reads = incoming.ReadCallCount;
+                incoming.Append("* " + (i + 2) + " EXISTS\r\n");
+                GoalEScript(Open(1) + StatusLine(1, uid + 1) + "* SEARCH " + uid + "\r\nA4 OK search\r\n" +
+                    HeaderFetch(SyncHeader("Sender", "Arrival " + uid), uid) + "A5 OK fetch\r\n");
+                var replacement = i == 0 ? GoalEScript(GoalEIdleOpen() + "+ idling\r\n") : null;
+                await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                    GoalEDetails(id, SocketActivityTriggerReason.SocketActivity));
+                Equal(reads + 1, incoming.ReadCallCount, "Wake started an unnecessary pending read");
+                Equal(before + i + 1, ToastNotifier.Shown.Count, "Lost or duplicate background notification");
+                Equal(registration, SocketBrokerService.TaskId, "Socket failure removed task registration");
+                Equal(i == 0 ? SocketBrokerActivationOutcome.Reconnected : SocketBrokerActivationOutcome.Processed,
+                    SocketBrokerService.LastActivationOutcome, "Incorrect wake outcome");
+                Equal("SocketActivity / " + SocketBrokerService.LastActivationOutcome,
+                    SocketBrokerService.LastWakeStatus, "Wake result missing from Settings");
+                Equal(1, SocketActivityInformation.AllSockets.Count, "Expected one brokered connection");
+                incoming = replacement;
+            }
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task SuspensionReconnectCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            GoalEScript("* BYE server disconnected\r\n");
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => InboxLiveService.State == InboxLiveConnectionState.Backoff,
+                "disconnected before suspension");
+            var replacement = GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            await InboxLiveService.SuspendAsync();
+            Equal("OK", SocketBrokerService.LastHandoffStatus, "Suspension recovery handoff");
+            var id = SocketBrokerService.BrokeredSocketId;
+            Assert(id != null && SocketActivityInformation.AllSockets.ContainsKey(id),
+                "No socket after suspension during reconnect");
+            int before = ToastNotifier.Shown.Count;
+            var arrival = DateTime.UtcNow;
+            replacement.Append("* 2 EXISTS\r\n");
+            Reply(Open(1) + StatusLine(1, 51) + "* SEARCH 50\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender", "Mail after suspension"), 50) + "A5 OK fetch\r\n");
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null,
+                GoalEDetails(id, SocketActivityTriggerReason.SocketActivity));
+            Equal(before + 1, ToastNotifier.Shown.Count, "Suspended arrival lost its toast");
+            Assert(!ToastNotifier.Shown.Last().SuppressPopup, "Suspended arrival was silent");
+            Assert(MailNotificationService.LastMailToastUtc >= arrival, "Missing real mail toast diagnostic");
+            Assert(SocketActivityInformation.AllSockets.ContainsKey(id), "Wake lost the recovered socket");
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
     private static async Task GoalEBrokerSuspendResumeCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -7795,14 +8015,15 @@ internal static class Program
                 socket.OwnershipAction == SocketActivityConnectedStandbyAction.Wake,
                 "Foreground socket did not enable broker ownership before connecting");
 
-            Task firstSuspend = InboxLiveService.SuspendAsync();
-            await WaitUntil(() => GoalEWritten(socket).Contains("\r\nDONE"), "orderly suspension DONE");
-            script.Append("A4 OK IDLE terminated\r\n+ idling\r\n");
-            await firstSuspend;
+            // A freshly entered IDLE must transfer even if Gmail sends no
+            // further bytes before the suspension deadline.
+            await InboxLiveService.SuspendAsync();
+            Assert(!GoalEWritten(socket).Contains("\r\nDONE"), "Fresh suspension waited for a server reply");
             Equal(1, socket.TransferCount, "Suspension transfer count");
+            Assert(SocketBrokerService.LastTransferUtc.HasValue, "Missing handoff timestamp");
             Assert(socket.IsOwnedByBroker && !socket.IsDisposed,
                 "Suspended socket is not owned by the broker");
-            Assert(socket.CancelIOCount >= 1, "CancelIOAsync was not called before transfer");
+            Equal(1, socket.CancelIOCount, "Minimize must cancel socket I/O exactly once");
             Assert(!socket.TransferredWithoutCancel, "Transfer happened without CancelIOAsync");
             Equal(InboxLiveService.Options.BrokerKeepAlive, socket.LastTransferKeepAlive,
                 "Broker keepalive must match the re-IDLE interval");
@@ -7821,7 +8042,7 @@ internal static class Program
             int connections = StreamSocket.Connections.Count;
             await InboxLiveService.ResumeAsync();
             await GoalEWaitForIdle();
-            Equal("A5", InboxLiveService.CurrentSession.IdleTag,
+            Equal("A4", InboxLiveService.CurrentSession.IdleTag,
                 "Fresh IDLE tag and sequence survived transfer/reclaim");
             Equal(connections, StreamSocket.Connections.Count,
                 "Resume reconnected instead of reclaiming the brokered socket");
@@ -7835,11 +8056,11 @@ internal static class Program
             await WaitUntil(() => InboxLiveService.CurrentSession != null &&
                 InboxLiveService.CurrentSession.ActivityCount >= 1, "pending IDLE activity");
             Reply(Open(1) + StatusLine(1, 51));
-            Task secondSuspend = InboxLiveService.SuspendAsync();
-            await WaitUntil(() => Regex.Matches(GoalEWritten(socket), "\r\nDONE").Count >= 2,
-                "second orderly suspension DONE");
-            script.Append("A5 OK IDLE terminated\r\n+ idling\r\n");
-            await secondSuspend;
+            // No Gmail renewal replies are available when minimizing again.
+            await InboxLiveService.SuspendAsync(early: true);
+            Assert(!GoalEWritten(socket).Contains("\r\nDONE"), "Restored socket waited for Gmail on minimize");
+            Equal(TimeSpan.FromMinutes(1), socket.LastTransferKeepAlive, "Unknown IDLE age needs early renewal");
+            Equal(2, socket.CancelIOCount, "Second handoff cancelled I/O more than once");
             await WaitUntil(() => backgroundSyncs >= 1, "pending traffic sync before transfer");
             Equal(MailSyncTrigger.Background, lastTrigger,
                 "Pending suspension traffic must use the background gate");
@@ -7871,9 +8092,11 @@ internal static class Program
             var socket = await GoalECreateBrokeredSocketAsync("act-1", script, Account.Key);
             Reply(Open(1) + StatusLine(1, 51));
             var activation = new FakeBackgroundTask();
-            await SocketBrokerService.RunActivationAsync(activation,
-                activation.GetDeferral(), GoalEDetails("act-1", SocketActivityTriggerReason.SocketActivity));
+            var wake = GoalEDetails("act-1", SocketActivityTriggerReason.SocketActivity);
+            SocketActivityInformation.RemoveSocket(socket);
+            await SocketBrokerService.RunActivationAsync(activation, activation.GetDeferral(), wake);
             Assert(activation.Deferral.IsCompleted, "SocketActivity deferral was not completed");
+            Assert(SocketBrokerService.LastActivityUtc.HasValue, "Missing network wake timestamp");
             Equal(SocketBrokerActivationOutcome.Processed, SocketBrokerService.LastActivationOutcome,
                 "SocketActivity outcome");
             Equal(1, syncs, "SocketActivity must use the shared sync gate once");
@@ -7906,8 +8129,14 @@ internal static class Program
             Equal(4, socket.TransferCount, "Second exact-tag KeepAlive did not return");
 
             var info = SocketActivityInformation.AllSockets["act-1"];
-            var reconnect = GoalEScript(GoalEIdleOpen());
+            MailNotificationService.EnsureSubscribed();
+            MailNotificationService.SetAppForeground(false);
+            MailUpdateSettings.Current.NotificationsEnabled = true;
+            int toastCount = ToastNotifier.Shown.Count;
+            var reconnect = GoalEScript(GoalEIdleOpen().Replace("A3 OK selected", "* OK [UIDNEXT 52]\r\nA3 OK selected"));
             reconnect.Append("+ idling\r\n");
+            Reply(Open(1) + StatusLine(1, 52) + "* SEARCH 51\r\nA4 OK search\r\n" +
+                HeaderFetch(SyncHeader("Sender", "Arrived while disconnected"), 51) + "A5 OK fetch\r\n");
             var closed = new FakeBackgroundTask();
             await SocketBrokerService.RunActivationAsync(closed, null,
                 new SocketActivityTriggerDetails(SocketActivityTriggerReason.SocketClosed, info));
@@ -7915,10 +8144,19 @@ internal static class Program
             Equal(SocketBrokerActivationOutcome.Reconnected, SocketBrokerService.LastActivationOutcome,
                 "SocketClosed outcome");
             Assert(socket.IsDisposed, "Closed socket was not discarded");
-            var replacement = StreamSocket.Connections.Last();
+            Equal(51L, SyncStateStore.Load(Account.Key).HighWaterUid, "Background reconnect missed arrival");
+            Equal(toastCount + 1, ToastNotifier.Shown.Count, "Reconnect missed background toast");
+            Assert(!ToastNotifier.Shown.Last().SuppressPopup, "Background toast was silent");
+            var replacement = StreamSocket.Connections.Last(c => c.TransferCount == 1 && !c.IsDisposed);
             Assert(!ReferenceEquals(socket, replacement) && replacement.TransferCount == 1 &&
                 replacement.OwnershipEnabled, "Bounded reconnect did not transfer a new socket");
             Equal(1, SocketActivityInformation.AllSockets.Count, "Reconnect did not replace the broker socket");
+
+            var replacementId = SocketBrokerService.BrokeredSocketId;
+            await SocketBrokerService.RunActivationAsync(new FakeBackgroundTask(), null, wake);
+            Assert(!replacement.IsDisposed && SocketActivityInformation.AllSockets.ContainsKey(replacementId) &&
+                SocketBrokerService.BrokeredSocketId == replacementId,
+                "Delayed wake destroyed the replacement socket");
 
             var staleScript = new ScriptedStream("* 1 EXISTS\r\n");
             var stale = await GoalECreateBrokeredSocketAsync("stale-act", staleScript,
@@ -8059,11 +8297,7 @@ internal static class Program
             first.Append("+ idling\r\n");
             await InboxLiveService.StartAsync();
             await GoalEWaitForIdle();
-            Task suspended = InboxLiveService.SuspendAsync();
-            await WaitUntil(() => GoalEWritten(StreamSocket.Connections.Last()).Contains("\r\nDONE"),
-                "account-switch suspension DONE");
-            first.Append("A4 OK IDLE terminated\r\n+ idling\r\n");
-            await suspended;
+            await InboxLiveService.SuspendAsync();
             var oldSocket = StreamSocket.Connections.Last();
             Assert(oldSocket.IsOwnedByBroker, "Suspended account socket was not brokered");
 
@@ -8113,17 +8347,17 @@ internal static class Program
             await BackgroundSyncService.EnsureRegisteredAsync();
             SocketActivityTrigger.WakeFromLowPowerDefault = false;
             int requests = BackgroundExecutionManager.RequestCount;
-            var unsupported = await SocketBrokerService.EnsureRegisteredAsync();
-            Equal(SocketBrokerRegistrationStatus.Unsupported, unsupported, "Wake-support downgrade");
-            Assert(!SocketBrokerService.IsRegistered, "Wake-unsupported broker registered");
-            Assert(GoalEBrokerRegistration() == null, "Wake-unsupported broker task exists");
+            var awakeOnly = await SocketBrokerService.EnsureRegisteredAsync();
+            Equal(SocketBrokerRegistrationStatus.Registered, awakeOnly, "Awake-only socket registration");
+            Assert(GoalEBrokerRegistration() != null && !SocketBrokerService.WakeFromLowPowerSupported,
+                "No-wake device lost its awake socket broker");
+            using (var probe = new StreamSocket())
+            {
+                Assert(SocketBrokerService.TryEnableTransferOwnership(probe), "DoNotWake ownership failed");
+                Equal(SocketActivityConnectedStandbyAction.DoNotWake, probe.OwnershipAction, "Wrong standby action");
+            }
             Assert(BackgroundTaskRegistration.AllTasks.Values.Any(r => r.Name == BackgroundSyncService.TaskName),
-                "Wake-unsupported downgrade removed TimeTrigger");
-            Equal(true, (bool)ApplicationData.Current.LocalSettings.Values["mail_socket_broker_failure_latch"],
-                "Unsupported failure latch was not persisted");
-            await SocketBrokerService.EnsureRegisteredAsync();
-            Equal(requests, BackgroundExecutionManager.RequestCount,
-                "Latched unsupported broker requested access again");
+                "Awake-only mode removed the timer");
 
             AppStrings.Current.SetLanguage("en");
             Assert(AppStrings.Current.MailUpdatesBrokerFallback.Contains("fallback"),
@@ -8177,6 +8411,12 @@ internal static class Program
             string xaml = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/SettingsPage.xaml"));
             Equal(1, Regex.Matches(xaml, "x:Name=\"MailUpdatesBrokerStatusText\"").Count,
                 "Settings must show exactly one broker/fallback status line");
+            var page = File.ReadAllText(Path.Combine(Root(), "src/UwpApp/Views/SettingsPage.xaml.cs"));
+            var refresh = MethodBody(page, "private void RefreshBrokerStatus(");
+            Assert(refresh.Contains("strings.LastSocketTransfer") && refresh.Contains("strings.LastSocketActivity") &&
+                refresh.Contains("strings.SocketHandoffStatus") && refresh.Contains("strings.SocketNever") &&
+                !refresh.Contains("if (handoff.HasValue)") && !refresh.Contains("if (wake.HasValue)"),
+                "Handoff and network wake diagnostics must be visible before the first event");
         }
         finally
         {
@@ -8303,7 +8543,7 @@ internal static class Program
 
             int readers = Windows.Storage.Streams.DataReader.DisposeCount;
             int writers = Windows.Storage.Streams.DataWriter.DisposeCount;
-            int outputs = StreamSubstitutes.DisposedWriteStreams;
+
             var context = SocketBrokerService.CreateContext(Account.Key, "A9", 9);
             Assert(context != null && Windows.Storage.Streams.DataWriter.DisposeCount == writers + 1,
                 "SocketActivityContext DataWriter leaked");
@@ -8322,7 +8562,8 @@ internal static class Program
                 "ReleaseSocket DataReader disposal closed the detached input stream");
             Equal(readers + 1, Windows.Storage.Streams.DataReader.DisposeCount,
                 "Released DataReader leaked");
-            Equal(outputs + 1, StreamSubstitutes.DisposedWriteStreams,
+            Assert(socket.OutputStream.CanWrite, "ReleaseSocket closed the detached output stream");
+            Equal(writers + 2, Windows.Storage.Streams.DataWriter.DisposeCount,
                 "Released output wrapper leaked or was disposed twice");
             socket.Dispose();
         }
@@ -8505,7 +8746,7 @@ internal static class Program
                 .Contains("CaptureInboxDispatcher()") &&
                 MethodBody(app, "protected override void OnActivated(")
                     .Contains("CaptureInboxDispatcher()") &&
-                MethodBody(app, "private void OnResuming(")
+                MethodBody(app, "private async Task ResumeVisibleMailAsync(")
                     .Contains("CaptureInboxDispatcher()"),
                 "Lifecycle entries must capture the foreground dispatcher");
             Assert(MethodBody(app, "private static void NotifyVisibleInbox(")
@@ -8553,7 +8794,7 @@ internal static class Program
             "App constructor must keep the code-page encoding registration");
         Assert(ctor.Contains("this.InitializeComponent()"),
             "App constructor must load application XAML");
-        Assert(ctor.Contains("Suspending += OnSuspending") && ctor.Contains("Resuming += OnResuming"),
+        Assert(ctor.Contains("Suspending += OnSuspending") && ctor.Contains("LeavingBackground += OnLeavingBackground") && !ctor.Contains("Resuming +="),
             "App constructor must keep suspend/resume wiring");
         Assert(ctor.Contains("UnhandledException += OnUnhandledExceptionForDiagnostics"),
             "Managed UnhandledException diagnostics must be installed in every configuration");
@@ -8614,10 +8855,15 @@ internal static class Program
             onActivated.Contains("Observe(EnsureDeliveryStartedAsync()") &&
             onActivated.Contains("ActivationRouter.HandleAsync"),
             "Toast activation must keep shared startup, delivery and routing under observation");
-        string onResuming = MethodBody(app, "private void OnResuming(");
-        Assert(onResuming.Contains("Observe(Services.InboxLiveService.ResumeAsync()") &&
-            onResuming.Contains("InboxLiveService.ResumeAsync"),
-            "OnResuming must keep live resume wiring and observe it");
+        Assert(ctor.Contains("EnteredBackground += OnEnteredBackground") &&
+            MethodBody(app, "private async void OnEnteredBackground(").Contains("await BeginMailHandoff(true)") &&
+            MethodBody(app, "private async void OnSuspending(").Contains("BeginMailHandoff(false)") &&
+            MethodBody(app, "private void OnLeavingBackground(").Contains("ResumeVisibleMailAsync(mailHandoff)"),
+            "Minimize and suspension must share the same handoff before foreground reclaim");
+        string onLeavingBackground = MethodBody(app, "private async Task ResumeVisibleMailAsync(");
+        Assert(onLeavingBackground.Contains("Observe(Services.InboxLiveService.ResumeAsync()") &&
+            onLeavingBackground.Contains("InboxLiveService.ResumeAsync"),
+            "OnLeavingBackground must keep live resume wiring and observe it");
 
         // The UnhandledException handler records full detail and never marks
         // anything handled: no blanket Handled=true may hide core failures.

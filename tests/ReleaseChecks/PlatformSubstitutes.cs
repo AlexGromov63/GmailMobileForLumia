@@ -554,11 +554,12 @@ namespace Windows.Networking.Sockets
             OwnershipEnabled = false;
         }
 
+        public Task CancelIoCompletion = Task.CompletedTask;
         public global::Windows.Foundation.IAsyncAction CancelIOAsync()
         {
             if (IsOwnedByBroker) PostTransferAccesses++;
             CancelIOCount++;
-            return new global::Windows.Foundation.AsyncAction(Task.CompletedTask);
+            return new global::Windows.Foundation.AsyncAction(CancelIoCompletion);
         }
 
         public void TransferOwnership(string socketId)
@@ -572,10 +573,14 @@ namespace Windows.Networking.Sockets
             TransferOwnershipCore(socketId, context, expiration);
         }
 
+        public bool ClosedOnTransfer;
         private void TransferOwnershipCore(string socketId, SocketActivityContext context,
             TimeSpan expiration)
         {
             TransferOwnershipAttempts++;
+            if (ClosedOnTransfer)
+                throw new global::System.Runtime.InteropServices.COMException(
+                    "Closed WinRT socket", unchecked((int)0x80000013));
             if (IsOwnedByBroker) PostTransferAccesses++;
             if (IsDisposed) throw new ObjectDisposedException(nameof(StreamSocket));
             if (ThrowOnTransferOwnership)
@@ -643,6 +648,12 @@ namespace Windows.Storage.Streams
         private bool detached, disposed;
 
         public DataWriter() { }
+        public DataWriter(Stream output) { target = output; }
+        public global::Windows.Foundation.IAsyncOperation<bool> FlushAsync()
+        {
+            target?.Flush();
+            return new global::Windows.Foundation.AsyncOperation<bool>(Task.FromResult(true));
+        }
         public DataWriter(IOutputStream output) { target = output?.Stream; }
 
         public void WriteBytes(byte[] value)
@@ -1943,6 +1954,7 @@ namespace Windows.UI.Notifications
 
     public sealed class TileNotification
     {
+        public string Tag { get; set; }
         public TileNotification(Windows.Data.Xml.Dom.XmlDocument content) { Content = content; }
         public Windows.Data.Xml.Dom.XmlDocument Content { get; }
     }
@@ -1953,9 +1965,19 @@ namespace Windows.UI.Notifications
         public int ClearCount;
         public bool NotificationQueueEnabled;
         public void EnableNotificationQueue(bool enable) { NotificationQueueEnabled = enable; }
-        public void Update(TileNotification notification) { if (notification != null) Shown.Add(notification); }
+        public int UpdateCount;
+        public void Update(TileNotification notification)
+        {
+            if (notification == null) return;
+            UpdateCount++;
+            if (!NotificationQueueEnabled) Shown.Clear();
+            int slot = Shown.FindIndex(item => item.Tag == notification.Tag);
+            if (slot >= 0) Shown[slot] = notification;
+            else Shown.Add(notification);
+            if (Shown.Count > 5) Shown.RemoveAt(0);
+        }
         public void Clear() { ClearCount++; Shown.Clear(); }
-        public void ResetForTests() { Shown.Clear(); ClearCount = 0; NotificationQueueEnabled = false; }
+        public void ResetForTests() { Shown.Clear(); ClearCount = 0; UpdateCount = 0; NotificationQueueEnabled = false; }
     }
 
     public static class TileUpdateManager

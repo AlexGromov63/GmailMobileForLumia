@@ -622,10 +622,7 @@ namespace GmailMobile.Services
                         attachedActivity = true;
                         // SELECT reports arrivals that occurred while disconnected;
                         // Gmail need not repeat them as a new EXISTS during IDLE.
-                        var saved = SyncStateStore.Load(rt.AccountKey);
-                        bool catchUp = !saved.IsBaselineInitialized ||
-                            (session.SelectedUidValidity != null && saved.UidValidity != session.SelectedUidValidity) ||
-                            (session.SelectedUidNext > 0 && saved.HighWaterUid < session.SelectedUidNext - 1);
+                        bool catchUp = session.NeedsCatchUp(rt.AccountKey);
                         PlatformDiagnostics.Step("mail live: IDLE connected; catch-up=" + catchUp);
                         if (catchUp) ScheduleActivity(rt);
                         StartStableReset(rt, session, cancellation);
@@ -987,17 +984,19 @@ namespace GmailMobile.Services
             }
         }
 
-        internal static async Task SuspendAsync()
+        internal static async Task SuspendAsync(bool early = false)
         {
             LiveRuntime rt;
             lock (Sync)
             {
+                if (suspended && current == null) return;
                 appActive = false;
                 suspended = true;
                 rt = current;
                 current = null;
                 if (rt == null)
                 {
+                    SocketBrokerService.RecordHandoff("NoSession");
                     state = InboxLiveConnectionState.Suspended;
                     return;
                 }
@@ -1011,7 +1010,7 @@ namespace GmailMobile.Services
 
             var suspendCts = new CancellationTokenSource();
             if (Options.SuspensionTimeout > TimeSpan.Zero)
-                suspendCts.CancelAfter(Options.SuspensionTimeout);
+                suspendCts.CancelAfter(early ? TimeSpan.FromSeconds(6) : Options.SuspensionTimeout);
 
             GmailIdleSession session;
             lock (Sync)
@@ -1037,51 +1036,76 @@ namespace GmailMobile.Services
 
             try
             {
+                SocketBrokerService.RecordHandoff("Preparing");
+                GmailIdleBrokerTransfer transfer = null;
                 if (session != null)
                 {
-                    GmailIdleBrokerTransfer transfer = null;
                     try
                     {
-                        transfer = await session.PrepareForBrokerTransferAsync(suspendCts.Token)
-                            .ConfigureAwait(false);
+                        // Reserve time for a replacement connection if Windows
+                        // stalls while cancelling a pending TLS read.
+                        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(suspendCts.Token))
+                        {
+                            stop.CancelAfter(TimeSpan.FromMilliseconds(750));
+                            transfer = await session.PrepareForBrokerTransferAsync(stop.Token)
+                                .ConfigureAwait(false);
+                        }
                     }
-                    catch (OperationCanceledException) { }
-                    catch (ObjectDisposedException) { }
+                    catch (OperationCanceledException) when (suspendCts.IsCancellationRequested) { throw; }
+                    catch (OperationCanceledException)
+                    {
+                        // Never transfer a socket with an unconfirmed reader stop.
+                        session.Dispose();
+                        SocketBrokerService.RecordHandoff("ReaderTimeout");
+                    }
                     catch (Exception ex)
                     {
+                        SocketBrokerService.RecordHandoff("PrepareFailed", ex);
                         PlatformDiagnostics.Failure("InboxLiveService suspension transfer prepare", ex);
                         lock (Sync) { lastError = ex.Message; }
                     }
+                }
 
-                    if (transfer != null)
+                bool pending = transfer != null && transfer.PendingActivity;
+                bool sent = await TrySuspendTransferAsync(transfer, rt.AccountKey, suspendCts.Token)
+                    .ConfigureAwait(false);
+                // Replace a missing or closed connection once, sharing the
+                // original deadline. A registration failure is not retryable here.
+                if (!sent && !SocketBrokerService.IsBrokerReady)
+                {
+                    if (SocketBrokerService.LastHandoffStatus == "Preparing")
+                        SocketBrokerService.RecordHandoff("Unavailable." + SocketBrokerService.LastStatus);
+                }
+                else if (!sent && !suspendCts.IsCancellationRequested && IsCurrentActiveAccount(rt.AccountKey) &&
+                    MailUpdateSettings.Current.LiveConnectionEnabled && !IsAppActive)
+                {
+                    SocketBrokerService.RecordHandoff("Reconnecting");
+                    try
                     {
-                        if (transfer.PendingActivity)
-                            await RunPendingTrafficSyncAsync(rt.AccountKey, suspendCts.Token).ConfigureAwait(false);
-
-                        if (transfer.Socket != null)
-                        {
-                            bool transferred = false;
-                            try
-                            {
-                                transferred = await SocketBrokerService.TransferOwnershipAsync(
-                                    transfer.Socket, rt.AccountKey, Options.BrokerKeepAlive,
-                                    suspendCts.Token, transfer.IdleTag, transfer.Sequence).ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException) { }
-                            catch (ObjectDisposedException) { }
-                            catch (Exception ex)
-                            {
-                                PlatformDiagnostics.Failure("InboxLiveService suspension transfer", ex);
-                                lock (Sync) { lastError = ex.Message; }
-                            }
-                            if (!transferred)
-                            {
-                                try { transfer.Socket.Dispose(); }
-                                catch (Exception) { }
-                            }
-                        }
+                        transfer = await OpenSuspensionSocketAsync(rt.Account, suspendCts.Token).ConfigureAwait(false);
+                        if (transfer != null) pending |= transfer.PendingActivity;
+                        if (transfer?.Socket == null)
+                            SocketBrokerService.RecordHandoff("ReconnectUnavailable");
+                        else
+                            await TrySuspendTransferAsync(transfer, rt.AccountKey, suspendCts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!suspendCts.IsCancellationRequested)
+                    {
+                        SocketBrokerService.RecordHandoff("ReconnectFailed", ex);
+                        PlatformDiagnostics.Failure("InboxLiveService suspension reconnect", ex);
                     }
                 }
+                if (pending)
+                    await RunPendingTrafficSyncAsync(rt.AccountKey, suspendCts.Token).ConfigureAwait(false);
+                if (suspendCts.IsCancellationRequested && SocketBrokerService.LastHandoffStatus != "OK")
+                    SocketBrokerService.RecordHandoff("Timeout." + SocketBrokerService.LastHandoffStatus);
+            }
+            catch (OperationCanceledException) { SocketBrokerService.RecordHandoff("Timeout." + SocketBrokerService.LastHandoffStatus); }
+            catch (Exception ex)
+            {
+                SocketBrokerService.RecordHandoff("Failed", ex);
+                PlatformDiagnostics.Failure("InboxLiveService suspension", ex);
+                lock (Sync) { lastError = ex.Message; }
             }
             finally
             {
@@ -1114,6 +1138,56 @@ namespace GmailMobile.Services
                     try { session.Dispose(); }
                     catch (Exception) { }
                 }
+            }
+        }
+
+        private static async Task<bool> TrySuspendTransferAsync(GmailIdleBrokerTransfer transfer,
+            string accountKey, CancellationToken cancellation)
+        {
+            if (transfer?.Socket == null) return false;
+            bool sent = false;
+            try
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (IsAppActive) return false;
+                SocketBrokerService.RecordHandoff("Transferring");
+                sent = await SocketBrokerService.TransferOwnershipAsync(transfer.Socket, accountKey,
+                    transfer.KeepAlive ?? Options.BrokerKeepAlive, cancellation, transfer.IdleTag,
+                    transfer.Sequence, ioCancelled: transfer.IoCancelled).ConfigureAwait(false);
+                if (!sent) cancellation.ThrowIfCancellationRequested();
+                if (!sent && SocketBrokerService.LastHandoffStatus == "Transferring")
+                    SocketBrokerService.RecordHandoff("TransferFailed");
+                return sent;
+            }
+            finally
+            {
+                if (!sent)
+                {
+                    try { transfer.Socket.Dispose(); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        // A single replacement attempt shares the original suspension deadline.
+        private static async Task<GmailIdleBrokerTransfer> OpenSuspensionSocketAsync(
+            MailAccount account, CancellationToken cancellation)
+        {
+            using (var replacement = new GmailIdleSession(account, cancellation, Options,
+                SocketBrokerService.TryEnableTransferOwnership))
+            {
+                if (!await replacement.ConnectAsync(cancellation).ConfigureAwait(false) ||
+                    !replacement.IsBrokerPrepared) return null;
+                await replacement.EnterIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                var result = new GmailIdleBrokerTransfer
+                {
+                    IdleTag = replacement.IdleTag,
+                    Sequence = replacement.IdleSequence,
+                    PendingActivity = replacement.ConsumePendingActivity() || replacement.NeedsCatchUp(account.Key)
+                };
+                result.Socket = replacement.DetachSocket();
+                return result;
             }
         }
 

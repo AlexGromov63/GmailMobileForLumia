@@ -340,6 +340,8 @@ namespace GmailMobile.Services
                 try { instance.Canceled += canceled; }
                 catch (Exception) { }
                 cancellation.CancelAfter(TimeSpan.FromSeconds(RunTimeoutSeconds));
+                try { ApplicationData.Current.LocalSettings.Values[LastAttemptKey] = DateTime.UtcNow.Ticks; }
+                catch (Exception) { }
                 await RunBackgroundAsync(cancellation.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -380,8 +382,35 @@ namespace GmailMobile.Services
             return value;
         }
 
+        // The phone may terminate the background process before Settings opens.
+        // Persist only the timestamp, never an address or message content.
+        private const string LastTimerCheckKey = "mail_last_timer_success_utc";
+        private const string LastAttemptKey = "mail_timer_attempt_utc";
+        internal static DateTime? LastAttemptUtc => ReadTimestamp(LastAttemptKey);
+        internal static DateTime? LastTimerCheckUtc => ReadTimestamp(LastTimerCheckKey);
+
+        internal static DateTime? ReadTimestamp(string key)
+        {
+            try
+            {
+                object ticks;
+                if (ApplicationData.Current.LocalSettings.Values.TryGetValue(key, out ticks)
+                    && ticks is long) return new DateTime((long)ticks, DateTimeKind.Utc);
+            }
+            catch (Exception) { }
+            return null;
+        }
+
         private static BackgroundSyncRun PublishRun(BackgroundSyncRun run)
         {
+            if (run.IsCompleted && run.Sync != null)
+                foreach (var result in run.Sync.Results)
+                    if (result.IsSuccess)
+                    {
+                        try { ApplicationData.Current.LocalSettings.Values[LastTimerCheckKey] = DateTime.UtcNow.Ticks; }
+                        catch (Exception) { }
+                        break;
+                    }
             lock (Sync) { _lastRun = run; }
             return run;
         }

@@ -37,7 +37,7 @@ namespace GmailMobile.Services
             socket = existingSocket ?? throw new ArgumentNullException(nameof(existingSocket));
             lifetime = cancellation;
             timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            InitStreams();
+            InitStreams(true);
         }
 
         // Replaces the lifetime/command cancellation link when a brokered
@@ -55,6 +55,7 @@ namespace GmailMobile.Services
         private readonly byte[] buffer = new byte[16384];
         private DataReader input;
         private Stream output;
+        private DataWriter idleWriter;
         private int position, end;
         private bool released;
         private bool disposed;
@@ -63,10 +64,12 @@ namespace GmailMobile.Services
             address != null && address.Length <= 254 &&
             Regex.IsMatch(address, @"\A[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\z");
 
-        private void InitStreams()
+        private void InitStreams(bool detachable)
         {
             input = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
-            output = socket.OutputStream.AsStreamForWrite();
+            // The broker must inherit both halves of the TLS connection.
+            if (detachable) idleWriter = new DataWriter(socket.OutputStream);
+            else output = socket.OutputStream.AsStreamForWrite();
         }
 
         private void ArmTimeout()
@@ -87,7 +90,7 @@ namespace GmailMobile.Services
             ArmTimeout();
             await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
                 smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
-            InitStreams();
+            InitStreams(beforeConnect != null);
         }
 
         internal async Task WriteAsync(string line)
@@ -95,6 +98,14 @@ namespace GmailMobile.Services
             if (released || disposed) throw new ObjectDisposedException(nameof(MailConnection));
             ArmTimeout();
             byte[] data = Encoding.UTF8.GetBytes(line + "\r\n");
+            if (idleWriter != null)
+            {
+                idleWriter.WriteBytes(data);
+                if (await idleWriter.StoreAsync().AsTask(timeout.Token) != (uint)data.Length ||
+                    !await idleWriter.FlushAsync().AsTask(timeout.Token))
+                    throw new IOException("Incomplete IMAP command write.");
+                return;
+            }
             await output.WriteAsync(data, 0, data.Length, timeout.Token);
             await output.FlushAsync(timeout.Token);
         }
@@ -258,6 +269,12 @@ namespace GmailMobile.Services
             return result;
         }
 
+        internal Task CancelForTransferAsync(CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return socket.CancelIOAsync().AsTask(cancellation);
+        }
+
         internal async Task CancelPendingIoAsync()
         {
             if (released || disposed) return;
@@ -289,18 +306,14 @@ namespace GmailMobile.Services
         {
             if (released) return null;
 
-            // The raw socket is moving to another owner, but every wrapper and
-            // cancellation resource created for this MailConnection still
-            // belongs here. Dispose them now; Dispose() later remains a safe
-            // no-op for the detached socket and cannot leak per-handoff state.
-            try
-            {
-                input?.DetachStream();
-                input?.Dispose();
-            }
-            catch (Exception) { }
-            try { output?.Dispose(); }
-            catch (Exception) { }
+            // Fail the transfer if either stream cannot be detached. Disposing
+            // an attached wrapper can close the socket before Windows owns it.
+            if (output != null) throw new InvalidOperationException("Socket was not prepared for transfer.");
+            input?.DetachStream();
+            idleWriter?.DetachStream();
+            input?.Dispose();
+            idleWriter?.Dispose();
+            idleWriter = null;
             try { timeout?.Dispose(); }
             catch (Exception) { }
             input = null;
@@ -322,6 +335,8 @@ namespace GmailMobile.Services
                 return;
             }
             try { input?.Dispose(); }
+            catch (Exception) { }
+            try { idleWriter?.Dispose(); }
             catch (Exception) { }
             try { output?.Dispose(); }
             catch (Exception) { }

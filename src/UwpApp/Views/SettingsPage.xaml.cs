@@ -36,7 +36,9 @@ namespace GmailMobile.Views
             EnglishRadio.IsChecked = !AppStrings.Current.IsRussian;
             RussianRadio.IsChecked = AppStrings.Current.IsRussian;
             ApplyMailUpdateSettings();
+            BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
             SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
+            BackgroundSyncService.StatusChanged += OnTimerStatusChanged;
             SocketBrokerService.StatusChanged += OnBrokerStatusChanged;
             AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
             AppStrings.Current.LanguageChanged += OnBrokerLanguageChanged;
@@ -47,9 +49,16 @@ namespace GmailMobile.Views
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
+            BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
             SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
             AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
             base.OnNavigatedFrom(e);
+        }
+
+        private void OnTimerStatusChanged(object sender, BackgroundSyncStatusChangedEventArgs e)
+        {
+            try { _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, RefreshBrokerStatus); }
+            catch (Exception) { }
         }
 
         private void OnBrokerStatusChanged(object sender, SocketBrokerStatusChangedEventArgs e)
@@ -71,9 +80,36 @@ namespace GmailMobile.Views
             bool available = SocketBrokerService.IsRegistered &&
                 (status == SocketBrokerRegistrationStatus.Registered ||
                  status == SocketBrokerRegistrationStatus.AlreadyRegistered);
-            MailUpdatesBrokerStatusText.Text = available
-                ? strings.MailUpdatesBrokerAvailable
-                : strings.MailUpdatesBrokerFallback;
+            bool canWake = available && SocketBrokerService.WakeFromLowPowerSupported &&
+                SocketBrokerService.LastStandbyAction != Windows.Networking.Sockets.SocketActivityConnectedStandbyAction.DoNotWake;
+            var timer = BackgroundSyncService.LastStatus;
+            string checks;
+            if (!MailUpdateSettings.Current.BackgroundChecksEnabled) checks = strings.TimerOff;
+            else if (timer.IsDenied) checks = strings.TimerDenied + " (" + timer.Access + ")";
+            else if (timer.IsRegistered) checks = string.Format(strings.Culture, strings.TimerRegistered, timer.IntervalMinutes);
+            else checks = strings.TimerMissing;
+            var lastCheck = BackgroundSyncService.LastTimerCheckUtc;
+            if (timer.IsRegistered && lastCheck.HasValue)
+                checks += "\n" + string.Format(strings.Culture, strings.LastTimerCheck, lastCheck.Value.ToLocalTime());
+            var attempt = BackgroundSyncService.LastAttemptUtc;
+            if (timer.IsRegistered && attempt.HasValue && (!lastCheck.HasValue || lastCheck.Value < attempt.Value))
+                checks += "\n" + string.Format(strings.Culture, strings.TimerIncomplete, attempt.Value.ToLocalTime());
+            var handoff = SocketBrokerService.LastTransferUtc;
+            var wake = SocketBrokerService.LastActivityUtc;
+            checks += "\n" + strings.SocketLiveState + " · " + InboxLiveService.State + " / " + status;
+            checks += "\n" + string.Format(strings.Culture, strings.LastSocketTransfer,
+                handoff.HasValue ? handoff.Value.ToLocalTime().ToString("g", strings.Culture) : strings.SocketNever);
+            checks += "\n" + strings.SocketHandoffStatus + " · " +
+                (SocketBrokerService.LastHandoffStatus ?? strings.SocketNever);
+            checks += "\n" + string.Format(strings.Culture, strings.LastSocketActivity,
+                wake.HasValue ? wake.Value.ToLocalTime().ToString("g", strings.Culture) : strings.SocketNever);
+            checks += "\n" + strings.SocketWakeStatus + " · " +
+                (SocketBrokerService.LastWakeStatus ?? strings.SocketNever);
+            var toast = MailNotificationService.LastMailToastUtc;
+            checks += "\n" + string.Format(strings.Culture, strings.LastMailToast,
+                toast.HasValue ? toast.Value.ToLocalTime().ToString("g", strings.Culture) : strings.SocketNever);
+            MailUpdatesBrokerStatusText.Text = (canWake ? strings.MailUpdatesBrokerAvailable :
+                available ? strings.BrokerAwakeOnly : strings.MailUpdatesBrokerFallback) + "\n" + checks;
         }
 
         private void TestNotificationButton_Click(object sender, RoutedEventArgs e)
@@ -103,6 +139,16 @@ namespace GmailMobile.Views
                         strings.MailUpdatesTestDescription,
                         strings.NotificationTapToOpenInbox,
                         string.Empty);
+                    if (ReferenceEquals(sender, DelayedTestButton))
+                    {
+                        const string tag = "mail-delay-test";
+                        foreach (var pending in notifier.GetScheduledToastNotifications())
+                            if (pending.Tag == tag) notifier.RemoveFromSchedule(pending);
+                        notifier.AddToSchedule(new ScheduledToastNotification(xml, DateTimeOffset.Now.AddSeconds(30))
+                        { Tag = tag });
+                        ShowTestNotificationStatus(strings.DelayedTestSent, false);
+                        return;
+                    }
                     var toast = new ToastNotification(xml)
                     {
                         Tag = "gmail-mobile-test",

@@ -188,26 +188,10 @@ namespace GmailMobile.Services
             string plain = null, html = null;
             string text = Octets(raw);
             ReadPart(text, 0, text.Length, 0, ref budget, ref plain, ref html, message);
-            if (plain == null && html != null)
-            {
-                // Bound regex work before converting to inert text.
-                // Never load scripts, links, or remote images.
-                try
-                {
-                    html = Regex.Replace(html, @"(?is)<(script|style|head)\b[^>]*>.*?</\1>", "", RegexOptions.None, TimeSpan.FromSeconds(1));
-                    html = Regex.Replace(html, @"(?i)<(?:br|/p|/div|/tr)\b[^>]{0,1000}>", "\n");
-                    plain = WebUtility.HtmlDecode(Regex.Replace(html, @"<[^>]{0,4096}>", "", RegexOptions.None, TimeSpan.FromSeconds(1)));
-                }
-                catch (RegexMatchTimeoutException)
-                {
-                    plain = AppStrings.Current.HtmlTooComplex;
-                }
-            }
-            string body = (plain ?? "").Trim();
-            message.Body = body;
-            message.Snippet = body.Length == 0
-                ? AppStrings.Current.NoPreview
-                : Regex.Replace(body.Substring(0, Math.Min(200, body.Length)), @"\s+", " ");
+            string body = plain ?? (html == null ? string.Empty : MailPreviewText.FromHtml(html, 65536));
+            message.Body = body.Trim();
+            string preview = MailPreviewText.Plain(body);
+            message.Snippet = preview.Length == 0 ? AppStrings.Current.NoPreview : preview;
             return message;
         }
     }

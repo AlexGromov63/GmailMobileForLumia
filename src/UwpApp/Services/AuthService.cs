@@ -847,6 +847,7 @@ namespace GmailMobile.Services
             catch (Exception) { /* launch previews are best-effort */ }
             try { SyncStateStore.Clear(accountKey); }
             catch (Exception) { /* sync state is best-effort */ }
+            TileMessageStore.Clear(accountKey);
             try { LiveTileService.Refresh(); }
             catch (Exception) { /* tile state is best-effort */ }
             try

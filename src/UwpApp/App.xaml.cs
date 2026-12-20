@@ -29,7 +29,8 @@ namespace GmailMobile
             this.InitializeComponent();
             StartupTrace.Step("application XAML loaded");
             this.Suspending += OnSuspending;
-            this.Resuming += OnResuming;
+            this.EnteredBackground += OnEnteredBackground;
+            this.LeavingBackground += OnLeavingBackground;
 
             // Optional Goal D/E wiring (live/notification/tile/settings) is
             // deliberately NOT performed here. The constructor is a platform
@@ -690,17 +691,70 @@ namespace GmailMobile
             Services.MailNotificationService.SetAppForeground(e.Visible);
         }
 
-        private void OnResuming(object sender, object e)
+        private bool resumeDeliveryWhenVisible;
+        private Task mailHandoff;
+
+        private Task BeginMailHandoff(bool early)
         {
+            if (mailHandoff != null) return mailHandoff;
+            resumeDeliveryWhenVisible = deliveryStartup != null;
+            mailHandoff = Services.InboxLiveService.SuspendAsync(early);
+            Observe(mailHandoff, "live suspension");
+            return mailHandoff;
+        }
+
+        // Minimize can precede suspension by several seconds. Let Windows
+        // monitor an established socket immediately. If registration or IDLE
+        // is still starting, leave the live reader running until suspension.
+        private async void OnEnteredBackground(object sender, EnteredBackgroundEventArgs e)
+        {
+            Services.MailNotificationService.SetAppForeground(false);
+            if (mailHandoff != null)
+            {
+                resumeDeliveryWhenVisible = deliveryStartup != null;
+                return;
+            }
+            if (deliveryStartup == null ||
+                !Services.SocketBrokerService.IsBrokerReady ||
+                Services.InboxLiveService.CurrentSession?.IsInIdle != true) return;
+            var deferral = e.GetDeferral();
+            try
+            {
+                await BeginMailHandoff(true);
+            }
+            catch (Exception ex) { StartupTrace.Failure("early mail handoff", ex); }
+            finally { deferral.Complete(); }
+        }
+
+        // Resuming can precede a background socket activation. Reclaiming
+        // there races the wake handler, and the window may not exist yet.
+        private void OnLeavingBackground(object sender, object e)
+        {
+            if (!resumeDeliveryWhenVisible) return;
+            resumeDeliveryWhenVisible = false;
+            Observe(ResumeVisibleMailAsync(mailHandoff), "visible mail resume");
+        }
+
+        private async Task ResumeVisibleMailAsync(Task handoff)
+        {
+            if (handoff != null)
+            {
+                try { await handoff; }
+                catch (Exception ex) { StartupTrace.Failure("mail handoff before resume", ex); }
+                if (!ReferenceEquals(mailHandoff, handoff) || resumeDeliveryWhenVisible) return;
+                mailHandoff = null;
+            }
             CaptureNotificationVisibility();
             CaptureInboxDispatcher();
+            // Background permission may have changed while the app was away.
+            Observe(Services.BackgroundSyncService.EnsureRegisteredAsync(), "timer resume");
             // Reclaim a brokered IDLE socket (if any) and resume foreground IDLE.
             Observe(Services.InboxLiveService.ResumeAsync(), "live resume");
             // There is no periodic timer: refresh once after a long suspension.
             // The cached mailbox also receives this while Reader/Settings is
             // visible; its view model ignores the call until reactivated.
             Views.MainPage mainPage = null;
-            if (Window.Current.Content is Frame rootFrame)
+            if (Window.Current?.Content is Frame rootFrame)
                 mainPage = rootFrame.Content as Views.MainPage;
             if (mainPage == null) mainPage = Views.MainPage.ActiveInstance;
             if (mainPage != null) mainPage.RefreshIfStale();
@@ -709,13 +763,13 @@ namespace GmailMobile
         private async void OnSuspending(object sender, SuspendingEventArgs e)
         {
             Services.MailNotificationService.SetAppForeground(false);
+            resumeDeliveryWhenVisible = deliveryStartup != null;
             var deferral = e.SuspendingOperation.GetDeferral();
             try
             {
                 try
                 {
-                    Task liveSuspend = Services.InboxLiveService.SuspendAsync();
-                    Observe(liveSuspend, "live suspension");
+                    Task liveSuspend = deliveryStartup == null ? Task.CompletedTask : BeginMailHandoff(false);
                     await Task.WhenAny(liveSuspend, Task.Delay(2000));
                 }
                 catch (Exception ex)
@@ -724,7 +778,7 @@ namespace GmailMobile
                     // Suspension cleanup is best effort.
                 }
 
-                if (Window.Current.Content is Frame rootFrame)
+                if (Window.Current?.Content is Frame rootFrame)
                 {
                     // Persist the compose draft so it survives suspension/termination.
                     if (rootFrame.Content is Views.ComposeEmailPage composePage)

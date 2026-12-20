@@ -36,6 +36,8 @@ namespace GmailMobile.Services
         private const int MaxSeenIdentities = 512;
         private const int MaxTextChars = 160;
         private const int MaxGroupChars = 64;
+        private const string LastMailToastKey = "mail_last_real_toast_utc";
+        internal static DateTime? LastMailToastUtc => BackgroundSyncService.ReadTimestamp(LastMailToastKey);
 
         private static readonly object Sync = new object();
         private static readonly HashSet<string> Seen = new HashSet<string>(StringComparer.Ordinal);
@@ -287,6 +289,9 @@ namespace GmailMobile.Services
                     SuppressPopup = suppressPopup
                 };
                 notifier.Show(toast);
+                // Keep the Windows test toast separate from actual mail submissions.
+                try { Windows.Storage.ApplicationData.Current.LocalSettings.Values[LastMailToastKey] = DateTime.UtcNow.Ticks; }
+                catch (Exception) { }
                 PlatformDiagnostics.Step(suppressPopup
                     ? "mail toast submitted: foreground banner suppressed by preference"
                     : "mail toast submitted: banner requested");

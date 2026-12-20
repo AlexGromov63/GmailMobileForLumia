@@ -159,6 +159,22 @@ namespace GmailMobile.Localization
             ["MailUpdatesDetailsTitle"] = "Show sender and subject",
             ["MailUpdatesDetailsDescription"] = "Used in notifications and on the Live Tile.",
             ["MailUpdatesTimingNote"] = "Windows controls the actual background timing; battery saver and power settings may delay checks. The interval applies only to fallback background checks, not to Live connection socket wakes. The shortest interval is 15 minutes.",
+            ["SocketNever"] = "Never",
+            ["LastMailToast"] = "Last mail notification sent to Windows {0:g}",
+            ["SocketHandoffStatus"] = "Last handoff status",
+            ["SocketLiveState"] = "Live mail",
+            ["LastSocketTransfer"] = "Last socket handoff to Windows {0:g}",
+            ["SocketWakeStatus"] = "Last socket task",
+            ["LastSocketActivity"] = "Last network wake from Windows {0:g}",
+            ["LastTimerCheck"] = "Last successful periodic check {0:g}",
+            ["DelayedTest"] = "Test notification in 30 seconds",
+            ["DelayedTestSent"] = "Close the app now. Windows will send a test in 30 seconds. This checks notification delivery only.",
+            ["TimerIncomplete"] = "Check started at {0:g}. No successful mail sync recorded yet.",
+            ["TimerOff"] = "Periodic checks are off.",
+            ["TimerDenied"] = "Windows blocks background checks. Allow Gmail Mobile to run in the background in battery settings.",
+            ["TimerRegistered"] = "Background checks registered every {0} min. Windows may delay them.",
+            ["TimerMissing"] = "Background checks are not registered. Check sign-in and background permissions.",
+            ["BrokerAwakeOnly"] = "Live mail can arrive while the phone is awake. This connection cannot wake it from sleep.",
             ["MailUpdatesBrokerAvailable"] = "Socket wake is available; periodic background checks remain the fallback.",
             ["MailUpdatesBrokerFallback"] = "Socket wake is unavailable; use periodic background checks as the fallback.",
             ["MailUpdatesTestButton"] = "Test notification",
@@ -344,6 +360,22 @@ namespace GmailMobile.Localization
             ["MailUpdatesDetailsTitle"] = "Показывать отправителя и тему",
             ["MailUpdatesDetailsDescription"] = "Используется в уведомлениях и на плитке.",
             ["MailUpdatesTimingNote"] = "Фактическое время фоновой проверки определяет Windows; экономия заряда и настройки питания могут отложить проверку. Интервал относится только к резервным фоновым проверкам и не действует на пробуждения живого подключения. Минимальный интервал — 15 минут.",
+            ["SocketNever"] = "Ещё не было",
+            ["LastMailToast"] = "Последнее уведомление о письме передано Windows {0:g}",
+            ["SocketHandoffStatus"] = "Статус последней передачи",
+            ["SocketLiveState"] = "Соединение с почтой",
+            ["LastSocketTransfer"] = "Последняя передача соединения Windows {0:g}",
+            ["SocketWakeStatus"] = "Последняя задача сокета",
+            ["LastSocketActivity"] = "Последняя сетевая активация Windows {0:g}",
+            ["LastTimerCheck"] = "Последняя успешная фоновая проверка {0:g}",
+            ["DelayedTest"] = "Проверить уведомление через 30 секунд",
+            ["DelayedTestSent"] = "Закройте приложение. Через 30 секунд Windows отправит тестовое уведомление. Это проверяет только доставку уведомлений.",
+            ["TimerIncomplete"] = "Проверка началась в {0:g}. Успешная синхронизация пока не зарегистрирована.",
+            ["TimerOff"] = "Периодические проверки отключены.",
+            ["TimerDenied"] = "Windows запрещает фоновые проверки. Разрешите Gmail Mobile работу в фоне в параметрах батареи.",
+            ["TimerRegistered"] = "Фоновые проверки каждые {0} мин. Windows может отложить проверку.",
+            ["TimerMissing"] = "Фоновые проверки не зарегистрированы. Проверьте вход и разрешения на работу в фоне.",
+            ["BrokerAwakeOnly"] = "Почта может поступать, пока телефон активен. Это соединение не может вывести телефон из спящего режима.",
             ["MailUpdatesBrokerAvailable"] = "Пробуждение по сокету доступно; периодические фоновые проверки остаются резервными.",
             ["MailUpdatesBrokerFallback"] = "Пробуждение по сокету недоступно; используйте периодические фоновые проверки как резервные.",
             ["MailUpdatesTestButton"] = "Проверить уведомление",
@@ -517,6 +549,22 @@ namespace GmailMobile.Localization
         public string MailUpdatesDetailsTitle => T("MailUpdatesDetailsTitle");
         public string MailUpdatesDetailsDescription => T("MailUpdatesDetailsDescription");
         public string MailUpdatesTimingNote => T("MailUpdatesTimingNote");
+        public string LastMailToast => T(nameof(LastMailToast));
+        public string SocketNever => T(nameof(SocketNever));
+        public string SocketHandoffStatus => T(nameof(SocketHandoffStatus));
+        public string SocketLiveState => T(nameof(SocketLiveState));
+        public string LastSocketTransfer => T(nameof(LastSocketTransfer));
+        public string SocketWakeStatus => T(nameof(SocketWakeStatus));
+        public string LastSocketActivity => T(nameof(LastSocketActivity));
+        public string LastTimerCheck => T(nameof(LastTimerCheck));
+        public string DelayedTest => T(nameof(DelayedTest));
+        public string DelayedTestSent => T(nameof(DelayedTestSent));
+        public string TimerIncomplete => T(nameof(TimerIncomplete));
+        public string TimerOff => T(nameof(TimerOff));
+        public string TimerDenied => T(nameof(TimerDenied));
+        public string TimerRegistered => T(nameof(TimerRegistered));
+        public string TimerMissing => T(nameof(TimerMissing));
+        public string BrokerAwakeOnly => T(nameof(BrokerAwakeOnly));
         public string MailUpdatesBrokerAvailable => T(nameof(MailUpdatesBrokerAvailable));
         public string MailUpdatesBrokerFallback => T(nameof(MailUpdatesBrokerFallback));
         public string MailUpdatesTestButton => T(nameof(MailUpdatesTestButton));
@@ -784,6 +832,9 @@ namespace GmailMobile.Localization
             Raise(nameof(MailUpdatesDetailsTitle));
             Raise(nameof(MailUpdatesDetailsDescription));
             Raise(nameof(MailUpdatesTimingNote));
+            Raise(nameof(DelayedTest));
+            Raise(nameof(DelayedTestSent));
+            Raise(nameof(TimerIncomplete));
             Raise(nameof(MailUpdatesBrokerAvailable));
             Raise(nameof(MailUpdatesBrokerFallback));
             Raise(nameof(MailUpdatesTestButton));

@@ -68,7 +68,7 @@ namespace GmailMobile.Services
     public static class PreviewCacheService
     {
         public const int PreviewLimit = 25;
-        private const int FormatVersion = 1;
+        private const int FormatVersion = 2; // Discard old regex-generated HTML previews.
         private const int MaxJsonBytes = 2 * 1024 * 1024;
         private const string FilePrefix = "preview-v1-";
 

@@ -89,6 +89,52 @@ namespace GmailMobile.Services
 
         internal const string OwnershipSocketIdKey = "mail_socket_broker_socket_id";
         internal const string OwnershipAccountKeyKey = "mail_socket_broker_account_key";
+        internal const string FailureTimeKey = "mail_socket_broker_failure_utc";
+        private const string HandoffStatusKey = "mail_socket_handoff_status";
+        private const string WakeStatusKey = "mail_socket_last_wake_status";
+        internal static string LastHandoffStatus => ReadStatus(HandoffStatusKey);
+        internal static string LastWakeStatus => ReadStatus(WakeStatusKey);
+
+        private static string ReadStatus(string key)
+        {
+            try
+            {
+                object value;
+                if (ApplicationData.Current.LocalSettings.Values.TryGetValue(key, out value))
+                    return value as string;
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        private static void RecordWakeStatus(SocketActivityTriggerReason reason, string stage)
+        {
+            try { ApplicationData.Current.LocalSettings.Values[WakeStatusKey] = reason + " / " + stage; }
+            catch (Exception) { }
+        }
+
+        // Diagnostic codes only. Do not persist exception text, mail or account data.
+        internal static void RecordHandoff(string stage, Exception error = null)
+        {
+            try
+            {
+                ApplicationData.Current.LocalSettings.Values[HandoffStatusKey] = stage +
+                    (error == null ? "" : " 0x" + error.HResult.ToString("X8"));
+            }
+            catch (Exception) { }
+        }
+
+        private const string TransferTimeKey = "mail_socket_transfer_utc";
+        private const string ActivityTimeKey = "mail_socket_activity_utc";
+        internal static DateTime? LastTransferUtc => BackgroundSyncService.ReadTimestamp(TransferTimeKey);
+        internal static DateTime? LastActivityUtc => BackgroundSyncService.ReadTimestamp(ActivityTimeKey);
+
+        private static void RecordTime(string key)
+        {
+            try { ApplicationData.Current.LocalSettings.Values[key] = DateTime.UtcNow.Ticks; }
+            catch (Exception) { }
+        }
+
         private const string FailureLatchKey = "mail_socket_broker_failure_latch";
         private const string FailureStatusKey = "mail_socket_broker_failure_status";
         private const string FailureReasonKey = "mail_socket_broker_failure_reason";
@@ -215,10 +261,11 @@ namespace GmailMobile.Services
             if (force) ResetFailureLatch();
             else if (latched)
             {
-                // Only wake/power/connectivity failures may auto-recover, and
-                // only after all three prerequisites are proven healthy. An API,
-                // registration or transfer failure requires explicit retry.
-                if (!environmentRecoverable)
+                // Limit repeated attempts within one startup, but let a later
+                // launch/resume recover from transient OS errors and old latches.
+                var failedAt = BackgroundSyncService.ReadTimestamp(FailureTimeKey);
+                var elapsed = failedAt.HasValue ? DateTime.UtcNow - failedAt.Value : TimeSpan.MaxValue;
+                if (!environmentRecoverable && elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMinutes(1))
                     return PublishStatus(latchedStatus, latchedError);
                 SocketBrokerRegistrationStatus recoveredStatus;
                 string recoveredError;
@@ -259,7 +306,7 @@ namespace GmailMobile.Services
                 var current = existing[0];
                 bool already = IsRegistered && TaskId == current.TaskId;
                 for (int i = 1; i < existing.Count; i++) Unregister(existing[i]);
-                AdoptExisting(current, true);
+                AdoptExisting(current, WakeFromLowPowerSupported);
                 return already
                     ? PublishStatus(SocketBrokerRegistrationStatus.AlreadyRegistered, null)
                     : PublishStatus(SocketBrokerRegistrationStatus.Registered, null);
@@ -270,8 +317,6 @@ namespace GmailMobile.Services
             try
             {
                 var trigger = new SocketActivityTrigger();
-                if (!trigger.IsWakeFromLowPowerSupported)
-                    throw new InvalidOperationException("Socket wake from low power is not supported.");
                 var builder = new BackgroundTaskBuilder { Name = TaskName };
                 // No TaskEntryPoint: App.OnBackgroundActivated routes
                 // SocketActivityTriggerDetails into this service in-process.
@@ -283,7 +328,7 @@ namespace GmailMobile.Services
                     registered = true;
                     brokerReady = true;
                     taskId = registration.TaskId;
-                    wakeFromLowPowerSupported = true;
+                    wakeFromLowPowerSupported = trigger.IsWakeFromLowPowerSupported;
                     lastError = null;
                 }
                 return PublishStatus(SocketBrokerRegistrationStatus.Registered, null);
@@ -338,12 +383,8 @@ namespace GmailMobile.Services
                 var trigger = new SocketActivityTrigger();
                 bool wake = trigger.IsWakeFromLowPowerSupported;
                 lock (Sync) { wakeFromLowPowerSupported = wake; }
-                if (!wake)
-                {
-                    status = SocketBrokerRegistrationStatus.Unsupported;
-                    error = "Socket wake from low power is not supported.";
-                    return false;
-                }
+                // No low-power wake still permits socket delivery while awake.
+                // The independent periodic check covers sleep when Windows allows it.
             }
             catch (Exception ex)
             {
@@ -414,6 +455,7 @@ namespace GmailMobile.Services
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
+                RecordTime(FailureTimeKey);
                 values[FailureLatchKey] = true;
                 values[FailureStatusKey] = (int)status;
                 values[FailureReasonKey] = error ?? string.Empty;
@@ -429,6 +471,7 @@ namespace GmailMobile.Services
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
+                values.Remove(FailureTimeKey);
                 values.Remove(FailureLatchKey);
                 values.Remove(FailureStatusKey);
                 values.Remove(FailureReasonKey);
@@ -679,6 +722,21 @@ namespace GmailMobile.Services
                 id = taskId;
             }
 
+            if (!WakeFromLowPowerSupported)
+            {
+                try
+                {
+                    socket.EnableTransferOwnership(id, SocketActivityConnectedStandbyAction.DoNotWake);
+                    lock (Sync) { lastStandbyAction = SocketActivityConnectedStandbyAction.DoNotWake; }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    DisableAfterFailure(ex, SocketBrokerRegistrationStatus.Unsupported);
+                    return false;
+                }
+            }
+
             try
             {
                 socket.EnableTransferOwnership(id, SocketActivityConnectedStandbyAction.Wake);
@@ -723,6 +781,7 @@ namespace GmailMobile.Services
                 brokeredAccountKey = null;
                 lastStandbyAction = null;
             }
+            RecordHandoff("Broker." + status, error);
             SetFailureLatch(status, message, environmentRecoverable);
             PublishStatus(status, message);
         }
@@ -816,7 +875,8 @@ namespace GmailMobile.Services
         // is not accessed after success, and attach a unique id plus an
         // account-key-only context and a keepalive matching 25 minute re-IDLE.
         internal static async Task<bool> TransferOwnershipAsync(StreamSocket socket, string accountKey,
-            TimeSpan keepAlive, CancellationToken cancellation, string idleTag = null, int sequence = 0)
+            TimeSpan keepAlive, CancellationToken cancellation, string idleTag = null, int sequence = 0,
+            string returningId = null, bool ioCancelled = false)
         {
             if (socket == null || !IsExactIdleTag(idleTag, sequence)) return false;
             string key = AccountStore.NormalizeKey(accountKey);
@@ -834,7 +894,7 @@ namespace GmailMobile.Services
                 return false;
             }
 
-            string socketId = "gmail-idle-" + Guid.NewGuid().ToString("N");
+            string socketId = returningId ?? ("gmail-idle-" + Guid.NewGuid().ToString("N"));
             Exception failure = null;
             try
             {
@@ -846,12 +906,19 @@ namespace GmailMobile.Services
                         if (!registered || !brokerReady || taskId == Guid.Empty)
                             throw new InvalidOperationException("Socket broker is unavailable.");
                     }
-                    await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
+                    if (!ioCancelled)
+                        await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
+                    cancellation.ThrowIfCancellationRequested();
                     var context = CreateContext(key, idleTag, sequence);
                     if (context == null) throw new IOException("Invalid IDLE transfer state.");
                     socket.TransferOwnership(socketId, context, keepAlive);
                     if (!PersistOwnership(socketId, key))
                         throw new IOException("Could not persist socket ownership.");
+                    if (returningId == null)
+                    {
+                        RecordTime(TransferTimeKey);
+                        RecordHandoff("OK");
+                    }
                     lock (Sync)
                     {
                         transferCount++;
@@ -873,69 +940,24 @@ namespace GmailMobile.Services
                 failure = ex;
             }
 
+            // RO_E_CLOSED describes this connection, not the task registration.
+            // Keep the task alive so the caller can replace the socket immediately.
+            if (IsClosedSocket(failure))
+            {
+                ClearPersistedOwnership(socketId);
+                RecordHandoff(returningId == null ? "TransferClosed" : "ReturnClosed", failure);
+                return false;
+            }
             ClearPersistedOwnership(socketId);
             DisableAfterFailure(failure,
                 IsElementNotFound(failure) ? SocketBrokerRegistrationStatus.Unsupported : SocketBrokerRegistrationStatus.Failed);
             return false;
         }
 
-        private static async Task<bool> ReturnSocketAsync(StreamSocket socket, string accountKey,
-            string socketId, TimeSpan keepAlive, CancellationToken cancellation,
-            string idleTag, int sequence)
+        private static bool IsClosedSocket(Exception error)
         {
-            if (socket == null || !IsExactIdleTag(idleTag, sequence)) return false;
-            string key = AccountStore.NormalizeKey(accountKey);
-            var current = AuthService.Current;
-            if (key == null || current == null || current.Key != key) return false;
-            string id = string.IsNullOrEmpty(socketId)
-                ? "gmail-idle-" + Guid.NewGuid().ToString("N")
-                : socketId;
-
-            SocketBrokerRegistrationStatus environmentStatus;
-            string environmentError;
-            if (!CheckEnvironment(out environmentStatus, out environmentError))
-            {
-                ReleaseClaim(id);
-                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
-                    environmentRecoverable: true);
-                return false;
-            }
-
-            Exception failure = null;
-            bool returned = false;
-            try
-            {
-                await OwnershipGate.WaitAsync(cancellation).ConfigureAwait(false);
-                try
-                {
-                    lock (Sync)
-                    {
-                        if (!registered || !brokerReady || taskId == Guid.Empty)
-                            throw new InvalidOperationException("Socket broker is unavailable.");
-                    }
-                    await socket.CancelIOAsync().AsTask(cancellation).ConfigureAwait(false);
-                    var context = CreateContext(key, idleTag, sequence);
-                    if (context == null) throw new IOException("Invalid IDLE return state.");
-                    socket.TransferOwnership(id, context, keepAlive);
-                    if (!PersistOwnership(id, key))
-                        throw new IOException("Could not persist socket ownership.");
-                    lock (Sync) { transferCount++; }
-                    returned = true;
-                }
-                finally
-                {
-                    OwnershipGate.Release();
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { failure = ex; }
-
-            ReleaseClaim(id);
-            if (returned) return true;
-            ClearPersistedOwnership(id);
-            if (failure != null)
-                DisableAfterFailure(failure,
-                    IsElementNotFound(failure) ? SocketBrokerRegistrationStatus.Unsupported : SocketBrokerRegistrationStatus.Failed);
+            for (var ex = error; ex != null; ex = ex.InnerException)
+                if (ex is ObjectDisposedException || ex.HResult == unchecked((int)0x80000013)) return true;
             return false;
         }
 
@@ -955,7 +977,8 @@ namespace GmailMobile.Services
 
         // Caller holds OwnershipGate. expectedSocketId is non-null for a wake;
         // null selects the one persisted record for resume/reconcile.
-        private static SocketBrokerReclaimResult ReclaimCore(string expectedSocketId, out bool disabled)
+        private static SocketBrokerReclaimResult ReclaimCore(string expectedSocketId, out bool disabled,
+            SocketActivityInformation triggerInfo = null)
         {
             var result = new SocketBrokerReclaimResult();
             var current = AuthService.Current;
@@ -970,7 +993,16 @@ namespace GmailMobile.Services
             Guid currentTaskId;
             lock (Sync) { currentTaskId = taskId; }
 
-            foreach (var pair in SnapshotAllSockets())
+            // A wake owns only its trigger socket. A delayed event for an old
+            // connection must never claim or discard a newer registration.
+            var candidates = SnapshotAllSockets();
+            if (expectedSocketId != null)
+            {
+                candidates.RemoveAll(pair => !string.Equals(pair.Key, expectedSocketId, StringComparison.Ordinal));
+                if (candidates.Count == 0 && triggerInfo != null && hasPersisted && persistedId == expectedSocketId)
+                    candidates.Add(new KeyValuePair<string, SocketActivityInformation>(expectedSocketId, triggerInfo));
+            }
+            foreach (var pair in candidates)
             {
                 var info = pair.Value;
                 if (info == null) continue;
@@ -1016,6 +1048,12 @@ namespace GmailMobile.Services
                 catch (Exception) { }
                 if (socket == null)
                 {
+                    if (valid && expectedSocketId != null)
+                    {
+                        // A validated wake can outlive its underlying WinRT socket.
+                        result.AccountKey = protocol.AccountKey;
+                        result.SocketId = socketId;
+                    }
                     if (valid) ClearPersistedOwnership(socketId);
                     continue;
                 }
@@ -1039,11 +1077,11 @@ namespace GmailMobile.Services
                 result.IdleTag = protocol.IdleTag;
                 result.Sequence = protocol.Sequence;
                 // Reclaim transfers ownership back to this process. A later
-                // ReturnSocketAsync persists the record again after transfer.
+                // TransferOwnershipAsync persists the record again after transfer.
                 ClearPersistedOwnership(socketId);
             }
 
-            if (result.Socket == null) ClearPersistedOwnership();
+            if (result.Socket == null) ClearPersistedOwnership(expectedSocketId);
             return result;
         }
 
@@ -1091,7 +1129,7 @@ namespace GmailMobile.Services
                 var options = InboxLiveService.Options;
                 if (options.ActivationTimeout > TimeSpan.Zero)
                     cancellation.CancelAfter(options.ActivationTimeout);
-                await RunActivationCoreAsync(instance, details, cancellation.Token).ConfigureAwait(false);
+                await RunActivationCoreAsync(details, cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1134,17 +1172,17 @@ namespace GmailMobile.Services
         private static void PublishActivation(SocketActivityTriggerDetails details,
             SocketBrokerActivationOutcome outcome)
         {
+            var reason = details == null ? SocketActivityTriggerReason.None : details.Reason;
+            RecordWakeStatus(reason, outcome.ToString());
             lock (Sync)
             {
                 activationCount++;
-                lastActivationReason = details == null
-                    ? SocketActivityTriggerReason.None
-                    : details.Reason;
+                lastActivationReason = reason;
                 lastActivationOutcome = outcome;
             }
         }
 
-        private static async Task RunActivationCoreAsync(IBackgroundTaskInstance instance,
+        private static async Task RunActivationCoreAsync(
             SocketActivityTriggerDetails details, CancellationToken cancellation)
         {
             if (details == null)
@@ -1156,13 +1194,11 @@ namespace GmailMobile.Services
             switch (reason)
             {
                 case SocketActivityTriggerReason.SocketActivity:
-                    await HandleSocketActivityAsync(instance, details, cancellation).ConfigureAwait(false);
-                    break;
                 case SocketActivityTriggerReason.KeepAliveTimerExpired:
-                    await HandleKeepAliveAsync(instance, details, cancellation).ConfigureAwait(false);
-                    break;
                 case SocketActivityTriggerReason.SocketClosed:
-                    await HandleSocketClosedAsync(instance, details, cancellation).ConfigureAwait(false);
+                    if (reason == SocketActivityTriggerReason.SocketActivity) RecordTime(ActivityTimeKey);
+                    RecordWakeStatus(reason, "Started");
+                    await HandleWakeAsync(details, cancellation).ConfigureAwait(false);
                     break;
                 case SocketActivityTriggerReason.ConnectionAccepted:
                 case SocketActivityTriggerReason.None:
@@ -1187,8 +1223,8 @@ namespace GmailMobile.Services
             try
             {
                 bool disabled;
-                claim = ReclaimCore(expectedId, out disabled);
-                if (claim.Socket != null) return true;
+                claim = ReclaimCore(expectedId, out disabled, triggerInfo);
+                if (claim.Socket != null || claim.AccountKey != null) return true;
                 failure = disabled ? SocketBrokerActivationOutcome.Disabled : failure;
                 return false;
             }
@@ -1198,8 +1234,8 @@ namespace GmailMobile.Services
             }
         }
 
-        private static async Task HandleSocketActivityAsync(IBackgroundTaskInstance instance,
-            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        private static async Task HandleWakeAsync(SocketActivityTriggerDetails details,
+            CancellationToken cancellation)
         {
             SocketBrokerReclaimResult claim;
             SocketBrokerActivationOutcome failure;
@@ -1209,208 +1245,110 @@ namespace GmailMobile.Services
                 return;
             }
 
-            string socketId = claim.SocketId;
-            string accountKey = claim.AccountKey;
-            try
-            {
-                var current = AuthService.Current;
-                if (current == null || current.Key != accountKey)
-                {
-                    DisposeQuietly(claim.Socket);
-                    PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
-                    return;
-                }
-
-                var session = AttachClaimedSession(current, claim, cancellation);
-                bool activity = false;
-                bool closed = false;
-                try
-                {
-                    activity = await session.ProcessAvailableAsync(cancellation).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    session.Dispose();
-                    PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
-                    return;
-                }
-                catch (IOException ex)
-                {
-                    PlatformDiagnostics.Failure("SocketBrokerService socket activity", ex);
-                    closed = true;
-                }
-                catch (Exception ex)
-                {
-                    PlatformDiagnostics.Failure("SocketBrokerService socket activity", ex);
-                    closed = true;
-                }
-
-                if (closed)
-                {
-                    session.Dispose();
-                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
-                    return;
-                }
-
-                if (activity)
-                {
-                    try
-                    {
-                        await MailSyncService.RequestAsync(MailSyncTrigger.Background,
-                            MailSyncScope.ActiveOnly, accountKey, cancellation).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Caller cancellation stops only this wait. The shared
-                        // broker pass continues independently.
-                    }
-                    catch (Exception ex)
-                    {
-                        PlatformDiagnostics.Failure(
-                            "SocketBrokerService socket activation sync", ex);
-                        // A sync failure does not break the broker path.
-                    }
-                }
-
-                if (InboxLiveService.IsForegroundActiveFor(accountKey))
-                {
-                    if (await InboxLiveService.TryHandBackSessionAsync(session, accountKey, cancellation)
-                        .ConfigureAwait(false))
-                    {
-                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
-                        return;
-                    }
-                }
-
-                string returnTag = session.IdleTag;
-                int returnSequence = session.IdleSequence;
-                var raw = session.DetachSocket();
-                session.Dispose();
-                if (raw == null)
-                {
-                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
-                    return;
-                }
-                bool returned = await ReturnSocketAsync(raw, accountKey, socketId,
-                    InboxLiveService.Options.BrokerKeepAlive, cancellation,
-                    returnTag, returnSequence).ConfigureAwait(false);
-                if (!returned) DisposeQuietly(raw);
-                PublishActivation(details, SocketBrokerActivationOutcome.Processed);
-            }
-            finally
-            {
-                ReleaseClaim(socketId);
-            }
-        }
-
-        private static async Task HandleKeepAliveAsync(IBackgroundTaskInstance instance,
-            SocketActivityTriggerDetails details, CancellationToken cancellation)
-        {
-            SocketBrokerReclaimResult claim;
-            SocketBrokerActivationOutcome failure;
-            if (!TryClaimTriggerSocket(details, out claim, out failure))
-            {
-                PublishActivation(details, failure);
-                return;
-            }
-
-            string socketId = claim.SocketId;
-            string accountKey = claim.AccountKey;
-            try
-            {
-                var current = AuthService.Current;
-                if (current == null || current.Key != accountKey)
-                {
-                    DisposeQuietly(claim.Socket);
-                    PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
-                    return;
-                }
-
-                var session = AttachClaimedSession(current, claim, cancellation);
-                try
-                {
-                    await session.RenewIdleForBrokerAsync(cancellation).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    session.Dispose();
-                    PublishActivation(details, SocketBrokerActivationOutcome.Cancelled);
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    PlatformDiagnostics.Failure("SocketBrokerService keepalive", ex);
-                    session.Dispose();
-                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
-                    return;
-                }
-
-                if (session.ConsumePendingActivity())
-                {
-                    try
-                    {
-                        await MailSyncService.RequestAsync(MailSyncTrigger.Background,
-                            MailSyncScope.ActiveOnly, accountKey, cancellation).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (Exception ex)
-                    {
-                        PlatformDiagnostics.Failure(
-                            "SocketBrokerService keepalive sync", ex);
-                    }
-                }
-
-                if (InboxLiveService.IsForegroundActiveFor(accountKey))
-                {
-                    if (await InboxLiveService.TryHandBackSessionAsync(session, accountKey, cancellation)
-                        .ConfigureAwait(false))
-                    {
-                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
-                        return;
-                    }
-                }
-
-                string returnTag = session.IdleTag;
-                int returnSequence = session.IdleSequence;
-                var raw = session.DetachSocket();
-                session.Dispose();
-                if (raw == null)
-                {
-                    PublishActivation(details, SocketBrokerActivationOutcome.Failed);
-                    return;
-                }
-                bool returned = await ReturnSocketAsync(raw, accountKey, socketId,
-                    InboxLiveService.Options.BrokerKeepAlive, cancellation,
-                    returnTag, returnSequence).ConfigureAwait(false);
-                if (!returned) DisposeQuietly(raw);
-                PublishActivation(details, returned
-                    ? SocketBrokerActivationOutcome.KeepAliveRenewed
-                    : SocketBrokerActivationOutcome.Failed);
-            }
-            finally
-            {
-                ReleaseClaim(socketId);
-            }
-        }
-
-        private static async Task HandleSocketClosedAsync(IBackgroundTaskInstance instance,
-            SocketActivityTriggerDetails details, CancellationToken cancellation)
-        {
-            SocketBrokerReclaimResult claim;
-            SocketBrokerActivationOutcome claimFailure;
-            if (!TryClaimTriggerSocket(details, out claim, out claimFailure))
-            {
-                PublishActivation(details, claimFailure);
-                return;
-            }
-
-            string oldId = claim.SocketId;
-            DisposeQuietly(claim.Socket);
-            ReleaseClaim(oldId);
-            ClearPersistedOwnership(oldId);
-            lock (Sync) { discardedSocketCount++; }
             var current = AuthService.Current;
-            if (current == null || current.Key != claim.AccountKey)
+            GmailIdleSession session = null;
+            bool needSync = details.Reason == SocketActivityTriggerReason.SocketActivity;
+            try
+            {
+                if (current == null || current.Key != claim.AccountKey)
+                {
+                    DisposeQuietly(claim.Socket);
+                    PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
+                    return;
+                }
+                if (claim.Socket == null || details.Reason == SocketActivityTriggerReason.SocketClosed)
+                {
+                    DisposeQuietly(claim.Socket);
+                    lock (Sync) { discardedSocketCount++; }
+                }
+                else
+                {
+                    session = AttachClaimedSession(current, claim, cancellation);
+                    bool renewal = details.Reason == SocketActivityTriggerReason.KeepAliveTimerExpired;
+                    if (renewal)
+                    {
+                        await session.RenewIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                        needSync = session.ConsumePendingActivity();
+                    }
+                    else
+                    {
+                        needSync = await session.ProcessAvailableAsync(cancellation).ConfigureAwait(false);
+                    }
+
+                    if (needSync)
+                    {
+                        RecordWakeStatus(details.Reason, "CheckingMail");
+                        await SyncAfterWakeAsync(current.Key, cancellation).ConfigureAwait(false);
+                        needSync = false;
+                    }
+                    if (InboxLiveService.IsForegroundActiveFor(current.Key) &&
+                        await InboxLiveService.TryHandBackSessionAsync(session, current.Key, cancellation)
+                            .ConfigureAwait(false))
+                    {
+                        session = null; // Foreground now owns the reader.
+                        PublishActivation(details, SocketBrokerActivationOutcome.HandedBack);
+                        return;
+                    }
+
+                    var tag = session.IdleTag;
+                    int sequence = session.IdleSequence;
+                    var raw = session.DetachSocket();
+                    if (raw != null)
+                    {
+                        RecordWakeStatus(details.Reason, "ReturningSocket");
+                        bool returned = await TransferOwnershipAsync(raw, current.Key,
+                            InboxLiveService.Options.BrokerKeepAlive, cancellation,
+                            tag, sequence, claim.SocketId).ConfigureAwait(false);
+                        if (returned)
+                        {
+                            PublishActivation(details, renewal ? SocketBrokerActivationOutcome.KeepAliveRenewed
+                                : SocketBrokerActivationOutcome.Processed);
+                            return;
+                        }
+                        DisposeQuietly(raw);
+                    }
+                }
+            }
+            catch (Exception ex) when (IsClosedSocket(ex) || ex is IOException)
+            {
+                PlatformDiagnostics.Failure("SocketBrokerService wake", ex);
+                if (session != null) needSync |= session.ConsumePendingActivity();
+            }
+            finally
+            {
+                session?.Dispose();
+                ReleaseClaim(claim.SocketId);
+            }
+
+            // Even if the socket died before EXISTS could be read, use the
+            // independent sync connection to check the arrival that woke us.
+            cancellation.ThrowIfCancellationRequested();
+            if (needSync) await SyncAfterWakeAsync(claim.AccountKey, cancellation).ConfigureAwait(false);
+            RecordWakeStatus(details.Reason, "Reconnecting");
+            await ReconnectAfterWakeAsync(claim.AccountKey, details, cancellation).ConfigureAwait(false);
+        }
+
+        private static async Task SyncAfterWakeAsync(string key, CancellationToken cancellation)
+        {
+            try
+            {
+                await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                    MailSyncScope.ActiveOnly, key, cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Socket broker catch-up", ex); }
+        }
+
+        private static async Task ReconnectAfterWakeAsync(string accountKey,
+            SocketActivityTriggerDetails details, CancellationToken cancellation)
+        {
+            if (!IsBrokerReady || !MailUpdateSettings.Current.LiveConnectionEnabled)
+            {
+                PublishActivation(details, SocketBrokerActivationOutcome.Failed);
+                return;
+            }
+            var current = AuthService.Current;
+            if (current == null || current.Key != accountKey)
             {
                 PublishActivation(details, SocketBrokerActivationOutcome.StaleDiscarded);
                 return;
@@ -1431,6 +1369,10 @@ namespace GmailMobile.Services
                     return;
                 }
                 await replacement.EnterIdleForBrokerAsync(cancellation).ConfigureAwait(false);
+                // SELECT already includes arrivals during disconnection. Gmail
+                // need not announce them again after the new IDLE starts.
+                if (replacement.ConsumePendingActivity() || replacement.NeedsCatchUp(current.Key))
+                    await SyncAfterWakeAsync(current.Key, cancellation).ConfigureAwait(false);
                 if (InboxLiveService.IsForegroundActiveFor(current.Key))
                 {
                     if (await InboxLiveService.TryHandBackSessionAsync(replacement, current.Key, cancellation)

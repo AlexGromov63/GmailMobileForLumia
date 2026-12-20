@@ -348,6 +348,10 @@
                            TextAlignment="Center"
                            VerticalAlignment="Center" />
             </Button>
+            <Button x:Name="DelayedTestButton" Click="TestNotificationButton_Click"
+                    HorizontalAlignment="Stretch" MinHeight="44" Margin="0,8,0,0" Padding="12,8">
+                <TextBlock Text="{Binding DelayedTest, Source={StaticResource Strings}}" TextWrapping="Wrap" />
+            </Button>
             <TextBlock x:Name="TestNotificationStatusText"
                        Style="{StaticResource AppSecondaryTextStyle}"
                        Margin="2,8,0,0"

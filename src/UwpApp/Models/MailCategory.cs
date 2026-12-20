@@ -8,6 +8,34 @@ using GmailMobile.Localization;
 
 namespace GmailMobile.Models
 {
+    // A cached page may receive a final zero offset while its list unloads.
+    // Keep an independent bookmark until Back returns to the same mailbox.
+    internal sealed class ReaderBookmark
+    {
+        private readonly MailCategory category;
+        private readonly int context;
+        private readonly string id;
+        private readonly double top, offset;
+
+        internal ReaderBookmark(MailCategory category, int context, string id, double top, double offset)
+        {
+            this.category = category;
+            this.context = context;
+            this.id = id;
+            this.top = top;
+            this.offset = offset;
+        }
+
+        internal bool TryRestore(MailCategory current, int currentContext)
+        {
+            if (category == null || !ReferenceEquals(current, category) || context != currentContext) return false;
+            category.ScrollAnchorId = id;
+            category.ScrollAnchorTop = top;
+            category.ScrollVerticalOffset = offset;
+            return true;
+        }
+    }
+
     public sealed class MailCategory : INotifyPropertyChanged
     {
         public string Id { get; }

@@ -25,6 +25,7 @@ namespace GmailMobile.Views
         internal static MainPage ActiveInstance { get; private set; }
         private readonly MainPageViewModel _vm;
         private bool _isMailboxVisible;
+        private ReaderBookmark _readerBookmark;
         private Storyboard _underlineAnimation;
         private double _underlineTarget = double.NaN;
         private bool _underlineUpdateQueued;
@@ -164,6 +165,13 @@ namespace GmailMobile.Views
             foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
             _isMailboxVisible = true;
             _vm.Activate(); // subscribes to changes and refreshes stale data
+            if (e.NavigationMode == NavigationMode.Back &&
+                _readerBookmark?.TryRestore(CurrentPosition, _vm.ScrollContextVersion) == true)
+            {
+                foreach (var state in _listStates.Values)
+                    if (ReferenceEquals(state.Category, CurrentPosition)) PrepareRestore(state);
+            }
+            _readerBookmark = null;
             ResetCategoryUnderline();
             QueueCategoryUnderlineUpdate();
         }
@@ -322,6 +330,7 @@ namespace GmailMobile.Views
                     scroll.ViewChanged -= MailboxScroll_ViewChanged;
                     scroll.ViewChanged += MailboxScroll_ViewChanged;
                     state.Scroll = scroll;
+                    PrepareRestore(state);
                 }
                 catch (ArgumentException) { state.Scroll = null; }
                 catch (InvalidOperationException) { state.Scroll = null; }
@@ -474,7 +483,7 @@ namespace GmailMobile.Views
 
             // A refresh may still be populating a previously empty category.
             // LayoutUpdated will retry when its rows arrive, without a timer.
-            if (anchor == null && state.List.Items.Count == 0 && _vm.IsLoading &&
+            if (anchor == null && _vm.IsLoading &&
                 (!string.IsNullOrEmpty(state.Category.ScrollAnchorId) || state.Category.ScrollVerticalOffset > 0)) return;
             if (anchor == null)
             {
@@ -498,7 +507,15 @@ namespace GmailMobile.Views
             }
 
             if (!TryGetContainerTop(container, state.Scroll, out double itemTop)) return;
-            if (state.RestoreStage == 0 && Math.Abs(itemTop) > 0.5)
+            // A cached list can already be exactly where the user left it.
+            // Leading alignment would move a partially visible row to the top.
+            if (Math.Abs(itemTop - state.Category.ScrollAnchorTop) <= 0.5)
+            {
+                CompleteRestore(state);
+                return;
+            }
+            if (state.RestoreStage == 0 && (itemTop >= state.Scroll.ViewportHeight ||
+                itemTop + container.ActualHeight <= 0))
             {
                 // ScrollIntoView realizes virtualized containers. The following
                 // LayoutUpdated/ViewChanged pass applies the intra-item pixels.
@@ -569,8 +586,29 @@ namespace GmailMobile.Views
 
         private void EmailList_ItemClick(object sender, ItemClickEventArgs e)
         {
-            if (e.ClickedItem is Email email)
-                Frame.Navigate(typeof(Views.EmailDetailPage), email);
+            if (!(e.ClickedItem is Email email)) return;
+            var state = EnsureListState(sender as ListView);
+            if (state?.Scroll != null && ReferenceEquals(state.Category, CurrentPosition))
+            {
+                string anchor = null;
+                double anchorTop = 0;
+                // Anchor the actual tapped row. It remains at the same screen
+                // position even if mail arrives above it while the reader is open.
+                var container = state.List.ContainerFromItem(email) as FrameworkElement;
+                if (TryGetContainerTop(container, state.Scroll, out double top))
+                {
+                    anchor = email.Id;
+                    anchorTop = top;
+                }
+                else if (TryGetFirstVisible(state, out Email first, out double firstTop))
+                {
+                    anchor = first.Id;
+                    anchorTop = firstTop;
+                }
+                _readerBookmark = new ReaderBookmark(state.Category, _vm.ScrollContextVersion,
+                    anchor, anchorTop, state.Scroll.VerticalOffset);
+            }
+            if (!Frame.Navigate(typeof(Views.EmailDetailPage), email)) _readerBookmark = null;
         }
 
         private void ComposeButton_Click(object sender, RoutedEventArgs e)

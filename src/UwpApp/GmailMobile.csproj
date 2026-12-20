@@ -145,6 +145,8 @@
     <Compile Include="Services\OutgoingAttachment.cs" />
     <Compile Include="Services\MailNotificationService.cs" />
     <Compile Include="Services\LiveTileService.cs" />
+    <Compile Include="Services\TileMessageStore.cs" />
+    <Compile Include="Services\MailPreviewText.cs" />
     <Compile Include="Services\ActivationRouter.cs" />
     <Compile Include="Services\MimeTransferDecoder.cs" />
     <Compile Include="Services\BodyRecords.cs" />

@@ -408,13 +408,13 @@ namespace GmailMobile.Services
         }
 
         // Incremental notification sync only needs enough to identify a message
-        // and render its toast. Never fetch the message body here: the reader
-        // loads the full message on demand through DownloadAsync.
+        // and render its tile preview. Fetch at most 8 KiB per arrival, never
+        // a full body or attachments; the reader downloads those on demand.
         private async Task<Email[]> FetchSyncHeadersAsync(string folder, string uids)
         {
             var messages = new List<Email>();
             await CommandAsync("UID FETCH " + uids +
-                " (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])", (line, data) =>
+                " (UID FLAGS BODY.PEEK[]<0.8192>)", (line, data) =>
             {
                 if (data == null) return;
                 var uid = Regex.Match(line, @"\bUID (\d+)");
@@ -423,7 +423,7 @@ namespace GmailMobile.Services
                 email.Id = folder + ":" + validity + ":" + uid.Groups[1].Value;
                 email.IsRead = line.IndexOf(@"\Seen", StringComparison.OrdinalIgnoreCase) >= 0;
                 email.IsInTrash = folder == "TRASH";
-                email.Snippet = string.Empty;
+                if (string.IsNullOrWhiteSpace(email.Body)) email.Snippet = string.Empty;
                 email.Body = string.Empty;
                 email.IsPartial = false;
                 messages.Add(email);

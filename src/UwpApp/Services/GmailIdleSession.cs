@@ -39,6 +39,8 @@ namespace GmailMobile.Services
         internal StreamSocket Socket;
         internal bool PendingActivity;
         internal bool HasBufferedPartial;
+        internal TimeSpan? KeepAlive;
+        internal bool IoCancelled;
         internal string IdleTag;
         internal int Sequence;
     }
@@ -72,6 +74,7 @@ namespace GmailMobile.Services
         private CancellationTokenSource idleWaitCts;
         private TaskCompletionSource<bool> idleStopped;
         private bool idleLoopStarted;
+        private DateTime? idleStartedUtc;
         private int activityCount;
         private int consumedActivityCount;
 
@@ -136,6 +139,14 @@ namespace GmailMobile.Services
             int current = ActivityCount;
             int previous = Interlocked.Exchange(ref consumedActivityCount, current);
             return current > previous;
+        }
+
+        internal bool NeedsCatchUp(string key)
+        {
+            var saved = SyncStateStore.Load(key);
+            return !saved.IsBaselineInitialized ||
+                (SelectedUidValidity != null && saved.UidValidity != SelectedUidValidity) ||
+                (SelectedUidNext > 0 && saved.HighWaterUid < SelectedUidNext - 1);
         }
 
         internal event EventHandler MailboxActivity;
@@ -245,6 +256,7 @@ namespace GmailMobile.Services
                 string line = await ReadLineTimedAsync(cancellation, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
                 if (line.StartsWith("+", StringComparison.Ordinal))
                 {
+                    idleStartedUtc = options.UtcNow();
                     inIdle = true;
                     return;
                 }
@@ -367,7 +379,11 @@ namespace GmailMobile.Services
                     // Link both runToken and the re-IDLE timeout so cancellation propagates properly
                     using (var wait = CancellationTokenSource.CreateLinkedTokenSource(runToken))
                     {
-                        lock (stateLock) { idleWaitCts = wait; }
+                        lock (stateLock)
+                        {
+                            if (suspendRequested) return;
+                            idleWaitCts = wait;
+                        }
                         if (options.ReIdleInterval > TimeSpan.Zero) wait.CancelAfter(options.ReIdleInterval);
                         try
                         {
@@ -390,8 +406,8 @@ namespace GmailMobile.Services
                         }
                         catch (OperationCanceledException) when (suspendRequested)
                         {
-                            await wire.CancelPendingIoAsync().ConfigureAwait(false);
-                            wire.ResetInputAfterCancel();
+                            // The handoff owns CancelIOAsync. Do not start a
+                            // second cancellation or attach a new reader.
                             return;
                         }
                         catch (IOException) when (suspendRequested)
@@ -436,12 +452,6 @@ namespace GmailMobile.Services
         internal async Task<bool> ProcessAvailableAsync(CancellationToken cancellation)
         {
             if (!inIdle) return false;
-            while (wire.TryReadBufferedLine(out string buffered))
-            {
-                if (!buffered.StartsWith("* ", StringComparison.Ordinal))
-                    throw new IOException("Unexpected tagged response during IDLE.");
-                ProcessUntaggedLine(buffered);
-            }
             using (var drain = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
                 if (options.BrokerDrainTimeout > TimeSpan.Zero) drain.CancelAfter(options.BrokerDrainTimeout);
@@ -456,6 +466,10 @@ namespace GmailMobile.Services
                             throw new IOException("Unexpected tagged response during IDLE.");
                         ProcessUntaggedLine(line);
                         await ConsumeLiteralAsync(line, drain.Token).ConfigureAwait(false);
+                        // Drain this packet only. Starting another WinRT read and
+                        // cancelling it on every wake can invalidate the socket.
+                        // Windows will signal any later traffic after handoff.
+                        if (!wire.HasBufferedBytes) break;
                     }
                     catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
                     {
@@ -490,20 +504,22 @@ namespace GmailMobile.Services
         internal async Task<GmailIdleBrokerTransfer> PrepareForBrokerTransferAsync(CancellationToken cancellation)
         {
             if (!inIdle || !brokerPrepared || wire == null || string.IsNullOrEmpty(idleTag)) return null;
-            suspendRequested = true;
             Task stopped = null;
             lock (stateLock)
             {
+                suspendRequested = true;
                 if (idleLoopStarted) stopped = idleStopped?.Task;
                 try { idleWaitCts?.Cancel(); }
                 catch (Exception) { }
             }
-            await wire.CancelPendingIoAsync().ConfigureAwait(false);
+            SocketBrokerService.RecordHandoff("CancelRead");
+            await wire.CancelForTransferAsync(cancellation).ConfigureAwait(false);
             if (stopped != null)
             {
                 // If the bounded suspension deadline expires before the read
                 // loop acknowledges the cancel, do not release the socket
                 // concurrently with a still-running reader.
+                SocketBrokerService.RecordHandoff("StopReader");
                 await WithCancellation(stopped, cancellation).ConfigureAwait(false);
             }
             while (wire.TryReadBufferedLine(out string line))
@@ -516,18 +532,30 @@ namespace GmailMobile.Services
                 return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = pending };
             }
 
-            // Finish the old IDLE command, then establish a fresh IDLE before
-            // releasing ownership. Returning a socket after DONE without a new
-            // IDLE would leave Gmail idle-in-name-only and no wake could arrive.
-            // Any failure closes/falls back instead of transferring half state.
-            await DoneAndAwaitCompletionAsync(cancellation).ConfigureAwait(false);
-            await StartIdleAsync(cancellation).ConfigureAwait(false);
-            if (wire.HasBufferedBytes)
-                return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = pending };
+            // The foreground reader already has a confirmed IDLE. Preserve
+            // that command and shorten the broker timer instead of waiting for
+            // DONE and another Gmail round trip while Windows is suspending us.
+            TimeSpan keepAlive = options.BrokerKeepAlive;
+            if (stopped != null && inIdle)
+            {
+                var age = idleStartedUtc.HasValue ? options.UtcNow() - idleStartedUtc.Value : TimeSpan.MaxValue;
+                var remaining = age >= TimeSpan.Zero && age < TimeSpan.FromMinutes(26)
+                    ? TimeSpan.FromMinutes(27) - age : TimeSpan.FromMinutes(1);
+                if (remaining < keepAlive) keepAlive = remaining;
+            }
+            else
+            {
+                wire.ResetInputAfterCancel();
+                await DoneAndAwaitCompletionAsync(cancellation).ConfigureAwait(false);
+                await StartIdleAsync(cancellation).ConfigureAwait(false);
+                pending |= ConsumePendingActivity();
+                if (wire.HasBufferedBytes)
+                    return new GmailIdleBrokerTransfer { HasBufferedPartial = true, PendingActivity = pending };
+                await wire.CancelForTransferAsync(cancellation).ConfigureAwait(false);
+            }
 
             string transferredTag = idleTag;
             int transferredSequence = sequence;
-            await wire.CancelPendingIoAsync().ConfigureAwait(false);
             var socket = wire.ReleaseSocket();
             if (socket == null) return null;
             wire.Dispose(); // Releases wrapper/CTS state, never the detached socket.
@@ -536,6 +564,8 @@ namespace GmailMobile.Services
             return new GmailIdleBrokerTransfer
             {
                 Socket = socket,
+                IoCancelled = true,
+                KeepAlive = keepAlive,
                 PendingActivity = pending,
                 IdleTag = transferredTag,
                 Sequence = transferredSequence

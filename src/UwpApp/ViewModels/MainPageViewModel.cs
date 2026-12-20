@@ -1789,6 +1789,11 @@ namespace GmailMobile.ViewModels
             _dirtyMailboxes.Remove(key);
             cached.Dirty = false;
             QueuePersistMailbox(account, folder, category, cached);
+            if (folder == "INBOX")
+            {
+                TileMessageStore.Merge(account, serverRows);
+                LiveTileService.Refresh();
+            }
             return Task.CompletedTask;
         }
 
