@@ -165,12 +165,14 @@ namespace GmailMobile.ViewModels
             get => _selectedCategory;
             set
             {
-                if (value == null || _selectedCategory == value) return;
+                if (value == null || _selectedCategory == value || !Categories.Contains(value)) return;
                 if (_isPrefetchLoading || _dirtyMailboxes.Count > 0) _queueAfterLoad = true;
                 _prefetchCancelled = true;
                 SaveCurrentMailbox();
                 QueuePersistCurrentMailbox();
+                _selectedCategory.IsSelected = false;
                 _selectedCategory = value;
+                _selectedCategory.IsSelected = true;
                 OnPropertyChanged();
                 SwitchMailbox();
             }
@@ -625,6 +627,16 @@ namespace GmailMobile.ViewModels
             NotifyEmptyState();
         }
 
+        internal void SizeCategoryHeaders(double viewportWidth)
+        {
+            if (viewportWidth <= 0 || Categories.Count < 2) return;
+            // Windows switches to static headers when all of them fit. Leave
+            // part of the next header in view to keep the native carousel.
+            double width = Math.Max(MailCategory.MinimumHeaderWidth,
+                Math.Ceiling(viewportWidth / (Categories.Count - 0.5)));
+            foreach (var category in Categories) category.HeaderWidth = width;
+        }
+
         public void SwitchCategory(int direction)
         {
             if (!ShowCategories || Categories.Count == 0 || direction == 0) return;
@@ -699,6 +711,7 @@ namespace GmailMobile.ViewModels
             Categories.Add(new MailCategory("updates", Symbol.Important, Color.FromArgb(255, 249, 171, 0)));
             Categories.Add(new MailCategory("forums", Symbol.Message, Color.FromArgb(255, 161, 66, 244)));
             _selectedCategory = Categories[0];
+            _selectedCategory.IsSelected = true;
             _emails = Categories[0].Emails;
 
             LoadMoreCommand = new RelayCommand(async () => await LoadMoreAsync(),

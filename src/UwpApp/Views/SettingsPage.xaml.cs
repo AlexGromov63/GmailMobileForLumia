@@ -36,6 +36,8 @@ namespace GmailMobile.Views
             EnglishRadio.IsChecked = !AppStrings.Current.IsRussian;
             RussianRadio.IsChecked = AppStrings.Current.IsRussian;
             ApplyMailUpdateSettings();
+#if DEBUG
+            MailUpdatesBrokerStatusText.Visibility = Visibility.Visible;
             BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
             SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
             BackgroundSyncService.StatusChanged += OnTimerStatusChanged;
@@ -43,10 +45,12 @@ namespace GmailMobile.Views
             AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
             AppStrings.Current.LanguageChanged += OnBrokerLanguageChanged;
             RefreshBrokerStatus();
+#endif
             UpdateClearCacheButtonState();
             _ = RefreshCacheSizeAsync();
         }
 
+#if DEBUG
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
             BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
@@ -95,6 +99,10 @@ namespace GmailMobile.Views
             var attempt = BackgroundSyncService.LastAttemptUtc;
             if (timer.IsRegistered && attempt.HasValue && (!lastCheck.HasValue || lastCheck.Value < attempt.Value))
                 checks += "\n" + string.Format(strings.Culture, strings.TimerIncomplete, attempt.Value.ToLocalTime());
+            var recovery = BackgroundSyncService.LastRecoveryCheckUtc;
+            if (MailUpdateSettings.Current.BackgroundChecksEnabled)
+                checks += "\n" + string.Format(strings.Culture, strings.LastRecoveryCheck,
+                    recovery.HasValue ? recovery.Value.ToLocalTime().ToString("g", strings.Culture) : strings.SocketNever);
             var handoff = SocketBrokerService.LastTransferUtc;
             var wake = SocketBrokerService.LastActivityUtc;
             checks += "\n" + strings.SocketLiveState + " · " + InboxLiveService.State + " / " + status;
@@ -112,6 +120,7 @@ namespace GmailMobile.Views
             MailUpdatesBrokerStatusText.Text = (canWake ? strings.MailUpdatesBrokerAvailable :
                 available ? strings.BrokerAwakeOnly : strings.MailUpdatesBrokerFallback) + "\n" + checks;
         }
+#endif
 
         private void TestNotificationButton_Click(object sender, RoutedEventArgs e)
         {
@@ -244,7 +253,9 @@ namespace GmailMobile.Views
             if (_isApplyingMailUpdateSettings) return;
             if (LiveConnectionToggle.IsOn) SocketBrokerService.ResetFailureLatch();
             MailUpdateSettings.Current.LiveConnectionEnabled = LiveConnectionToggle.IsOn;
+#if DEBUG
             RefreshBrokerStatus();
+#endif
         }
 
         private void NotificationsToggle_Toggled(object sender, RoutedEventArgs e)

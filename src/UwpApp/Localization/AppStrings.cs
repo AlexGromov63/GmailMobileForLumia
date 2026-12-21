@@ -144,7 +144,7 @@ namespace GmailMobile.Localization
             ["MailUpdatesTitle"] = "Mail updates",
             ["MailUpdatesDescription"] = "Choose how new mail is checked and announced.",
             ["MailUpdatesBackgroundTitle"] = "Check for new mail in the background",
-            ["MailUpdatesBackgroundDescription"] = "Windows periodically checks for new mail while the app is closed. Live delivery is a separate setting.",
+            ["MailUpdatesBackgroundDescription"] = "Check all accounts periodically and when Windows restores internet access, even while the app is closed.",
             ["MailUpdatesLiveTitle"] = "Live connection",
             ["MailUpdatesLiveDescription"] = "Near-real-time delivery via IMAP IDLE and Windows socket activity when supported. If IDLE is unavailable, the open app falls back to checking every 30 seconds.",
             ["MailUpdatesIntervalTitle"] = "Check every",
@@ -167,6 +167,7 @@ namespace GmailMobile.Localization
             ["SocketWakeStatus"] = "Last socket task",
             ["LastSocketActivity"] = "Last network wake from Windows {0:g}",
             ["LastTimerCheck"] = "Last successful periodic check {0:g}",
+            ["LastRecoveryCheck"] = "Last successful check after network recovery {0}",
             ["DelayedTest"] = "Test notification in 30 seconds",
             ["DelayedTestSent"] = "Close the app now. Windows will send a test in 30 seconds. This checks notification delivery only.",
             ["TimerIncomplete"] = "Check started at {0:g}. No successful mail sync recorded yet.",
@@ -346,7 +347,7 @@ namespace GmailMobile.Localization
             ["MailUpdatesTitle"] = "Обновления почты",
             ["MailUpdatesDescription"] = "Выберите, как проверять новую почту и как о ней сообщать.",
             ["MailUpdatesBackgroundTitle"] = "Проверять почту в фоне",
-            ["MailUpdatesBackgroundDescription"] = "Windows периодически проверяет новую почту, пока приложение закрыто. Живая доставка настраивается отдельно.",
+            ["MailUpdatesBackgroundDescription"] = "Проверять все аккаунты по расписанию и при восстановлении подключения к Интернету, даже когда приложение закрыто.",
             ["MailUpdatesLiveTitle"] = "Живое подключение",
             ["MailUpdatesLiveDescription"] = "Почти мгновенная доставка через IMAP IDLE и активность сокета Windows, когда они поддерживаются. Если IDLE недоступен, открытое приложение проверяет почту каждые 30 секунд.",
             ["MailUpdatesIntervalTitle"] = "Проверять каждые",
@@ -369,6 +370,7 @@ namespace GmailMobile.Localization
             ["SocketWakeStatus"] = "Последняя задача сокета",
             ["LastSocketActivity"] = "Последняя сетевая активация Windows {0:g}",
             ["LastTimerCheck"] = "Последняя успешная фоновая проверка {0:g}",
+            ["LastRecoveryCheck"] = "Последняя успешная проверка после восстановления сети {0}",
             ["DelayedTest"] = "Проверить уведомление через 30 секунд",
             ["DelayedTestSent"] = "Закройте приложение. Через 30 секунд Windows отправит тестовое уведомление. Это проверяет только доставку уведомлений.",
             ["TimerIncomplete"] = "Проверка началась в {0:g}. Успешная синхронизация пока не зарегистрирована.",
@@ -559,6 +561,7 @@ namespace GmailMobile.Localization
         public string SocketWakeStatus => T(nameof(SocketWakeStatus));
         public string LastSocketActivity => T(nameof(LastSocketActivity));
         public string LastTimerCheck => T(nameof(LastTimerCheck));
+        public string LastRecoveryCheck => T(nameof(LastRecoveryCheck));
         public string DelayedTest => T(nameof(DelayedTest));
         public string DelayedTestSent => T(nameof(DelayedTestSent));
         public string TimerIncomplete => T(nameof(TimerIncomplete));
@@ -838,6 +841,7 @@ namespace GmailMobile.Localization
             Raise(nameof(DelayedTest));
             Raise(nameof(DelayedTestSent));
             Raise(nameof(TimerIncomplete));
+            Raise(nameof(LastRecoveryCheck));
             Raise(nameof(MailUpdatesBrokerAvailable));
             Raise(nameof(MailUpdatesBrokerFallback));
             Raise(nameof(MailUpdatesTestButton));

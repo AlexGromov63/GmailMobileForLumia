@@ -492,6 +492,10 @@ namespace GmailMobile.Services
         private static SyncRequest _pendingRequest;
         private static TaskCompletionSource<MailSyncRun> _pendingCompletion;
 
+        // Deliver each account before waiting on a potentially slow next
+        // account. The full pass still drives the tile and mailbox events.
+        internal static event Action<MailSyncResult> AccountSynced;
+
         /// <summary>Raised once per actual pass, outside the gate, for Goal D.</summary>
         public static event EventHandler<MailSyncCompletedEventArgs> SyncCompleted;
 
@@ -709,6 +713,8 @@ namespace GmailMobile.Services
                             break;
                         }
                         results.Add(result);
+                        try { AccountSynced?.Invoke(result); }
+                        catch (Exception ex) { PlatformDiagnostics.Failure("Mail sync account listener", ex); }
                     }
                 }
                 finally
@@ -788,9 +794,15 @@ namespace GmailMobile.Services
             InboxSyncSnapshot snapshot;
             try
             {
-                using (var imap = new GmailImap(cancellation))
-                    snapshot = await imap.SyncInboxAsync(account, expectedUidValidity, afterUid,
-                        MaxNewMessages).ConfigureAwait(false);
+                // The shared gate must not stay occupied for a full 60-second
+                // command timeout after the foreground window disappears.
+                using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+                {
+                    budget.CancelAfter(TimeSpan.FromSeconds(15));
+                    using (var imap = new GmailImap(budget.Token))
+                        snapshot = await imap.SyncInboxAsync(account, expectedUidValidity, afterUid,
+                            MaxNewMessages).ConfigureAwait(false);
+                }
             }
             catch (MailLoginException)
             {
@@ -801,10 +813,15 @@ namespace GmailMobile.Services
                 result.CompletedUtc = DateTime.UtcNow;
                 return result;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
-                throw;
+                // A per-account deadline must not cancel other saved accounts.
+                result.IsRecoverable = true;
+                result.Error = "The Gmail check timed out.";
+                result.CompletedUtc = DateTime.UtcNow;
+                return result;
             }
+            catch (OperationCanceledException) { throw; }
             catch (ObjectDisposedException ex) when (!IsAccountCurrent(account))
             {
                 // Teardown raced an account switch: contain the disposed
@@ -861,13 +878,13 @@ namespace GmailMobile.Services
                     highWater = snapshot.HighestFetchedUid;
             }
 
-            // Windows can stop a background run after one account is saved
-            // but before SyncCompleted publishes its toast. Save both cursors
-            // together so a later check can replay the unannounced messages.
+            // Suspension can interrupt either a foreground or background
+            // check between saving the mailbox and submitting its toast.
+            // Persist both cursors together so the next check can replay it.
             long retryUid = baseline ? 0 : state.NotificationRetryUid;
             if (!MailUpdateSettings.Current.NotificationsEnabled || snapshot.NewMessageCount == 0)
                 retryUid = 0;
-            else if (trigger == MailSyncTrigger.Background && result.HasNewArrivals && retryUid == 0 &&
+            else if (result.HasNewArrivals && retryUid == 0 && result.NewMessages.Count > 0 &&
                 NotificationLaunchStore.TryParseStableId(result.NewMessages[0].Id, out _, out _, out long firstUid))
                 retryUid = firstUid;
 

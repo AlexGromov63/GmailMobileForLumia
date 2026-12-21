@@ -37,7 +37,8 @@ namespace GmailMobile.Services
                         {
                             // Upgrade from a build predating package tracking.
                             foreach (var task in BackgroundTaskRegistration.AllTasks.Values)
-                                if (task.Name == BackgroundSyncService.TaskName || task.Name == SocketBrokerService.TaskName)
+                                if (task.Name == BackgroundSyncService.TaskName ||
+                                    task.Name == BackgroundSyncService.RecoveryTaskName || task.Name == SocketBrokerService.TaskName)
                                     refresh = true;
                         }
                     }

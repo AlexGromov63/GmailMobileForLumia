@@ -90,7 +90,6 @@ namespace GmailMobile.Services
     internal static class SocketBrokerService
     {
         public const string TaskName = "GmailMobile.SocketBroker";
-        internal const int WakeHResultElementNotFound = unchecked((int)0x80070490);
 
         internal const string OwnershipSocketIdKey = "mail_socket_broker_socket_id";
         internal const string OwnershipAccountKeyKey = "mail_socket_broker_account_key";
@@ -272,19 +271,16 @@ namespace GmailMobile.Services
                 var elapsed = failedAt.HasValue ? DateTime.UtcNow - failedAt.Value : TimeSpan.MaxValue;
                 if (!environmentRecoverable && elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMinutes(1))
                     return PublishStatus(latchedStatus, latchedError);
-                SocketBrokerRegistrationStatus recoveredStatus;
-                string recoveredError;
-                if (!CheckEnvironment(out recoveredStatus, out recoveredError))
-                    return PublishStatus(latchedStatus, latchedError ?? recoveredError);
                 ResetFailureLatch();
             }
 
             SocketBrokerRegistrationStatus environmentStatus;
             string environmentError;
-            if (!CheckEnvironment(out environmentStatus, out environmentError))
+            // Registration is local. A temporary outage or battery saver must
+            // not remove the task needed to repair IDLE after connectivity returns.
+            if (!CheckSocketSupport(out environmentStatus, out environmentError))
             {
-                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus,
-                    environmentRecoverable: true);
+                DisableAfterFailure(new InvalidOperationException(environmentError), environmentStatus);
                 return LastStatus;
             }
 
@@ -382,7 +378,7 @@ namespace GmailMobile.Services
             return status;
         }
 
-        private static bool CheckEnvironment(out SocketBrokerRegistrationStatus status, out string error)
+        private static bool CheckSocketSupport(out SocketBrokerRegistrationStatus status, out string error)
         {
             status = SocketBrokerRegistrationStatus.Failed;
             error = null;
@@ -401,6 +397,12 @@ namespace GmailMobile.Services
                 return false;
             }
 
+            return true;
+        }
+
+        private static bool CheckEnvironment(out SocketBrokerRegistrationStatus status, out string error)
+        {
+            if (!CheckSocketSupport(out status, out error)) return false;
             try
             {
                 if (PowerManager.EnergySaverStatus == EnergySaverStatus.On)
@@ -472,8 +474,7 @@ namespace GmailMobile.Services
             catch (Exception) { /* in-memory disablement still applies */ }
         }
 
-        // Explicit settings retry only. Normal launch never calls this unless
-        // CheckEnvironment has independently proven recovery.
+        // A settings retry or the end of the cooldown clears the failure.
         internal static void ResetFailureLatch()
         {
             try
@@ -811,15 +812,6 @@ namespace GmailMobile.Services
             PublishStatus(status, message);
         }
 
-        private static bool IsElementNotFound(Exception ex)
-        {
-            for (var current = ex; current != null; current = current.InnerException)
-            {
-                if (current.HResult == WakeHResultElementNotFound) return true;
-            }
-            return false;
-        }
-
         internal static SocketActivityContext CreateContext(string accountKey)
         {
             // Test/adoption fixtures model the first IDLE command after the
@@ -920,8 +912,9 @@ namespace GmailMobile.Services
                 !MailUpdateSettings.Current.LiveConnectionEnabled)
                 return false;
 
-            if (!CanConnectNow()) return false;
-
+            // A connected TLS socket can already be receiving mail while
+            // Windows still reports the network profile as unavailable. Only
+            // gate opening a replacement connection on the network snapshot.
             string socketId = returningId ?? ("gmail-idle-" + Guid.NewGuid().ToString("N"));
             Exception failure = null;
             try
@@ -960,9 +953,16 @@ namespace GmailMobile.Services
                     if (renewUtc.HasValue && renewUtc.Value < due) due = renewUtc.Value;
                     var context = CreateContext(key, idleTag, sequence, due, checkUtc);
                     if (context == null) throw new IOException("Invalid IDLE transfer state.");
-                    socket.TransferOwnership(socketId, context, keepAlive);
+                    // A failed metadata write must never leave a live socket
+                    // stranded in Windows with no matching ownership record.
                     if (!PersistOwnership(socketId, key))
                         throw new IOException("Could not persist socket ownership.");
+                    try { socket.TransferOwnership(socketId, context, keepAlive); }
+                    catch
+                    {
+                        ClearPersistedOwnership(socketId);
+                        throw;
+                    }
                     if (returningId == null)
                     {
                         RecordTime(TransferTimeKey);
@@ -999,8 +999,10 @@ namespace GmailMobile.Services
                 return false;
             }
             ClearPersistedOwnership(socketId);
-            DisableAfterFailure(failure,
-                IsElementNotFound(failure) ? SocketBrokerRegistrationStatus.Unsupported : SocketBrokerRegistrationStatus.Failed);
+            // A transfer can fail on a single socket during Wi-Fi/cellular
+            // transition. Keep the task so the next connection can use it.
+            RecordHandoff(returningId == null ? "TransferFailed" : "ReturnFailed", failure);
+            PlatformDiagnostics.Failure("Socket transfer", failure);
             return false;
         }
 
@@ -1151,22 +1153,6 @@ namespace GmailMobile.Services
                 catch (Exception) { }
             }
 
-            AdoptActivationTask(instance.Task);
-            try { await AuthService.InitializeAsync().ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                PlatformDiagnostics.Failure("SocketBrokerService account restore", ex);
-            }
-            try { MailUpdateSettings.Current.Reload(); }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                PlatformDiagnostics.Failure("SocketBrokerService settings reload", ex);
-            }
-
             var cancellation = new CancellationTokenSource();
             BackgroundTaskCanceledEventHandler canceled = null;
             canceled = (sender, reason) =>
@@ -1181,6 +1167,17 @@ namespace GmailMobile.Services
                 var options = InboxLiveService.Options;
                 if (options.ActivationTimeout > TimeSpan.Zero)
                     cancellation.CancelAfter(options.ActivationTimeout);
+                // Include cold startup in the deferral deadline. A task can
+                // be cancelled while the phone is still restoring the account.
+                AdoptActivationTask(instance.Task);
+                await AuthService.InitializeAsync().ConfigureAwait(false);
+                if (AuthService.CredentialStoreUnavailable && !AuthService.IsAuthenticated)
+                {
+                    await Task.Delay(500, cancellation.Token).ConfigureAwait(false);
+                    await AuthService.InitializeAsync().ConfigureAwait(false);
+                }
+                MailUpdateSettings.Current.Reload();
+                cancellation.Token.ThrowIfCancellationRequested();
                 await RunActivationCoreAsync(details, cancellation.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -1329,10 +1326,19 @@ namespace GmailMobile.Services
                         needSync |= session.ConsumePendingActivity();
                     }
                     bool retry = false;
-                    if (renewal && claim.CheckUtc.HasValue)
+                    if (renewal)
                     {
                         var saved = SyncStateStore.Load(current.Key);
-                        retry = saved.LastSuccessfulSyncUtc < claim.CheckUtc.Value || saved.NotificationRetryUid > 0;
+                        // An EXISTS can beat visibility on the independent
+                        // SEARCH connection. Verify a successful but empty
+                        // check once as well as a failed/interrupted one.
+                        retry = claim.CheckUtc.HasValue &&
+                            (saved.LastSuccessfulSyncUtc < claim.CheckUtc.Value || saved.LastNewMessageCount == 0);
+                        // A quiet or half-open connection may have delivered
+                        // no wake. Reconcile only if no recent check covered it.
+                        retry |= saved.NotificationRetryUid > 0 ||
+                            InboxLiveService.Options.UtcNow() - saved.LastSuccessfulSyncUtc >=
+                            InboxLiveService.Options.BrokerKeepAlive;
                     }
 
                     if (InboxLiveService.IsForegroundActiveFor(current.Key) &&
@@ -1398,19 +1404,34 @@ namespace GmailMobile.Services
             if (check)
             {
                 RecordWakeStatus(details.Reason, "CheckingMail");
-                if (!await SyncAfterWakeAsync(key, cancellation).ConfigureAwait(false))
+                if (!await SyncAfterWakeAsync(key, cancellation, retryTransient: true).ConfigureAwait(false))
                     outcome = SocketBrokerActivationOutcome.SyncFailed;
             }
             PublishActivation(details, outcome);
         }
 
-        private static async Task<bool> SyncAfterWakeAsync(string key, CancellationToken cancellation)
+        private static async Task<bool> SyncAfterWakeAsync(string key, CancellationToken cancellation,
+            bool retryTransient = false)
         {
             try
             {
                 var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
                     MailSyncScope.ActiveOnly, key, cancellation).ConfigureAwait(false);
-                return run.ResultFor(key)?.IsSuccess == true;
+                var result = run.ResultFor(key);
+                // Once the listener is safe, a transient fetch failure gets
+                // one retry inside this activation. Never delay reconnecting
+                // a dead listener or extend the Windows deferral deadline.
+                if (retryTransient && result?.IsRecoverable == true && !run.IsCancelled &&
+                    MailUpdateSettings.Current.LiveConnectionEnabled && CheckEnvironment(out _, out _))
+                {
+                    await Task.Delay(1000, cancellation).ConfigureAwait(false);
+                    if (AuthService.Current?.Key != key || !MailUpdateSettings.Current.LiveConnectionEnabled)
+                        return false;
+                    run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
+                        MailSyncScope.ActiveOnly, key, cancellation).ConfigureAwait(false);
+                    result = run.ResultFor(key);
+                }
+                return result?.IsSuccess == true;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { PlatformDiagnostics.Failure("Socket broker catch-up", ex); return false; }
@@ -1508,7 +1529,7 @@ namespace GmailMobile.Services
             try
             {
                 return GmailIdleSession.AttachToBrokerSocket(account, claim.Socket, cancellation,
-                    InboxLiveService.Options, claim.IdleTag, claim.Sequence, claim.SocketId);
+                    InboxLiveService.Options, claim.IdleTag, claim.Sequence, claim.SocketId, claim.RenewUtc);
             }
             catch (Exception)
             {

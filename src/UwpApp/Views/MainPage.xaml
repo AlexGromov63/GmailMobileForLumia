@@ -15,6 +15,7 @@
                       IsSwipeEnabled="False"
                       ItemClick="EmailList_ItemClick"
                       Loaded="MailboxList_Loaded"
+                      SizeChanged="MailboxList_SizeChanged"
                       Unloaded="MailboxList_Unloaded"
                       LayoutUpdated="MailboxList_LayoutUpdated"
                       Style="{StaticResource AppMessageListStyle}"
@@ -22,7 +23,7 @@
                 <ListView.Footer>
                     <Button Content="{Binding MailboxLoadMore, Source={StaticResource Strings}}"
                             Command="{Binding LoadMoreCommand}"
-                            Margin="20,12,20,20"
+                            Margin="8,12,10,20"
                             HorizontalAlignment="Stretch"
                             Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </ListView.Footer>
@@ -34,7 +35,7 @@
                 </ListView.ItemsPanel>
                 <ListView.ItemTemplate>
                     <DataTemplate>
-                        <Grid Padding="20,12,20,12" Background="Transparent">
+                        <Grid Padding="8,12,10,12" Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -42,7 +43,7 @@
 
                             <!-- Unread marker uses the current phone accent color. -->
                             <Border Width="3"
-                                    Margin="0,2,12,2"
+                                    Margin="0,2,6,2"
                                     Background="{ThemeResource SystemControlBackgroundAccentBrush}"
                                     CornerRadius="2"
                                     VerticalAlignment="Stretch"
@@ -95,11 +96,18 @@
             </ListView>
         </DataTemplate>
         <DataTemplate x:Key="CategoryHeaderTemplate">
-            <StackPanel x:Name="CategoryHeaderRoot" Tag="{Binding Id}"
-                        Width="{Binding HeaderWidth}" Padding="0,6" AutomationProperties.Name="{Binding Name}">
+            <!-- The underline travels with the native Pivot header during a
+                 swipe. Reserve its height even on unselected headers. -->
+            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6,0,3"
+                        AutomationProperties.Name="{Binding Name}">
                 <SymbolIcon Symbol="{Binding Symbol}" Foreground="{Binding AccentBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="{Binding Name}" FontSize="11" TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                <TextBlock Text="{Binding Name}" FontSize="12" TextAlignment="Center" TextTrimming="CharacterEllipsis"
                            MaxLines="1" Margin="0,4,0,0" />
+                <Grid Height="3" Margin="0,4,0,0" IsHitTestVisible="False">
+                    <Border Width="26" HorizontalAlignment="Center" CornerRadius="1.5"
+                            Background="{ThemeResource SystemControlForegroundAccentBrush}"
+                            Visibility="{Binding IsSelected, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </Grid>
             </StackPanel>
         </DataTemplate>
     </Page.Resources>
@@ -192,14 +200,13 @@
             </Grid>
         </Border>
 
-        <Grid x:Name="MailboxSurface" Grid.Row="3" Background="Transparent">
+        <Grid Grid.Row="3" Background="Transparent">
             <Pivot x:Name="MailboxPivot" ItemsSource="{Binding Categories}"
                    SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
-                   IsHeaderItemsCarouselEnabled="False"
+                   IsHeaderItemsCarouselEnabled="True"
                    HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
                    ItemTemplate="{StaticResource MailboxListTemplate}"
                    SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
-                   LayoutUpdated="MailboxPivot_LayoutUpdated"
                    SelectionChanged="MailboxPivot_SelectionChanged"
                    Padding="0" Margin="0"
                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
@@ -220,13 +227,6 @@
                     </Style>
                 </Pivot.Resources>
             </Pivot>
-            <!-- Overlay follows the realized header, without intercepting swipes. -->
-            <Border x:Name="CategoryUnderline" Width="24" Height="3" CornerRadius="1.5"
-                    HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="0"
-                    IsHitTestVisible="False" Background="{ThemeResource SystemControlForegroundAccentBrush}"
-                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
-                <Border.RenderTransform><TranslateTransform x:Name="CategoryUnderlineOffset" /></Border.RenderTransform>
-            </Border>
             <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MailboxListTemplate}"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />

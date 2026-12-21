@@ -24,7 +24,10 @@ namespace GmailMobile.Services
         internal TimeSpan ForegroundSafetyInterval { get; set; } = TimeSpan.FromSeconds(60);
         internal int[] BackoffSeconds { get; set; } = { 5, 10, 30, 60, 120 };
         internal TimeSpan StableConnectionDuration { get; set; } = TimeSpan.FromSeconds(60);
-        internal TimeSpan BrokerKeepAlive { get; set; } = TimeSpan.FromMinutes(25);
+        // A shorter renewal limits how long a silent mobile connection can
+        // mask arrivals. Windows still decides when to run the task.
+        internal TimeSpan BrokerKeepAlive { get; set; } = TimeSpan.FromMinutes(10);
+        internal TimeSpan BrokerRenewTimeout { get; set; } = TimeSpan.FromSeconds(5);
         internal TimeSpan ActivationTimeout { get; set; } = TimeSpan.FromSeconds(20);
         internal TimeSpan SuspensionTimeout { get; set; } = TimeSpan.FromSeconds(2);
         internal TimeSpan BrokerDrainTimeout { get; set; } = TimeSpan.FromMilliseconds(200);
@@ -75,6 +78,7 @@ namespace GmailMobile.Services
         private TaskCompletionSource<bool> idleStopped;
         private bool idleLoopStarted;
         private DateTime? idleStartedUtc;
+        private DateTime? adoptedRenewUtc;
         private int activityCount;
         private int consumedActivityCount;
 
@@ -154,14 +158,17 @@ namespace GmailMobile.Services
 
         internal static GmailIdleSession AttachToBrokerSocket(MailAccount account, StreamSocket socket,
             CancellationToken cancellation, IdleLiveOptions options, string adoptedIdleTag, int adoptedSequence,
-            string adoptedSocketId = null)
+            string adoptedSocketId = null, DateTime? renewUtc = null)
         {
             // Ownership was already enabled before the original ConnectAsync;
             // a reclaimed socket must not be re-enabled or touched outside the
             // broker/reclaim path. The exact outstanding tag is protocol state,
             // not a hint: DONE must match it and later tags must stay unique.
             return new GmailIdleSession(account, socket, cancellation, options,
-                adoptedIdleTag, adoptedSequence, adoptedSocketId);
+                adoptedIdleTag, adoptedSequence, adoptedSocketId)
+            {
+                adoptedRenewUtc = renewUtc
+            };
         }
 
         internal async Task<bool> ConnectAsync(CancellationToken cancellation = default(CancellationToken),
@@ -228,7 +235,7 @@ namespace GmailMobile.Services
                 if (line.StartsWith(tag + " ", StringComparison.Ordinal))
                 {
                     if (line.StartsWith(tag + " OK", StringComparison.OrdinalIgnoreCase)) return;
-                    if (login && line.IndexOf(" NO ", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (login && GmailImap.IsCredentialRejection(line, tag))
                         throw new MailLoginException();
                     throw new IOException("Gmail refused " + command.Split(' ')[0] + ". Check the mailbox and try again.");
                 }
@@ -264,6 +271,7 @@ namespace GmailMobile.Services
                 if (line.StartsWith("+", StringComparison.Ordinal))
                 {
                     idleStartedUtc = options.UtcNow();
+                    adoptedRenewUtc = null;
                     inIdle = true;
                     return;
                 }
@@ -391,7 +399,16 @@ namespace GmailMobile.Services
                             if (suspendRequested) return;
                             idleWaitCts = wait;
                         }
-                        if (options.ReIdleInterval > TimeSpan.Zero) wait.CancelAfter(options.ReIdleInterval);
+                        // Reclaim does not restart Gmail's IDLE clock. A
+                        // socket already near expiry must renew on schedule.
+                        TimeSpan interval = options.ReIdleInterval;
+                        if (adoptedRenewUtc.HasValue)
+                        {
+                            var remaining = adoptedRenewUtc.Value - options.UtcNow();
+                            if (remaining < TimeSpan.FromSeconds(1)) remaining = TimeSpan.FromSeconds(1);
+                            if (remaining < interval) interval = remaining;
+                        }
+                        if (interval > TimeSpan.Zero) wait.CancelAfter(interval);
                         try
                         {
                             while (true)
@@ -462,55 +479,64 @@ namespace GmailMobile.Services
         internal async Task<bool> ProcessAvailableAsync(CancellationToken cancellation)
         {
             if (!inIdle) return false;
+            await DrainBrokerResponsesAsync(cancellation).ConfigureAwait(false);
+            return ConsumePendingActivity();
+        }
+
+        private async Task DrainBrokerResponsesAsync(CancellationToken cancellation)
+        {
             using (var drain = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
                 if (options.BrokerDrainTimeout > TimeSpan.Zero) drain.CancelAfter(options.BrokerDrainTimeout);
-                while (true)
+                try
                 {
-                    try
+                    // Drain this packet only. A second pending read and cancel
+                    // on every wake can invalidate an otherwise healthy socket.
+                    do
                     {
                         string line = await wire.LineUntimedAsync(drain.Token).ConfigureAwait(false);
-                        if (line.StartsWith("* BYE", StringComparison.OrdinalIgnoreCase))
-                            throw new IOException("Gmail ended the IMAP session.");
                         if (!line.StartsWith("* ", StringComparison.Ordinal))
                             throw new IOException("Unexpected tagged response during IDLE.");
                         ProcessUntaggedLine(line);
                         await ConsumeLiteralAsync(line, drain.Token).ConfigureAwait(false);
-                        // Drain this packet only. Starting another WinRT read and
-                        // cancelling it on every wake can invalidate the socket.
-                        // Windows will signal any later traffic after handoff.
-                        if (!wire.HasBufferedBytes) break;
-                    }
-                    catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-                    {
-                        if (wire.HasIncompleteLine)
-                            throw new IOException("Incomplete Gmail response during socket wake.");
-                        await wire.CancelPendingIoAsync().ConfigureAwait(false);
-                        wire.ResetInputAfterCancel();
-                        break;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        await wire.CancelPendingIoAsync().ConfigureAwait(false);
-                        wire.ResetInputAfterCancel();
-                        throw;
-                    }
+                    } while (wire.HasBufferedBytes);
+                }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                {
+                    // A wake without a complete response is ambiguous.
+                    // Check mail even if cancellation consumed EXISTS.
+                    RaiseActivity();
+                    if (wire.HasIncompleteLine)
+                        throw new IOException("Incomplete Gmail response during socket wake.");
+                    await wire.CancelPendingIoAsync().ConfigureAwait(false);
+                    wire.ResetInputAfterCancel();
                 }
             }
-            return ConsumePendingActivity();
         }
 
         internal async Task RenewIdleForBrokerAsync(CancellationToken cancellation)
         {
             if (!inIdle) throw new InvalidOperationException("Socket is not in IDLE.");
-            await DoneAndAwaitCompletionAsync(cancellation).ConfigureAwait(false);
-            await StartIdleAsync(cancellation).ConfigureAwait(false);
+            // A dead TCP connection can absorb DONE without replying.
+            // Reserve part of the activation for opening a replacement.
+            using (var renewal = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                if (options.BrokerRenewTimeout > TimeSpan.Zero) renewal.CancelAfter(options.BrokerRenewTimeout);
+                wire.UpdateLifetime(renewal.Token);
+                await DoneAndAwaitCompletionAsync(renewal.Token).ConfigureAwait(false);
+                await EnterIdleForBrokerAsync(renewal.Token).ConfigureAwait(false);
+                wire.UpdateLifetime(cancellation);
+            }
         }
 
         internal async Task EnterIdleForBrokerAsync(CancellationToken cancellation)
         {
             if (!SupportsIdle) throw new InvalidOperationException("Gmail did not advertise IDLE.");
             await StartIdleAsync(cancellation).ConfigureAwait(false);
+            // Gmail can put the first EXISTS in the same TLS record as the
+            // continuation. Detaching with unread bytes would lose the wake.
+            if (wire.HasBufferedBytes)
+                await DrainBrokerResponsesAsync(cancellation).ConfigureAwait(false);
         }
 
         internal async Task<GmailIdleBrokerTransfer> PrepareForBrokerTransferAsync(CancellationToken cancellation)

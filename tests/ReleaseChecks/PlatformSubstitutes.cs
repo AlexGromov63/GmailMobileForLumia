@@ -1743,6 +1743,19 @@ namespace Windows.ApplicationModel.Background
         public bool OneShot { get; }
     }
 
+    public enum SystemTriggerType { InternetAvailable = 6 }
+
+    public sealed class SystemTrigger : IBackgroundTrigger
+    {
+        public SystemTrigger(SystemTriggerType triggerType, bool oneShot)
+        {
+            TriggerType = triggerType;
+            OneShot = oneShot;
+        }
+        public SystemTriggerType TriggerType { get; }
+        public bool OneShot { get; }
+    }
+
     public sealed class SocketActivityTrigger : IBackgroundTrigger
     {
         public static bool WakeFromLowPowerDefault = true;
@@ -1807,6 +1820,7 @@ namespace Windows.ApplicationModel.Background
         {
             Registrations.Clear();
             BackgroundTaskBuilder.Created.Clear();
+            BackgroundTaskBuilder.RejectInternetTrigger = false;
         }
     }
 
@@ -1814,6 +1828,7 @@ namespace Windows.ApplicationModel.Background
     {
         public static readonly List<BackgroundTaskBuilder> Created = new List<BackgroundTaskBuilder>();
 
+        public static bool RejectInternetTrigger;
         public BackgroundTaskBuilder() { Created.Add(this); }
 
         public string Name { get; set; }
@@ -1828,6 +1843,7 @@ namespace Windows.ApplicationModel.Background
         public BackgroundTaskRegistration Register()
         {
             if (string.IsNullOrEmpty(Name)) throw new ArgumentException("A task name is required.");
+            if (RejectInternetTrigger && Trigger is SystemTrigger) throw new NotSupportedException();
             var registration = new BackgroundTaskRegistration
             {
                 Name = Name,

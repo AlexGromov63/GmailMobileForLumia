@@ -51,11 +51,29 @@ namespace GmailMobile.Models
             get => hasMore;
             internal set { hasMore = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMore))); }
         }
-        private double headerWidth = 54;
+        private bool isSelected;
+        public bool IsSelected
+        {
+            get => isSelected;
+            internal set
+            {
+                if (isSelected == value) return;
+                isSelected = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+            }
+        }
+
+        internal const double MinimumHeaderWidth = 84;
+        private double headerWidth = MinimumHeaderWidth;
         public double HeaderWidth
         {
             get => headerWidth;
-            internal set { headerWidth = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderWidth))); }
+            internal set
+            {
+                if (headerWidth == value) return;
+                headerWidth = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderWidth)));
+            }
         }
         internal void SetEmails(ObservableCollection<Email> value)
         {

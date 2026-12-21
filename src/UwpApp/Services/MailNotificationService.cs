@@ -12,7 +12,7 @@ namespace GmailMobile.Services
 {
     /// <summary>
     /// Toast surface for Goal D (and the entry point Goal E live sources must
-    /// reuse). Subscribes at most once to <see cref="MailSyncService.SyncCompleted"/>;
+    /// reuse). Subscribes at most once to <see cref="MailSyncService.AccountSynced"/>;
     /// a later IDLE/socket source must feed results through
     /// <see cref="HandleResult"/> (or the shared sync gate, which raises the
     /// same event) instead of inventing its own toasts, so grouping, tags and
@@ -25,7 +25,7 @@ namespace GmailMobile.Services
     /// result. When the app is foreground and foreground popups are off, the
     /// toast is still posted with SuppressPopup=true so it reaches Action
     /// Center. Dedupe is committed only after Show succeeds and launch
-    /// previews are stored; failures leave the batch retryable.
+    /// previews are stored when possible. A missing preview routes to the Inbox.
     /// </summary>
     public static class MailNotificationService
     {
@@ -56,7 +56,7 @@ namespace GmailMobile.Services
             lock (Sync)
             {
                 if (_subscribed) return;
-                MailSyncService.SyncCompleted += OnSyncCompleted;
+                MailSyncService.AccountSynced += OnAccountSynced;
                 _subscribed = true;
             }
         }
@@ -239,7 +239,11 @@ namespace GmailMobile.Services
             int effectiveCount = retrying ? candidates.Count :
                 result.NewMessageCount > 0 ? result.NewMessageCount : candidates.Count;
             bool summary = effectiveCount > 1 || candidates.Count > 1;
-            if (!NotificationLaunchStore.RecordBatch(key, candidates, summary)) return 0;
+            // A full or temporarily unavailable preview cache must not
+            // prevent a banner. The account Inbox route needs no preview.
+            bool previewSaved = false;
+            try { previewSaved = NotificationLaunchStore.RecordBatch(key, candidates, summary); }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Toast preview cache", ex); }
 
             string argument, tag, title, line1, line2;
             var strings = AppStrings.Current;
@@ -247,7 +251,7 @@ namespace GmailMobile.Services
             if (!summary)
             {
                 var email = candidates[0];
-                argument = BuildMessageArgument(key, email.Id);
+                argument = previewSaved ? BuildMessageArgument(key, email.Id) : BuildSummaryArgument(key);
                 tag = GetMessageTag(email.Id);
                 title = strings.NotificationNewMessageTitle;
                 if (details)
@@ -422,7 +426,10 @@ namespace GmailMobile.Services
         {
             if (string.IsNullOrWhiteSpace(value)) return string.Empty;
             var collapsed = CollapseWhitespace(value.Trim());
-            return collapsed.Length <= maxChars ? collapsed : collapsed.Substring(0, maxChars);
+            if (maxChars <= 0) return string.Empty;
+            if (collapsed.Length <= maxChars) return collapsed;
+            if (char.IsHighSurrogate(collapsed[maxChars - 1])) maxChars--;
+            return collapsed.Substring(0, maxChars);
         }
 
         private static string CollapseWhitespace(string value)
@@ -432,7 +439,11 @@ namespace GmailMobile.Services
             for (int i = 0; i < value.Length; i++)
             {
                 char c = value[i];
-                if (c == '\r' || c == '\n' || c == '\t' || c == ' ')
+                // Reject XML control characters and broken UTF-16 in mail
+                // headers before building a Windows toast.
+                if (c <= ' ' || c == '\ufffe' || c == '\uffff' ||
+                    (char.IsHighSurrogate(c) && (i + 1 == value.Length || !char.IsLowSurrogate(value[i + 1]))) ||
+                    (char.IsLowSurrogate(c) && (i == 0 || !char.IsHighSurrogate(value[i - 1]))))
                 {
                     pendingSpace = builder.Length > 0;
                     continue;
@@ -443,15 +454,7 @@ namespace GmailMobile.Services
             return builder.ToString();
         }
 
-        private static void OnSyncCompleted(object sender, MailSyncCompletedEventArgs args)
-        {
-            if (args == null || args.Run == null) return;
-            for (int i = 0; i < args.Run.Results.Count; i++)
-            {
-                try { HandleResult(args.Run.Results[i]); }
-                catch (Exception) { /* one result cannot fail the others */ }
-            }
-        }
+        private static void OnAccountSynced(MailSyncResult result) => HandleResult(result);
 
         /// <summary>Test-only isolation: unsubscribes and clears dedupe/foreground state.</summary>
         internal static void ResetForTests()
@@ -460,7 +463,7 @@ namespace GmailMobile.Services
             {
                 if (_subscribed)
                 {
-                    MailSyncService.SyncCompleted -= OnSyncCompleted;
+                    MailSyncService.AccountSynced -= OnAccountSynced;
                     _subscribed = false;
                 }
                 Seen.Clear();

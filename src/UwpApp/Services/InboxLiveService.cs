@@ -46,6 +46,7 @@ namespace GmailMobile.Services
             internal string InitialSocketId;
             internal string InitialIdleTag;
             internal int InitialSequence;
+            internal DateTime? InitialRenewUtc;
             internal bool Stopped;
             internal bool Suspending;
             internal bool PendingActivity;
@@ -254,6 +255,7 @@ namespace GmailMobile.Services
 
                 if (!settings.LiveConnectionEnabled || !AuthService.IsAuthenticated)
                 {
+                    if (settings.LiveConnectionEnabled && AuthService.CredentialStoreUnavailable) return;
                     StopCurrentRuntime("Signed out or live connection disabled");
                     SocketBrokerService.InvalidateForLifecycle(
                         settings.LiveConnectionEnabled ? "Signed out" : "Live connection disabled", true);
@@ -407,7 +409,9 @@ namespace GmailMobile.Services
                     InitialSocket = reclaimed == null ? null : reclaimed.Socket,
                     InitialSocketId = reclaimed == null ? null : reclaimed.SocketId,
                     InitialIdleTag = reclaimed == null ? null : reclaimed.IdleTag,
-                    InitialSequence = reclaimed == null ? 0 : reclaimed.Sequence
+                    InitialSequence = reclaimed == null ? 0 : reclaimed.Sequence,
+                    InitialRenewUtc = reclaimed?.RenewUtc,
+                    SyncNeedsRetry = reclaimed?.CheckUtc != null
                 };
                 generation = rt.Generation;
                 currentAccountKey = rt.AccountKey;
@@ -555,7 +559,7 @@ namespace GmailMobile.Services
                                 {
                                     session = GmailIdleSession.AttachToBrokerSocket(
                                         rt.Account, socket, cancellation, Options,
-                                        rt.InitialIdleTag, rt.InitialSequence, rt.InitialSocketId);
+                                        rt.InitialIdleTag, rt.InitialSequence, rt.InitialSocketId, rt.InitialRenewUtc);
                                 }
                                 catch (Exception)
                                 {
@@ -622,7 +626,7 @@ namespace GmailMobile.Services
                         attachedActivity = true;
                         // SELECT reports arrivals that occurred while disconnected;
                         // Gmail need not repeat them as a new EXISTS during IDLE.
-                        bool catchUp = session.NeedsCatchUp(rt.AccountKey);
+                        bool catchUp = rt.SyncNeedsRetry || session.NeedsCatchUp(rt.AccountKey);
                         PlatformDiagnostics.Step("mail live: IDLE connected; catch-up=" + catchUp);
                         if (catchUp) ScheduleActivity(rt);
                         StartStableReset(rt, session, cancellation);

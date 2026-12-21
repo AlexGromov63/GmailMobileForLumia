@@ -88,7 +88,7 @@ namespace GmailMobile.Services
     }
 
     /// <summary>
-    /// The single in-process TimeTrigger used for periodic mail checks. The
+    /// A periodic check and an InternetAvailable recovery check. Each
     /// task has no TaskEntryPoint: Windows activates the running app through
     /// App.OnBackgroundActivated instead of a separate process. Registration,
     /// settings changes and access denial are all contained here so a denied
@@ -97,6 +97,7 @@ namespace GmailMobile.Services
     public static class BackgroundSyncService
     {
         public const string TaskName = "GmailMobile.MailCheck";
+        internal const string RecoveryTaskName = "GmailMobile.InternetAvailable";
 
         // In-process background tasks get roughly 30 seconds of wall-clock
         // time, so the whole pass stays comfortably inside that budget;
@@ -151,7 +152,7 @@ namespace GmailMobile.Services
         }
 
         /// <summary>
-        /// Removes only the periodic mail-check task. Preferences and the socket
+        /// Removes the timer and internet recovery tasks. Preferences and the socket
         /// broker are independent and are not changed by this operation.
         /// </summary>
         public static async Task UnregisterAsync()
@@ -189,6 +190,11 @@ namespace GmailMobile.Services
 
             if (!settings.BackgroundChecksEnabled || !AuthService.HasEffectiveSavedAccounts())
             {
+                // A locked or temporarily unreadable vault is not a sign-out.
+                // Keep existing tasks so a later activation can retry safely.
+                if (settings.BackgroundChecksEnabled && AuthService.CredentialStoreUnavailable)
+                    return Publish(BackgroundSyncRegistrationStatus.Failed, BackgroundAccessStatus.Unspecified,
+                        settings.BackgroundIntervalMinutes, Localization.AppStrings.Current.CredentialStoreUnavailable);
                 RemoveRegistrations();
                 return Publish(BackgroundSyncRegistrationStatus.Disabled,
                     BackgroundAccessStatus.Unspecified, settings.BackgroundIntervalMinutes, null);
@@ -214,6 +220,9 @@ namespace GmailMobile.Services
                     settings.BackgroundIntervalMinutes, access.ToString());
             }
 
+            // A timer condition only gates a scheduled check. A separate
+            // trigger can wake us when the phone gets back online.
+            EnsureRecoveryRegistration(force);
             int interval = settings.BackgroundIntervalMinutes;
             var existing = FindRegistrations();
             if (existing.Count == 1 && !force && ReadRegisteredInterval() == interval &&
@@ -251,8 +260,13 @@ namespace GmailMobile.Services
         /// network access while signed out or while background checks are
         /// disabled. Runs through the shared MailSyncService gate.
         /// </summary>
-        public static async Task<BackgroundSyncRun> RunBackgroundAsync(CancellationToken cancellation)
+        public static Task<BackgroundSyncRun> RunBackgroundAsync(CancellationToken cancellation) =>
+            RunCheckAsync(cancellation, true);
+
+        private static async Task<BackgroundSyncRun> RunCheckAsync(CancellationToken cancellation, bool periodic)
         {
+            BackgroundSyncRun PublishRun(BackgroundSyncRun result) => RecordRun(result, periodic);
+
             MailUpdateSettings settings;
             try
             {
@@ -342,9 +356,13 @@ namespace GmailMobile.Services
                 try { instance.Canceled += canceled; }
                 catch (Exception) { }
                 cancellation.CancelAfter(TimeSpan.FromSeconds(RunTimeoutSeconds));
-                try { ApplicationData.Current.LocalSettings.Values[LastAttemptKey] = DateTime.UtcNow.Ticks; }
-                catch (Exception) { }
-                var run = await RunBackgroundAsync(cancellation.Token).ConfigureAwait(false);
+                bool periodic = instance.Task?.Name != RecoveryTaskName;
+                if (periodic)
+                {
+                    try { ApplicationData.Current.LocalSettings.Values[LastAttemptKey] = DateTime.UtcNow.Ticks; }
+                    catch (Exception) { }
+                }
+                var run = await RunCheckAsync(cancellation.Token, periodic).ConfigureAwait(false);
                 var account = AuthService.Current;
                 if (run.IsCompleted && account != null && run.Sync?.ResultFor(account.Key)?.IsSuccess == true)
                     await InboxLiveService.RepairBackgroundConnectionAsync(TimeSpan.FromSeconds(8),
@@ -391,6 +409,8 @@ namespace GmailMobile.Services
         // The phone may terminate the background process before Settings opens.
         // Persist only the timestamp, never an address or message content.
         private const string LastTimerCheckKey = "mail_last_timer_success_utc";
+        private const string LastRecoveryCheckKey = "mail_last_internet_recovery_utc";
+        internal static DateTime? LastRecoveryCheckUtc => ReadTimestamp(LastRecoveryCheckKey);
         private const string LastAttemptKey = "mail_timer_attempt_utc";
         internal static DateTime? LastAttemptUtc => ReadTimestamp(LastAttemptKey);
         internal static DateTime? LastTimerCheckUtc => ReadTimestamp(LastTimerCheckKey);
@@ -407,13 +427,14 @@ namespace GmailMobile.Services
             return null;
         }
 
-        private static BackgroundSyncRun PublishRun(BackgroundSyncRun run)
+        private static BackgroundSyncRun RecordRun(BackgroundSyncRun run, bool periodic)
         {
             if (run.IsCompleted && run.Sync != null)
                 foreach (var result in run.Sync.Results)
                     if (result.IsSuccess)
                     {
-                        try { ApplicationData.Current.LocalSettings.Values[LastTimerCheckKey] = DateTime.UtcNow.Ticks; }
+                        var key = periodic ? LastTimerCheckKey : LastRecoveryCheckKey;
+                        try { ApplicationData.Current.LocalSettings.Values[key] = DateTime.UtcNow.Ticks; }
                         catch (Exception) { }
                         break;
                     }
@@ -421,7 +442,26 @@ namespace GmailMobile.Services
             return run;
         }
 
-        private static List<IBackgroundTaskRegistration> FindRegistrations()
+        private static void EnsureRecoveryRegistration(bool force)
+        {
+            try
+            {
+                var existing = FindRegistrations(RecoveryTaskName);
+                if (existing.Count == 1 && !force && !BackgroundTaskAccess.NeedsRefresh(RecoveryTaskName)) return;
+                foreach (var registration in existing) Unregister(registration);
+                var builder = new BackgroundTaskBuilder { Name = RecoveryTaskName, IsNetworkRequested = true };
+                builder.SetTrigger(new SystemTrigger(SystemTriggerType.InternetAvailable, false));
+                builder.Register();
+                BackgroundTaskAccess.Registered(RecoveryTaskName);
+            }
+            catch (Exception ex)
+            {
+                // Older devices can reject a trigger. Keep the timer independent.
+                PlatformDiagnostics.Failure("Mail internet recovery registration", ex);
+            }
+        }
+
+        private static List<IBackgroundTaskRegistration> FindRegistrations(string name = TaskName)
         {
             var found = new List<IBackgroundTaskRegistration>();
             try
@@ -431,7 +471,7 @@ namespace GmailMobile.Services
                 foreach (var pair in all)
                 {
                     if (pair.Value != null &&
-                        string.Equals(pair.Value.Name, TaskName, StringComparison.Ordinal))
+                        string.Equals(pair.Value.Name, name, StringComparison.Ordinal))
                         found.Add(pair.Value);
                 }
             }
@@ -445,6 +485,7 @@ namespace GmailMobile.Services
         private static void RemoveRegistrations()
         {
             foreach (var registration in FindRegistrations()) Unregister(registration);
+            foreach (var registration in FindRegistrations(RecoveryTaskName)) Unregister(registration);
             WriteRegisteredInterval(0);
         }
 

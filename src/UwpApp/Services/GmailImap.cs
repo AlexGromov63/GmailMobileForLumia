@@ -95,7 +95,7 @@ namespace GmailMobile.Services
                 {
                     if (line.StartsWith(tag + " OK", StringComparison.OrdinalIgnoreCase)) return;
                     if (command.StartsWith("LOGIN ", StringComparison.Ordinal) &&
-                        line.IndexOf(" NO ", StringComparison.OrdinalIgnoreCase) >= 0)
+                        IsCredentialRejection(line, tag))
                         throw new MailLoginException();
                     throw new IOException("Gmail refused " + command.Split(' ')[0] + ". Check the mailbox and try again.");
                 }
@@ -205,6 +205,12 @@ namespace GmailMobile.Services
         // Login only. STATUS and other mailbox metadata commands run in the
         // authenticated (not yet selected) state; SELECT/EXAMINE callers use
         // this before opening a folder.
+        // A tagged NO can also mean throttling, a temporary outage or too
+        // many concurrent sessions. Only an explicit auth failure invalidates
+        // stored credentials on an unattended connection.
+        internal static bool IsCredentialRejection(string response, string tag) =>
+            response.StartsWith(tag + " NO [AUTHENTICATIONFAILED]", StringComparison.OrdinalIgnoreCase);
+
         internal static void ValidateCredentials(MailAccount account)
         {
             if (account == null || !MailConnection.IsAddress(account.Address) ||

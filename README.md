@@ -16,7 +16,9 @@ Enable [2-Step Verification](https://myaccount.google.com/security), then create
 
 ## Features and limits
 
-- Multiple accounts; Inbox, Sent, Drafts, Trash, Spam and Gmail category tabs.
+- Multiple accounts, Inbox, Sent, Drafts, Trash, Spam and Gmail category tabs.
+- Tap an Inbox category or swipe in either direction. The [Pivot carousel](https://learn.microsoft.com/en-us/uwp/api/windows.ui.xaml.controls.pivot.isheaderitemscarouselenabled?view=winrt-26100) wraps between Forums and Primary. A rounded line marks the selected category.
+- Below 480 effective pixels wide, message rows use an 8-pixel left inset to leave more room for senders and subjects.
 - Back from a message restores the tapped row to its previous screen position when available. If the row disappeared, the list uses the saved scroll offset. Manual refresh and account or folder changes reset that position.
 - Read plain-text and HTML mail; send plain-text mail; reply, mark read, move to Trash and mark as spam.
 - Open or save received attachments. Send up to **5 attachments / 10 MB total**. Attachments are **not** included in local compose drafts.
@@ -33,23 +35,31 @@ The active account can alert within seconds when Windows accepts the Gmail conne
 
 If the live reader takes longer than 750 ms to stop or has an incomplete response, the app replaces that connection. A failed early handoff gets another chance during suspension, using the remaining Windows deadline while the app saves drafts and mailbox state. Force-closing the app can interrupt this work.
 
-On a mail wake, Gmail Mobile returns the listener to Windows before fetching previews on a separate connection. This lets a second message wake the app during a slow fetch. The app preserves the IDLE renewal deadline across wakes and requests an early renewal in about a minute after mail activity. At that renewal it checks for an unfinished fetch or pending toast and retries once if needed. The app saves the pending notification alongside the mailbox position so a later check can recover after interruption.
+When Windows reports socket activity, Gmail Mobile [returns the listener to Windows](https://learn.microsoft.com/en-us/windows/apps/develop/networking/network-communications-in-the-background) before fetching the mail on a separate connection. A second arrival can then wake the app while that fetch is running. A transient fetch failure gets one retry after a second if the connection and remaining background time allow it.
+
+Gmail Mobile asks Windows to renew the listener after **10 minutes** of silence and checks for missed mail if no recent sync covered that time. Mail activity brings the next renewal forward to about **one minute**. That renewal can recover an interrupted fetch, an empty result immediately after an arrival, or a pending notification. These are requested wake times. Windows can delay or skip a wake.
+
+Each account submits its own notification before the next account starts syncing. The app saves the pending notification with the mailbox position so it can retry after interruption. If the local message preview cannot be saved, tapping the notification opens the correct account’s Inbox.
 
 Restoring the window refreshes the selected Inbox category even if its cache is recent or the background check already processed the message. If the reader or Settings is open, the Inbox refreshes when you return to it. New messages appear at the top when you were already there. If you scrolled down, your position is preserved. Messages filed in another category appear in that category.
 
-Other accounts and disconnected sessions rely on periodic checks. After a successful check of the active account, the app can restore a missing listener if Live connection is on and the socket task is still registered. A healthy listener stays in place. A message arriving one minute before a successful check could appear in one minute. The 15-minute interval is measured between scheduled checks, and Windows can delay them.
+**Background checks** cover all saved accounts. They request periodic checks and a separate [InternetAvailable trigger](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.background.systemtriggertype?view=winrt-26100) to catch up when connectivity returns. If the phone rejects this extra trigger, the timer still works independently. After a successful check of the active account, the app can restore a missing listener if Live connection is on and the socket task is still registered. Temporary network loss and battery saver leave that registration in place.
+
+Only the active account has a live connection. The 15-minute interval is measured between scheduled checks. Windows can delay them. A phone that cannot wake for socket activity may receive mail only at the next background check or when Gmail Mobile reopens.
 
 Enable **Live connection**, **Background checks** and **Notifications** in Mail updates. Set the interval to 15 minutes for the shortest fallback. Allow Gmail Mobile to run in the background in the phone’s battery settings and enable its notifications in Windows. The foreground popup preference only applies while the app is visible.
 
-Open the Inbox online once to establish a baseline. Return to Start, leave the app suspended and send a new message from another account. Test with the screen awake and again with it locked. Mail updates shows whether socket activity can wake the phone, whether periodic checks are registered and the time of the last successful periodic check when available. The test toast checks Windows presentation only. Windows controls when checks actually run and can delay them during battery saver or network loss.
+Open the Inbox online once to establish a baseline. Return to Start, leave the app suspended and send a new message from another account. Test with the screen awake and again with it locked. In **Debug** and **DesktopDiagnostic** builds, Mail updates shows whether socket activity can wake the phone, whether periodic checks are registered and the time of the last successful periodic check when available. The test toast checks Windows presentation only. Windows controls when checks actually run and can delay them during battery saver or network loss.
 
 ### After installing an update
 
 Open Gmail Mobile once after updating. At the first foreground registration after a package change, the app [refreshes Windows background access](https://learn.microsoft.com/en-us/windows/uwp/launch-resume/create-and-register-an-inproc-background-task) and replaces each enabled mail task registered by an older package. Existing installations without version markers also refresh once. Later launches reuse matching registrations so the timer keeps its schedule. A rebuild with the same package identity and version does not count as an update.
 
-In **Settings → Mail updates**, check **Windows background access**. `AlwaysAllowed` and `AllowedSubjectToSystemPolicy` both permit registration. Windows controls scheduling. The task status and last successful periodic check indicate whether registration and synchronization succeeded. The live connection and timer are independent, and both use Windows in-process activation.
+In a **Debug** or **DesktopDiagnostic** build, check **Settings → Mail updates → Windows background access**. `AlwaysAllowed` and `AllowedSubjectToSystemPolicy` both permit registration. Windows controls scheduling. The task status and last successful periodic check indicate whether registration and synchronization succeeded. The socket, periodic and internet recovery tasks use Windows in-process activation.
 
 ## Testing after closing the window
+
+Use **Debug** or **DesktopDiagnostic** to see the registration results, socket status and timestamps described below. **Release** hides these details and keeps the notification settings and both test buttons.
 
 Deploy once and launch from Start outside the debugger. Wait for the first successful Inbox sync. The first sync establishes a baseline and does not alert for existing messages.
 
@@ -63,7 +73,12 @@ For a live connection test, note the times in **Settings → Mail updates**. Lea
 
 To check recovery, send two separate Inbox messages a minute apart from another account while Gmail Mobile stays suspended. Keep the VM awake and leave the app closed between arrivals. Compare the times with the last socket task and mail notification after reopening. The live reader and Windows registration have separate states. For example, `Idle / Failed` means the foreground connection is listening while Windows background registration is unavailable.
 
-For a recovery test, interrupt the network during minimize, then restore it. Leave the app in the background. After a successful periodic check, look for a fresh handoff with `OK` and send another message while the window stays closed. If no alert arrives, record the handoff status, last network wake, last socket task, last successful check and last real mail toast time.
+### Lumia delivery test
+
+1. With the Inbox synced, return to Start and lock the phone. Send two messages one minute apart from another account. Check for both arrivals before reopening the app. A burst can produce a single summary. Opening the notification should select the right account.
+2. Leave the phone locked for at least 15 minutes, then send another message. Record the delivery time and check the notification center before opening Gmail Mobile. This exercises renewal of an idle connection.
+3. Repeat with Wi-Fi and mobile data off. Send a message from another device, restore internet access on the phone and leave Gmail Mobile in the background. In a diagnostic build, compare **Last successful check after network recovery**, **Last successful periodic check**, **Last socket task** and **Last mail notification sent to Windows** with the time of reconnection. A recovery check updates its own timestamp independently of the timer.
+4. Repeat with the app closed normally. Record the OS build, power mode, connection type and timestamps for any missed alert. Windows accepting a toast does not confirm that a banner appeared on the lock screen.
 
 To test Windows notifications and the slower periodic check separately, follow these steps.
 

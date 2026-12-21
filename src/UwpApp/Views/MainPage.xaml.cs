@@ -9,9 +9,6 @@ using Windows.Foundation;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
-using Windows.UI.Xaml.Media.Animation;
-using Windows.UI.Xaml.Media;
-using Windows.UI.Core;
 using GmailMobile.Models;
 using GmailMobile.Services;
 using GmailMobile.ViewModels;
@@ -26,90 +23,6 @@ namespace GmailMobile.Views
         private readonly MainPageViewModel _vm;
         private bool _isMailboxVisible;
         private ReaderBookmark _readerBookmark;
-        private Storyboard _underlineAnimation;
-        private double _underlineTarget = double.NaN;
-        private bool _underlineUpdateQueued;
-
-        // SelectionChanged can precede the binding/layout update. Read current
-        // selection when the UI callback runs, never capture the old category.
-        private void QueueCategoryUnderlineUpdate()
-        {
-            if (!_isMailboxVisible || _underlineUpdateQueued) return;
-            _underlineUpdateQueued = true;
-            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Low, () =>
-            {
-                _underlineUpdateQueued = false;
-                UpdateCategoryUnderline();
-            });
-        }
-
-        private void MailboxPivot_LayoutUpdated(object sender, object e) => UpdateCategoryUnderline();
-
-        private FrameworkElement FindCurrentCategoryHeader(DependencyObject root, string categoryId)
-        {
-            if (root == null) return null;
-            var element = root as FrameworkElement;
-            if (element != null && element.Name == "CategoryHeaderRoot" &&
-                string.Equals(element.Tag as string, categoryId, StringComparison.Ordinal) &&
-                element.ActualWidth > 0 && element.ActualHeight > 0)
-                return element;
-            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            {
-                var found = FindCurrentCategoryHeader(VisualTreeHelper.GetChild(root, i), categoryId);
-                if (found != null) return found;
-            }
-            return null;
-        }
-
-        private void ResetCategoryUnderline()
-        {
-            _underlineAnimation?.Stop();
-            _underlineAnimation = null;
-            _underlineTarget = double.NaN;
-            if (CategoryUnderline != null) CategoryUnderline.Opacity = 0;
-        }
-
-        private void UpdateCategoryUnderline()
-        {
-            if (!_isMailboxVisible || _vm == null || CategoryUnderline == null) return;
-            if (!_vm.ShowCategories) { ResetCategoryUnderline(); return; }
-            try
-            {
-                // Search only attached headers; Pivot can rebuild them on load,
-                // resize and return from another page. No cached visual survives.
-                var header = FindCurrentCategoryHeader(MailboxPivot, _vm.SelectedCategory?.Id);
-                if (header == null) { ResetCategoryUnderline(); return; }
-                var point = header.TransformToVisual(MailboxSurface).TransformPoint(new Point(0, header.ActualHeight));
-                double target = point.X + (header.ActualWidth - CategoryUnderline.Width) / 2;
-                CategoryUnderlineOffset.Y = Math.Max(0, point.Y - 3);
-                if (!double.IsNaN(_underlineTarget) && Math.Abs(target - _underlineTarget) < 0.5) return;
-                double from = CategoryUnderlineOffset.X;
-                bool firstPosition = double.IsNaN(_underlineTarget);
-                _underlineAnimation?.Stop();
-                _underlineAnimation = null;
-                CategoryUnderlineOffset.X = target;
-                if (!firstPosition)
-                {
-                    var slide = new DoubleAnimation
-                    {
-                        From = from, To = target, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
-                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-                    };
-                    Storyboard.SetTarget(slide, CategoryUnderlineOffset);
-                    Storyboard.SetTargetProperty(slide, "X");
-                    _underlineAnimation = new Storyboard();
-                    _underlineAnimation.Children.Add(slide);
-                    _underlineAnimation.Begin();
-                }
-                // Commit only after positioning/animation succeeds; failure must
-                // remain retryable on the next layout pass.
-                _underlineTarget = target;
-                CategoryUnderline.Opacity = 1;
-            }
-            catch (ArgumentException) { ResetCategoryUnderline(); }
-            catch (InvalidOperationException) { ResetCategoryUnderline(); }
-            catch (COMException) { ResetCategoryUnderline(); }
-        }
 
         private readonly MailCategory _folderPosition = new MailCategory(
             "folder-position", Symbol.Mail, Windows.UI.Colors.Transparent);
@@ -151,9 +64,6 @@ namespace GmailMobile.Views
 
         private void MainPageViewModel_PropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(MainPageViewModel.SelectedCategory) ||
-                e.PropertyName == nameof(MainPageViewModel.ShowCategories))
-                QueueCategoryUnderlineUpdate();
             if (e.PropertyName != nameof(MainPageViewModel.ScrollContextVersion)) return;
             _folderPosition.ResetScrollPosition();
             foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
@@ -173,8 +83,6 @@ namespace GmailMobile.Views
                     if (ReferenceEquals(state.Category, CurrentPosition)) PrepareRestore(state);
             }
             _readerBookmark = null;
-            ResetCategoryUnderline();
-            QueueCategoryUnderlineUpdate();
         }
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -185,7 +93,6 @@ namespace GmailMobile.Views
                 PrepareRestore(state);
             }
             _isMailboxVisible = false;
-            ResetCategoryUnderline();
             base.OnNavigatedFrom(e);
             _vm.Deactivate(); // unsubscribes events and stops prefetch (no leaks)
         }
@@ -230,21 +137,24 @@ namespace GmailMobile.Views
             return _vm.FlushPreviewCacheAsync();
         }
 
-        private void MailboxPivot_Loaded(object sender, RoutedEventArgs e) => SizePivotHeaders();
-        private void MailboxPivot_SizeChanged(object sender, SizeChangedEventArgs e) => SizePivotHeaders();
-        private void SizePivotHeaders()
+        private void MailboxPivot_Loaded(object sender, RoutedEventArgs e) =>
+            _vm?.SizeCategoryHeaders(MailboxPivot.ActualWidth);
+
+        private void MailboxPivot_SizeChanged(object sender, SizeChangedEventArgs e) =>
+            _vm?.SizeCategoryHeaders(e.NewSize.Width);
+
+        private void MailboxList_SizeChanged(object sender, SizeChangedEventArgs e)
         {
-            if (_vm == null || MailboxPivot.ActualWidth <= 0) return;
-            // Leave room for the native header panel's end insets. All five
-            // headers fit; disabling the carousel keeps their order stationary.
-            double width = Math.Max(28, (MailboxPivot.ActualWidth - 32) / _vm.Categories.Count);
-            foreach (var category in _vm.Categories) category.HeaderWidth = width;
-            QueueCategoryUnderlineUpdate();
+            // The row template carries the compact phone margins. Apply the
+            // extra inset once per list on wider screens, including folders.
+            var list = (ListView)sender;
+            list.Padding = e.NewSize.Width < 480
+                ? new Thickness(0, 0, 0, 8)
+                : new Thickness(12, 0, 10, 8);
         }
 
         private void MailboxPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            QueueCategoryUnderlineUpdate();
             // Pivot selection changes do not necessarily unload either item.
             // Freeze the old anchor before its containers are recycled and mark
             // the new item for restoration on its next realized layout pass.
