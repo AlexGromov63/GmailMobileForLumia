@@ -105,7 +105,10 @@ namespace GmailMobile.Services
                 var size = Regex.Match(line, @"\{(\d+)\}$");
                 if (size.Success)
                 {
-                    literal = await wire.ReadAsync(int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture));
+                    if (!int.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int literalSize) ||
+                        literalSize < 0 || literalSize > MaxMessageBytes)
+                        throw new IOException("Gmail response literal too large.");
+                    literal = await wire.ReadAsync(literalSize);
                     line += await wire.LineAsync();
                 }
                 receive?.Invoke(line, literal);

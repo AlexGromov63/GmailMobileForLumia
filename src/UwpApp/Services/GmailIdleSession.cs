@@ -244,7 +244,9 @@ namespace GmailMobile.Services
                 var literal = Regex.Match(line, @"\{(\d+)\}$");
                 if (literal.Success)
                 {
-                    int size = int.Parse(literal.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (!int.TryParse(literal.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int size) ||
+                        size < 0 || size > MaxLiteralBytes)
+                        throw new IOException("Gmail response literal too large.");
                     await wire.ReadAsync(size).ConfigureAwait(false);
                     line += await wire.LineAsync().ConfigureAwait(false);
                 }
@@ -319,11 +321,15 @@ namespace GmailMobile.Services
             }
         }
 
+        private const int MaxLiteralBytes = 64 * 1024 * 1024;
+
         private async Task ConsumeLiteralAsync(string line, CancellationToken cancellation)
         {
             var literal = Regex.Match(line, @"\{(\d+)\}$");
             if (!literal.Success) return;
-            int size = int.Parse(literal.Groups[1].Value, CultureInfo.InvariantCulture);
+            if (!int.TryParse(literal.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int size) ||
+                size < 0 || size > MaxLiteralBytes)
+                throw new IOException("Gmail response literal too large.");
             await wire.ReadAsync(size).ConfigureAwait(false);
             await ReadLineTimedAsync(cancellation, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
         }

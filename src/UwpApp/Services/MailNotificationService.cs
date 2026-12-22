@@ -311,7 +311,8 @@ namespace GmailMobile.Services
 
             // Commit persistent and in-memory dedupe only after the toast was
             // actually handed to the platform.
-            SyncStateStore.RecordNotification(key, result.UidValidity, maxUid, effectiveCount);
+            if (!SyncStateStore.RecordNotification(key, result.UidValidity, maxUid, effectiveCount))
+                PlatformDiagnostics.Step("mail toast dedupe persistence failed; notification may replay after restart");
             lock (Sync)
             {
                 foreach (var candidate in candidates)
