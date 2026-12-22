@@ -43,8 +43,6 @@ namespace GmailMobile.Services
             internal bool Alternative;
             internal int Child;
             internal int Selected = -1;
-            internal int TextChild = -1;
-            internal bool TextHtml;
             // The less preferred representation is held until the frame closes
             // or a readable preferred sibling wins.
             internal Spool PendingFallback;
@@ -295,18 +293,11 @@ namespace GmailMobile.Services
                 if (frame.Alternative && frame.Selected >= 0 && frame.Selected != frame.Child) return true;
             return false;
         }
-        private bool SuppressedText(bool html)
+        private bool SuppressedText()
         {
-            if (Suppressed()) return true;
-            foreach (var frame in frames)
-            {
-                // Some senders incorrectly use multipart/mixed for alternative
-                // representations. Suppress only a later plain/HTML counterpart;
-                // additional text sections of the same kind remain readable.
-                if (!frame.Alternative && frame.TextChild >= 0 && frame.TextChild != frame.Child && frame.TextHtml != html)
-                    return true;
-            }
-            return false;
+            // Only multipart/alternative siblings are interchangeable. Distinct
+            // plain and HTML sections under mixed/related must both survive.
+            return Suppressed();
         }
         private void SelectBranch()
         {
@@ -379,7 +370,7 @@ namespace GmailMobile.Services
                 return;
             }
             bool isText = !attachment && filename.Length == 0 && (media == "" || media == "text/plain" || media == "text/html");
-            if (isText ? SuppressedText(media == "text/html") : Suppressed()) return;
+            if (isText ? SuppressedText() : Suppressed()) return;
             if (isText)
             {
                 Encoding encoding;
@@ -424,12 +415,6 @@ namespace GmailMobile.Services
                         if (string.IsNullOrWhiteSpace(value)) { write(value); return; }
                         selectedHtml = true;
                         SelectBranch();
-                        foreach (var frame in frames)
-                            if (!frame.Alternative && frame.TextChild < 0)
-                            {
-                                frame.TextChild = frame.Child;
-                                frame.TextHtml = media == "text/html";
-                            }
                         write(value);
                     }, () =>
                     {

@@ -8,6 +8,34 @@ using GmailMobile.Localization;
 
 namespace GmailMobile.Models
 {
+    // A cached page may receive a final zero offset while its list unloads.
+    // Keep an independent bookmark until Back returns to the same mailbox.
+    internal sealed class ReaderBookmark
+    {
+        private readonly MailCategory category;
+        private readonly int context;
+        private readonly string id;
+        private readonly double top, offset;
+
+        internal ReaderBookmark(MailCategory category, int context, string id, double top, double offset)
+        {
+            this.category = category;
+            this.context = context;
+            this.id = id;
+            this.top = top;
+            this.offset = offset;
+        }
+
+        internal bool TryRestore(MailCategory current, int currentContext)
+        {
+            if (category == null || !ReferenceEquals(current, category) || context != currentContext) return false;
+            category.ScrollAnchorId = id;
+            category.ScrollAnchorTop = top;
+            category.ScrollVerticalOffset = offset;
+            return true;
+        }
+    }
+
     public sealed class MailCategory : INotifyPropertyChanged
     {
         public string Id { get; }
@@ -23,17 +51,48 @@ namespace GmailMobile.Models
             get => hasMore;
             internal set { hasMore = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMore))); }
         }
-        private double headerWidth = 54;
+        private bool isSelected;
+        public bool IsSelected
+        {
+            get => isSelected;
+            internal set
+            {
+                if (isSelected == value) return;
+                isSelected = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+            }
+        }
+
+        internal const double MinimumHeaderWidth = 84;
+        private double headerWidth = MinimumHeaderWidth;
         public double HeaderWidth
         {
             get => headerWidth;
-            internal set { headerWidth = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderWidth))); }
+            internal set
+            {
+                if (headerWidth == value) return;
+                headerWidth = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderWidth)));
+            }
         }
         internal void SetEmails(ObservableCollection<Email> value)
         {
             if (ReferenceEquals(emails, value)) return;
             emails = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Emails)));
+        }
+
+        // The view owns these UI-only values. Email.Id remains valid when a
+        // virtualized container is recycled, unlike an index or VerticalOffset.
+        internal string ScrollAnchorId { get; set; }
+        internal double ScrollAnchorTop { get; set; }
+        internal double ScrollVerticalOffset { get; set; }
+
+        internal void ResetScrollPosition()
+        {
+            ScrollAnchorId = null;
+            ScrollAnchorTop = 0;
+            ScrollVerticalOffset = 0;
         }
 
         public MailCategory(string id, Symbol symbol, Color color)

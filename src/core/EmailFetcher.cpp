@@ -300,11 +300,12 @@ static int HttpsGet(HINTERNET hConnect, const std::string& token,
 // pointer is ever held across requests.
 static bool GetTokenCopy(std::string& token)
 {
-    int needed = AuthModule_GetTokenCopy(NULL, 0);
-    if (needed <= 0) return false;
-    std::vector<char> buf(static_cast<size_t>(needed));
-    AuthModule_GetTokenCopy(buf.data(), needed);
-    token.assign(buf.data());
+    // Allocation and copying happen under one AuthModule mutex acquisition.
+    // Separate sizing/copy calls can rotate or remove the token in between.
+    const char* raw = AuthModule_GetToken();
+    if (!raw) return false;
+    token.assign(raw);
+    CoTaskMemFree(reinterpret_cast<void*>(const_cast<char*>(raw)));
     return true;
 }
 

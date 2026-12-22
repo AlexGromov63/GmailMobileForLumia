@@ -149,6 +149,229 @@
                     Background="{ThemeResource AppDividerBrush}"
                     Margin="0,20,0,18" />
 
+            <TextBlock Text="{Binding MailUpdatesTitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}"
+                       FontSize="18" />
+            <TextBlock Text="{Binding MailUpdatesDescription, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,3,0,10" />
+
+            <Border Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2">
+                <StackPanel Padding="12,2">
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesBackgroundTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesBackgroundDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="BackgroundChecksToggle"
+                                      Grid.Column="1"
+                                      MinWidth="0"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding MailUpdatesBackgroundTitle, Source={StaticResource Strings}}"
+                                      AutomationProperties.HelpText="{Binding MailUpdatesBackgroundDescription, Source={StaticResource Strings}}"
+                                      Toggled="BackgroundChecksToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}" />
+
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesLiveTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesLiveDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="LiveConnectionToggle"
+                                      Grid.Column="1"
+                                      MinWidth="0"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding MailUpdatesLiveTitle, Source={StaticResource Strings}}"
+                                      AutomationProperties.HelpText="{Binding MailUpdatesLiveDescription, Source={StaticResource Strings}}"
+                                      Toggled="LiveConnectionToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}" />
+
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesIntervalTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesIntervalDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ComboBox x:Name="BackgroundIntervalBox"
+                                  Grid.Column="1"
+                                  MinWidth="116"
+                                  MinHeight="40"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="{Binding MailUpdatesIntervalTitle, Source={StaticResource Strings}}"
+                                  AutomationProperties.HelpText="{Binding MailUpdatesIntervalDescription, Source={StaticResource Strings}}"
+                                  SelectionChanged="BackgroundIntervalBox_SelectionChanged">
+                            <ComboBoxItem Content="{Binding MailUpdatesInterval15, Source={StaticResource Strings}}" />
+                            <ComboBoxItem Content="{Binding MailUpdatesInterval30, Source={StaticResource Strings}}" />
+                            <ComboBoxItem Content="{Binding MailUpdatesInterval60, Source={StaticResource Strings}}" />
+                        </ComboBox>
+                    </Grid>
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}" />
+
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesNotificationsTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesNotificationsDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="NotificationsToggle"
+                                      Grid.Column="1"
+                                      MinWidth="0"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding MailUpdatesNotificationsTitle, Source={StaticResource Strings}}"
+                                      AutomationProperties.HelpText="{Binding MailUpdatesNotificationsDescription, Source={StaticResource Strings}}"
+                                      Toggled="NotificationsToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}" />
+
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesForegroundTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesForegroundDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="NotifyWhileForegroundToggle"
+                                      Grid.Column="1"
+                                      MinWidth="0"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding MailUpdatesForegroundTitle, Source={StaticResource Strings}}"
+                                      AutomationProperties.HelpText="{Binding MailUpdatesForegroundDescription, Source={StaticResource Strings}}"
+                                      Toggled="NotifyWhileForegroundToggle_Toggled" />
+                    </Grid>
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}" />
+
+                    <Grid Margin="0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="{Binding MailUpdatesDetailsTitle, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSectionTitleStyle}"
+                                       FontSize="15" />
+                            <TextBlock Text="{Binding MailUpdatesDetailsDescription, Source={StaticResource Strings}}"
+                                       Style="{StaticResource AppSecondaryTextStyle}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="MessageDetailsToggle"
+                                      Grid.Column="1"
+                                      MinWidth="0"
+                                      OnContent=""
+                                      OffContent=""
+                                      VerticalAlignment="Center"
+                                      AutomationProperties.Name="{Binding MailUpdatesDetailsTitle, Source={StaticResource Strings}}"
+                                      AutomationProperties.HelpText="{Binding MailUpdatesDetailsDescription, Source={StaticResource Strings}}"
+                                      Toggled="MessageDetailsToggle_Toggled" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{Binding MailUpdatesTimingNote, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="2,8,2,0" />
+            <TextBlock x:Name="MailUpdatesBrokerStatusText"
+                       Visibility="Collapsed"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="2,6,2,0"
+                       TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <Button x:Name="TestNotificationButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    MinHeight="44"
+                    Margin="0,14,0,0"
+                    Padding="12,8"
+                    Click="TestNotificationButton_Click"
+                    AutomationProperties.Name="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                    AutomationProperties.HelpText="{Binding MailUpdatesTestDescription, Source={StaticResource Strings}}">
+                <TextBlock Text="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                           TextWrapping="Wrap"
+                           TextAlignment="Center"
+                           VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="DelayedTestButton" Click="TestNotificationButton_Click"
+                    HorizontalAlignment="Stretch" MinHeight="44" Margin="0,8,0,0" Padding="12,8">
+                <TextBlock Text="{Binding DelayedTest, Source={StaticResource Strings}}" TextWrapping="Wrap" />
+            </Button>
+            <TextBlock x:Name="TestNotificationStatusText"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="2,8,0,0"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <TextBlock x:Name="TestNotificationErrorText"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Foreground="{ThemeResource AppErrorTextBrush}"
+                       Margin="2,8,0,0"
+                       TextWrapping="Wrap"
+                       Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <Border Height="1"
+                    Background="{ThemeResource AppDividerBrush}"
+                    Margin="0,20,0,18" />
+
             <TextBlock Text="{Binding AppearanceTitle, Source={StaticResource Strings}}"
                        Style="{StaticResource AppSectionTitleStyle}"
                        FontSize="18" />
@@ -173,6 +396,107 @@
                                Style="{StaticResource AppSecondaryTextStyle}"
                                FontSize="13" />
                 </Grid>
+            </Border>
+
+            <Border Height="1"
+                    Background="{ThemeResource AppDividerBrush}"
+                    Margin="0,20,0,18" />
+
+            <TextBlock Text="{Binding StorageTitle, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}"
+                       FontSize="18" />
+            <TextBlock Text="{Binding StorageDescription, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,3,0,10" />
+
+            <Border Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="2"
+                    Padding="14,13">
+                <StackPanel>
+                    <TextBlock Text="{Binding StorageDownloadedMessagesLabel, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppSectionTitleStyle}"
+                               FontSize="15" />
+                    <TextBlock x:Name="CacheSizeValueText"
+                               Text="{Binding StorageCalculating, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppBodyTextStyle}"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               IsTextSelectionEnabled="False"
+                               Margin="0,2,0,0"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Text="{Binding StorageDownloadedMessagesNote, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               Margin="0,2,0,0" />
+
+                    <Border Height="1"
+                            Background="{ThemeResource AppDividerBrush}"
+                            Margin="0,12,0,12" />
+
+                    <TextBlock Text="{Binding StorageClearDescription, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               Margin="0,0,0,12" />
+
+                    <Button x:Name="ClearCacheButton"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            MinHeight="44"
+                            Padding="12,8"
+                            Click="ClearCacheButton_Click"
+                            AutomationProperties.Name="{Binding StorageClearButton, Source={StaticResource Strings}}"
+                            AutomationProperties.HelpText="{Binding StorageClearDescription, Source={StaticResource Strings}}">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ProgressRing x:Name="ClearCacheProgressRing"
+                                          Width="18"
+                                          Height="18"
+                                          Margin="0,0,8,0"
+                                          IsActive="False"
+                                          Visibility="Collapsed"
+                                          VerticalAlignment="Center" />
+                            <TextBlock x:Name="ClearCacheButtonLabel"
+                                       Grid.Column="1"
+                                       Text="{Binding StorageClearButton, Source={StaticResource Strings}}"
+                                       TextWrapping="Wrap"
+                                       TextAlignment="Center"
+                                       VerticalAlignment="Center" />
+                            <TextBlock x:Name="ClearCacheBusyLabel"
+                                       Grid.Column="1"
+                                       Text="{Binding StorageClearing, Source={StaticResource Strings}}"
+                                       TextWrapping="Wrap"
+                                       TextAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+
+                    <TextBlock x:Name="ClearCacheSuccessText"
+                               Text="{Binding StorageClearSuccess, Source={StaticResource Strings}}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               Margin="2,8,0,0"
+                               Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock x:Name="ClearCacheErrorText"
+                               Text="{Binding StorageClearError, Source={StaticResource Strings}}"
+                               Foreground="{ThemeResource AppErrorTextBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="2,8,0,0"
+                               Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Assertive" />
+                    <TextBlock x:Name="ClearCacheConfirmFailedText"
+                               Text="{Binding StorageClearConfirmFailed, Source={StaticResource Strings}}"
+                               Foreground="{ThemeResource AppErrorTextBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="2,8,0,0"
+                               Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Assertive" />
+                </StackPanel>
             </Border>
         </StackPanel>
     </ScrollViewer>

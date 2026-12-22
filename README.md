@@ -1,173 +1,108 @@
 # Gmail Mobile for Lumia
 
-**First source release:** 1.0.0 (package version 1.0.0.0).
+Bringing lightweight, fast Gmail back to Windows 10 Mobile! Gmail Mobile is a native UWP email client that connects directly to Gmail over IMAP/SMTP—no Google Cloud project, no third-party proxy, and no hosted service required. Just your Lumia and your inbox.
 
-A lightweight UWP email client for Windows 10 Mobile that talks to Gmail directly over [IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/imap-smtp). No Google Cloud project, script or hosted service is involved.
+**Version:** 1.1.0 · **Package version:** 1.1.0.0
 
-**Current status** — the user confirmed **Debug x86** and **DesktopDiagnostic x86** work in VMware Fusion on an Apple M4 Mac (target SDK 16299, minimum OS 15063). All 19 portable/source check groups pass. HTML email rendering and link display are implemented; phone and Release ARM verification remain. Native Release x86 still has a separate unresolved startup issue in that VM; the working desktop configuration does not verify Release ARM on the Lumia.
+## Status and requirements
 
-## Sign in on the phone
+- **Phone:** Windows 10 Mobile build **15063 or later**.
+- **Build:** Windows, **Visual Studio 2017 15.9**, UWP workload, Windows SDK **10.0.16299.0**, and ARM .NET Native tools. **Release ARM** is the Lumia target.
+- **Where things stand:** **Debug x86** and **DesktopDiagnostic x86** run cleanly in the VMware setup, and **Release ARM** has been tested on a **Lumia 830** and works great—including background notifications!
+- **Testing is still needed:** While core usage and notifications are working well on the Lumia 830, broader real-world testing is still welcome—especially offline-to-online recovery, long idle periods while locked, edge-case attachments, and behavior on other Lumia models and OS builds. Native **Release x86** also has a separate unresolved startup issue in the VMware setup.
 
-1. Enable [2-Step Verification](https://myaccount.google.com/security) on your Google account.
-2. Create an app password at [Google App Passwords](https://myaccount.google.com/apppasswords). The sign-in dialog links to the same page. Never enter your normal Google password here.
-3. In the app tap **Sign In**, enter your Gmail address and the 16-character app password. Spaces between groups are accepted. The credential is stored only in Windows PasswordVault; **Sign Out** removes it after confirmation.
+## Sign in
 
-Google blocks app passwords for some managed, Advanced Protection or security-key-only accounts, and changing your Google password revokes existing app passwords. See [Google's app password guidance](https://support.google.com/accounts/answer/185833).
+1. Turn on [2-Step Verification](https://myaccount.google.com/security) on your Google account.
+2. Create a [Google app password](https://myaccount.google.com/apppasswords).
+3. Sign in with your Gmail address and that app password—**never use your regular Google password**.
 
-## What the app handles
+Credentials are stored securely in Windows PasswordVault. Note that some managed, Advanced Protection, and security-key-only accounts cannot use app passwords.
 
-The heading shows the active account’s email address. Signing out requires confirmation in the selected interface language, with Cancel as the default.
+## What it can do (and current limits)
 
-- Mailbox pages of 25 messages, with Load more to fetch older mail. Each preview downloads at most 8 KiB and retains only a compact snippet. Opening a message shows text as soon as it arrives; HTML uses a continuous document and plain text uses pages; there is no fixed 4 MiB truncation, only a 64 MiB safety limit.
-- Inbox, Sent, Drafts and Trash, plus the Gmail split inbox: Primary, Social, Promotions, Updates and Forums in the native UWP Pivot control, backed by real Gmail category search. Windows handles animated left/right swipes and carousel navigation. All five compact headers fit the phone viewport, and each category has its own cached virtualized list. Recently visited categories reuse compact cached rows; inactive caches retain at most 100 messages each.
-- Plain-text and HTML reading, plain-text sending and Move to Trash. HTML mail keeps its tables, CSS, responsive rules, backgrounds, fonts and authored image sizes and positions; links show a readable label and open in the browser or mail app. Rendering is inert: scripts never run and embedded CID and HTTP(S) images render in place after download. Remote images contact the sender’s image server. Plain/HTML alternatives are not shown twice.
-- Attachments can be opened with an installed app or saved. The complete original message can also be exported.
-- Opening a message asks Gmail to mark it as read; a network failure does not block reading.
-- An English or Russian interface, switched in Settings without a restart. Message content is never translated.
-- Colors follow the phone's Light or Dark theme and accent color automatically; High Contrast is supported.
-- Account-specific local compose drafts, saved on Back and suspension. They stay in the app and are separate from Gmail's Drafts folder.
-- Refresh only on demand or when data is stale — no background polling, no idle data use.
+- **Multiple accounts & familiar folders:** Inbox, Sent, Drafts, Trash, Spam, and Gmail category tabs.
+- **Smooth category navigation:** Tap an Inbox category or swipe in either direction. The [Pivot carousel](https://learn.microsoft.com/en-us/uwp/api/windows.ui.xaml.controls.pivot.isheaderitemscarouselenabled?view=winrt-26100) wraps between Forums and Primary, with a rounded indicator under the active tab.
+- **Phone-friendly layout:** Below 480 effective pixels wide, message rows use an 8-pixel left inset to give senders and subjects more breathing room.
+- **Smart scroll restore:** Stepping back from a message returns you to the exact row you tapped (or your saved scroll offset if it disappeared). Manual refresh and account or folder switches reset the position.
+- **Read, write & organize:** Read plain-text and HTML mail; send plain-text mail; reply, mark as read, move to Trash, and mark as spam.
+- **Attachments:** Open or save received attachments, and send up to **5 attachments / 10 MB total**. Attachments are **not** saved in local compose drafts.
+- **Live updates, alerts & tiles:** Near-real-time foreground updates, optional background checks, toast notifications, unread badge, and Live Tiles—with settings to control message previews and foreground popups.
+- **Cycling Live Tiles:** Medium, wide, and large Live Tiles cycle through up to **five latest known Inbox messages** across saved accounts, showing subjects and body excerpts (one on medium, two on wide/large when available). Windows 11 Start has no Live Tiles. Unchanged checks leave the rotation running, and Windows controls the timing and order. Read messages stay eligible; the badge counts unread mail, and small tiles keep the app icon/badge.
+- **Independent tile previews:** Previews are saved separately from toast delivery using mailbox previews and new-arrival sync (capped at an 8 KiB MIME prefix per message). On first sign-in, open the Inbox and let category previews load; fewer than five known messages means fewer entries. Bodies past the prefix or attachment-only messages may show "No preview." Turning off message details clears queued private previews and shows counts only.
+- **Clean HTML previews:** Tile and list previews use the inert reader parser—excluding markup, comments, scripts, and styles while decoding entities. Intentional plain-text punctuation, HTML examples, and code stay intact. Existing list-preview caches rebuild once automatically to replace older output.
+- **Offline caching:** Per-account previews and opened messages are cached for offline reading (opened messages are capped at 25 MiB each / 100 MiB total; downloads have a 64 MiB safety limit).
+- **Safe HTML rendering:** Scripts are disabled. Remote images and stylesheets may contact the sender's servers. Rendering uses EdgeHTML on the phone, so complex layouts may occasionally differ or need panning.
 
-## HTML email and links
+## Background notifications on Lumia
 
-The MIME reader retains the selected decoded HTML as well as a paged native readable fallback. A single Windows 10 Mobile WebView renders the HTML document without translating images into separate XAML blocks. Sender widths, heights, tables, inline styles, stylesheets (including media restrictions), responsive rules and image links are retained in a single HTML/head/body document. Inert template content stays hidden, and noscript fallbacks remain readable with scripts disabled. The email viewport has no app-imposed side padding or maximum width; the compact native header has a full-width divider. HTML scrolls continuously inside the WebView, while plain text retains its existing selectable pages.
+Gmail Mobile works hard to keep your Lumia alerted within seconds when Windows accepts the Gmail connection and wakes the device:
 
-The HTML document starts loading when its MIME part finishes, before subsequent attachments have necessarily downloaded. Navigation waits for the WebView to enter the visual tree. The readable body remains visible until the requested email DOM is ready; initial about:blank events do not switch the display. Failures or a 20-second DOM timeout retain readable mode, and the Readable view command can recover a visually blank/unsupported layout. Readable mode shows bounded remote/CID image previews, retaining numeric image width/height attributes. CID images resolve directly to the current message's decoded files as each becomes ready. Relative Content-Location image parts and CID backgrounds are supported. Remote HTTP(S) images use the WebView's normal loading/cache behavior; progress and language changes do not recreate the view or restart requests. HTML loading allocates a small growing buffer rather than a fixed 4 MiB array per message. Base64 attachments decode into a reusable byte buffer, and message fetches use an initial 64 KiB preview followed by 256 KiB batches to reduce round trips.
+- During [EnteredBackground](https://learn.microsoft.com/en-us/windows/uwp/launch-resume/app-lifecycle), the app begins handing an established IMAP IDLE connection to Windows without waiting for another reply from Gmail. If Gmail already disconnected, it immediately attempts to reconnect.
+- If the live reader takes longer than 750 ms to stop or has an incomplete response, the app replaces that connection. A failed early handoff gets another attempt during suspension within the remaining Windows deadline while drafts and mailbox state are saved. (Force-closing the app can interrupt this work.)
+- On socket activity, Gmail Mobile [returns the listener to Windows](https://learn.microsoft.com/en-us/windows/apps/develop/networking/network-communications-in-the-background) before fetching the new mail on a separate connection—so a second arrival can still wake the app while the first fetch runs. Transient fetch errors get one retry after a second if the connection and background budget allow it.
+- The listener renews after **10 minutes** of silence and checks for missed mail if no recent sync covered that window. Incoming activity pulls the next renewal forward to about **one minute** to recover interrupted fetches, empty post-arrival results, or pending notifications. Windows ultimately decides when to honor requested wake times.
+- Each account submits its own notification before the next account starts syncing. Pending notifications are saved with the mailbox cursor so they can retry if interrupted. If a local message preview cannot be saved, tapping the toast still opens the right account's Inbox.
+- Returning to the app refreshes the selected Inbox category even if the cache is recent or a background check already processed the message. If you're in the reader or Settings, the Inbox refreshes when you return. New messages appear at the top if you were already at the top; otherwise your scroll position is preserved.
 
-Scripts, event attributes, frames, forms, active objects, refresh redirects and local-file URLs are filtered out. JavaScript is disabled in the WebView and a content security policy restricts resources. Links open only HTTP(S) or mailto targets through the system launcher. Remote images and stylesheets contact their hosts.
+**Background checks** cover all saved accounts using both periodic checks and a separate [InternetAvailable trigger](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.background.systemtriggertype?view=winrt-26100) to catch up when connectivity returns. If a device rejects that extra trigger, the periodic timer keeps running on its own. After a successful check of the active account, the app can restore a missing listener if Live connection is enabled and the socket task is still registered. Temporary network loss and battery saver leave that registration intact.
 
-Known limitations:
+Only the active account holds a live connection. The 15-minute interval is the shortest scheduled fallback, and Windows may delay it. Devices that cannot wake for socket activity will pick up mail on the next background check or when the app reopens.
 
-- Rendering follows the phone's EdgeHTML engine, so CSS unsupported by that engine cannot match a modern desktop mail client exactly. Fixed-width emails retain their sender-defined layout and may require panning/zooming on a narrow screen.
-- HTML sources over 2 Mi characters, multiple readable HTML sections, flattened forwarded messages, or WebView failures use the paged native text fallback. Save original retains the complete source.
-- Embedded image previews are limited to 10 MiB each. Missing/unsupported images use the HTML image's alt text. Inline MIME resources are omitted from the attachment picker once HTML is visible; the Attach command opens the file tray only when needed.
-- Plain/fallback text selection works per line. Its presentation records preserve readable formatting rather than full HTML/CSS layout.
-- Real sender-message comparisons, image latency and memory use still need verification on the Lumia. Portable checks validate markup, MIME bytes and lifecycle behavior using local platform substitutes.
+To get the best experience on your Lumia, turn on **Live connection**, **Background checks** (set to 15 minutes), and **Notifications** under **Mail updates**, allow Gmail Mobile to run in the background in battery settings, and enable its notifications in Windows. The foreground popup toggle only applies while the app is visible.
 
-## Project structure
+### After installing an update
 
-The entry point is [App.xaml.cs](src/UwpApp/App.xaml.cs); the [UWP project file](src/UwpApp/GmailMobile.csproj) lists everything that ships. Release builds use the .NET Native toolchain for low memory use.
+Open Gmail Mobile once after updating. On the first foreground registration after a package change, the app [refreshes Windows background access](https://learn.microsoft.com/en-us/windows/uwp/launch-resume/create-and-register-an-inproc-background-task) and replaces each enabled mail task from the older package. Existing installs without version markers also refresh once. Later launches reuse matching registrations so timers keep their schedule. Rebuilding with the same identity and version does not count as an update.
 
-| Location | Responsibility |
-| --- | --- |
-| [Views](src/UwpApp/Views/) | Mailbox, message detail, compose, settings and sign-in dialog |
-| [Themes/AppResources.xaml](src/UwpApp/Themes/AppResources.xaml) | Light, Dark and High Contrast brushes, typography and control styles |
-| [ViewModels](src/UwpApp/ViewModels/) | Page state, commands, category switching, refresh policy and errors |
-| [Localization/AppStrings.cs](src/UwpApp/Localization/AppStrings.cs) | English and Russian strings, saved language, change notifications |
-| [Models](src/UwpApp/Models/) | Message data, split-inbox tabs, localized folders |
-| [Services/AuthService.cs](src/UwpApp/Services/AuthService.cs) | Sign-in dialog, IMAP credential check, Windows PasswordVault |
-| [Services/EmailService.cs](src/UwpApp/Services/EmailService.cs) | Mail operations called by the view models |
-| [Services/GmailImap.cs](src/UwpApp/Services/GmailImap.cs) | Folders, category search, message retrieval, Move to Trash |
-| [Services/GmailSmtp.cs](src/UwpApp/Services/GmailSmtp.cs) | Outgoing message formatting and delivery |
-| [Services/MailConnection.cs](src/UwpApp/Services/MailConnection.cs) | Shared TLS socket, timeouts, byte-level reads |
-| [Services/MailMime.cs](src/UwpApp/Services/MailMime.cs) | MIME headers, multipart bodies, plain-text preview extraction |
-| [Services/HtmlEmailDocument.cs](src/UwpApp/Services/HtmlEmailDocument.cs), [Views/EmailHtmlPresenter.cs](src/UwpApp/Views/EmailHtmlPresenter.cs) | Inert HTML layout and streamed image resources |
-| [Services/HtmlBodyConverter.cs](src/UwpApp/Services/HtmlBodyConverter.cs), [TextBodyConverter.cs](src/UwpApp/Services/TextBodyConverter.cs) | HTML/plain body to inert styled line records |
-| [Services/EmailBodyDecoder.cs](src/UwpApp/Services/EmailBodyDecoder.cs) | Record-page decoding with cross-page holdback |
-| [Helpers](src/UwpApp/Helpers/) | RelayCommand and value converters |
-| [Package.appxmanifest](src/UwpApp/Package.appxmanifest), [Assets](src/UwpApp/Assets/) | Device requirements, network capability, scale/targetsize-qualified icons, splash and tile families |
+In **Debug** or **DesktopDiagnostic** builds, **Settings → Mail updates → Windows background access** shows the current policy (`AlwaysAllowed` and `AllowedSubjectToSystemPolicy` both allow registration). All three tasks—socket, periodic, and internet recovery—use Windows in-process activation.
 
-### Legacy components
+## Helping test background delivery
 
-The [native core](src/core/) and OAuth sample remain for reference only; the app builds without them. The [legacy test project](tests/GmailMobile.Tests/) covers the earlier helper parsers. The standalone [final checks](tests/ReleaseChecks/README.md) exercise the shipping managed services and view models with local platform substitutes and scripted mail-server replies; they add no dependencies to the UWP app.
+If you're testing **Debug** or **DesktopDiagnostic** builds, **Settings → Mail updates** exposes extra diagnostics (**Release** hides these and keeps only the settings and both test buttons).
 
-## Building the package
+Deploy once, launch from Start outside the debugger, and wait for the first Inbox sync (this sets your baseline and won't alert for existing mail). Then try:
 
-Use Windows and **Visual Studio 2017 15.9** with the UWP workload, Windows SDK **10.0.16299.0**, C# 7.3 and the ARM .NET Native tools. This is the phone development toolchain listed in [Microsoft's compatibility guidance](https://learn.microsoft.com/en-us/visualstudio/releases/2017/vs2017-compatibility-vs). VS Code can edit the sources and invoke MSBuild, but does not supply these Windows build tools. The project defaults to SDK 16299 and keeps its phone minimum at build 15063.
+1. Note the timestamps in **Settings → Mail updates**, leave the Inbox open online, and minimize the window (repeat with a normal close). Send a message to the active account from another address, wait a minute, and reopen Mail updates:
+   - **Last socket handoff to Windows** advances when Windows accepts a connection during minimize, suspend, or recovery (`Never` until the first event). **Last handoff status** reports `OK`, `NoSession`, `Unavailable`, or the failing step and error code (a `Timeout.` prefix shows which step ran out of time, such as `Timeout.Reconnecting.Greeting`).
+   - **Last network wake from Windows** logs incoming socket activity (including traffic unrelated to new mail).
+   - **Last socket task** shows the trigger and its latest stage (`SocketActivity / Processed`, `Reconnected`, `CheckingMail`, `SyncFailed`, `ReconnectFailed`). A closed socket (`0x80000013`) during transfer keeps the registration intact and allows one replacement attempt.
+   - **Last mail notification sent to Windows** advances on real mail toasts, including silent foreground ones (not the test button).
+   - It's normal for the process to disappear between events—[Windows holds the socket and reactivates the app](https://learn.microsoft.com/en-us/windows/uwp/networking/network-communications-in-the-background). Failed registrations retry on the next launch or resume after a one-minute cooldown.
+2. **Lumia lock-screen & recovery tests:**
+   - Return to Start, lock the phone, and send two messages a minute apart. Confirm both alerts arrive before reopening the app (a burst may group into a summary) and that tapping opens the right account.
+   - Leave the phone locked for 15+ minutes, then send another message to verify idle renewal.
+   - Turn off Wi-Fi and mobile data, send a message from another device, restore internet, and leave the app in the background. *(Not yet tested on the Lumia 830—reports welcome!)* Compare **Last successful check after network recovery**, **Last successful periodic check**, **Last socket task**, and **Last mail notification sent to Windows**.
+   - Repeat with the app closed normally, noting your OS build, power mode, connection type, and timestamps for any missed alert.
+3. **Separate toast & timer checks:**
+   - Use **Test notification in 30 seconds**, close the window, and watch the notification center (tests Windows delivery without contacting Gmail).
+   - Enable **Background checks** at 15 minutes, close the app, and send fresh mail. [Windows schedules the first check 15–30 minutes after registration](https://learn.microsoft.com/en-us/windows/uwp/launch-resume/run-a-background-task-on-a-timer-) and may defer it.
+   - To trigger a cold timer activation in VS 2017: run the deployed app once to register, stop debugging, enable **Do not launch, but debug my code when it starts** under Project Properties → Debug, press F5, and trigger **Debug Location → Lifecycle Events → GmailMobile.MailCheck** with a breakpoint in `App.OnBackgroundActivated`. Restore the launch setting afterward (see [Microsoft's background debugging guide](https://learn.microsoft.com/en-us/visualstudio/debugger/how-to-trigger-suspend-resume-and-background-events-for-windows-store-apps-in-visual-studio)).
 
-The sideload publisher is `CN=GmailMobile Lumia`, with display name `Gmail Mobile Lumia`. Keep the manifest **Name and Publisher** unchanged for updates and increase its four-part Version. If you already installed a package with a different Publisher, this identity is a separate app and will not update that installation in place. A self-signed certificate works for sideloading when the receiving device trusts it; the complete certificate Subject must match the manifest Publisher. See [Microsoft's signing requirements](https://learn.microsoft.com/en-us/windows/win32/appxpkg/how-to-sign-a-package-using-signtool).
+## Build and install
 
-For minimum OS 15063, let `Microsoft.NETCore.UniversalWindowsPlatform` **6.2.14** supply its own code-page provider (**4.0.1**). The project intentionally has no separate CodePages package reference. An explicit 8.0.0 override causes NU1202; 4.3.0 passes framework compatibility but pulls newer runtime packages into the legacy UWP dependency graph and causes NU1605 downgrades. Keep startup provider registration in `App.xaml.cs`. See the [UWP package dependency groups](https://www.nuget.org/packages/Microsoft.NETCore.UniversalWindowsPlatform/6.2.14) and [provider dependency baseline](https://www.nuget.org/packages/System.Text.Encoding.CodePages/4.0.1).
+1. On Windows, open `src\UwpApp\GmailMobile.csproj` in VS 2017, restore packages, and select **Release | ARM**.
+2. Keep the manifest identity and publisher (`CN=GmailMobile Lumia`) unchanged for updates. Create or reuse a matching signing certificate and package a **sideload** ARM bundle—or run from a VS 2017 Developer Command Prompt:
 
-`Properties\Default.rd.xml` must be included as **Content**, so .NET Native can discover it in the app payload. Changing it to None or merely adding the XML file produces ILT0027.
+   ```bat
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Release.ps1
+   ```
 
-### Build in Visual Studio 2017
+   This builds and signs the bundle and exports the public certificate under `src\UwpApp\AppPackages`. Keep the private signing key out of the repository; the target device only needs the public certificate.
+3. On the phone, enable Developer Mode, install/trust the `.cer`, then install the ARM dependencies and `.appxbundle`.
 
-1. In **Visual Studio Installer**, install/update **VS 2017 15.9**, select **Universal Windows Platform development**, and include **Windows 10 SDK 10.0.16299.0** plus the UWP **C++/ARM tools** used by .NET Native. Leave C# language version 7.3 and the project's minimum OS at 15063.
-2. In VS choose **File → Open → Project/Solution** and open `src\UwpApp\GmailMobile.csproj`. Restore NuGet packages when prompted (or right-click the project/solution and choose **Restore NuGet Packages**). The legacy native core and the .NET 8 check program are separate; do not add them to the UWP build.
-3. Select **Release** and **ARM** in the toolbar. If ARM is missing from the toolbar, select it in **Build → Configuration Manager**. Use ARM, not ARM64, for the Lumia.
-4. Open **Package.appxmanifest → Packaging → Choose Certificate**. Reuse your existing certificate with Subject `CN=GmailMobile Lumia`, or choose **Create test certificate** and enter `GmailMobile Lumia` in **Publisher common name** (the dialog supplies `CN=`). Use a password when saving a PFX and keep it private. Confirm the manifest Publisher remains `CN=GmailMobile Lumia`; VS may change it when you select another certificate. Do this explicitly for this checkout rather than relying on an automatically generated certificate.
-5. Right-click the UWP project → **Store → Create App Packages**. Choose **No** when asked about building for the Microsoft Store (sideloading). Select only **ARM / Release**, choose **Generate app bundle: Always**, set the desired version, then **Create**. Keep .NET Native enabled.
-6. Open the output folder shown by the wizard, normally under `src\UwpApp\AppPackages`. Keep the **`.appxbundle`**, its public **`.cer`**, and the **ARM dependencies** together. A normal Build creates binaries; **Create App Packages** produces the distributable bundle.
+The project targets SDK 16299 with minimum OS 15063 and uses `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14 (don't add a separate CodePages package). `Properties\Default.rd.xml` must stay a **Content** item for .NET Native, and do not add the obsolete `ToastCapable` attribute to `uap:VisualElements`.
 
-The certificate selection and package wizard are described in [Microsoft's packaging guide](https://learn.microsoft.com/en-us/windows/msix/package/packaging-uwp-apps); the pre-2019 menu is named **Store**. No Store account is needed for this sideload workflow.
+## Checks
 
-### Build from the command line
+Run the portable service and source checks with .NET 8:
 
-Alternatively, open **Developer Command Prompt for VS 2017**, change to the repository root, and run:
-
-```bat
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Release.ps1
+```sh
+dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj
 ```
 
-`Bypass` applies only to this PowerShell process. From a Windows PowerShell session already using the VS 2017 developer environment, the equivalent command is `.\scripts\Build-Release.ps1`.
-
-The script selects a valid certificate with the **complete matching Subject**, a private key, and compatible signing usage from `Cert:\CurrentUser\My`. It creates a self-signed RSA/SHA256 certificate with code-signing usage and non-CA constraints only when no certificate with that Subject exists. If matching certificates exist but none is usable, it stops with an error rather than silently replacing your signing key. If several are valid, it chooses the one with the latest expiry (thumbprint breaks ties).
-
-To choose a specific certificate, pass its thumbprint:
-
-```bat
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Release.ps1 -CertificateThumbprint YOUR_40_HEX_CHARACTER_THUMBPRINT
-```
-
-The script restores packages and rebuilds a signed Release ARM sideload bundle. It exports the **public certificate only** as `src\UwpApp\AppPackages\GmailMobile-<thumbprint>.cer`, prints the chosen thumbprint and expiry, and stops on restore/build failure. It clears any project PFX path for that invocation so the selected certificate store entry is used; the project file is not modified. Packaging properties follow [Microsoft's MSBuild guidance](https://learn.microsoft.com/en-us/windows/uwp/packaging/auto-build-package-uwp-apps).
-
-Back up the private key as a password-protected PFX outside the repository using Windows Certificate Manager (`certmgr.msc`, **Personal → Certificates → All Tasks → Export**, including the private key). Reuse it for future builds and on another build PC. The automatically created certificate lasts one year; renew before expiry and deploy the renewed public certificate to receiving devices. Never distribute the PFX or commit it, its password, or app passwords. `.pfx`, `.cer` and package output are already git-ignored.
-
-### Install on the Lumia
-
-The phone needs **Windows 10 Mobile build 15063 or newer**; check the actual OS build. Enable **Settings → Update & security → For developers → Developer mode**. Install/trust the package's public `.cer` on the phone, then install the ARM dependencies and `.appxbundle`. For deployment from the PC, enable and pair **Device Portal**, open its **Apps/App Manager** page and upload the bundle with its ARM dependencies; see [Microsoft's Mobile Device Portal instructions](https://learn.microsoft.com/en-us/previous-versions/windows/uwp/debug-test-perf/device-portal-mobile). The generated `Add-AppDevPackage.ps1` is a Windows PC installer, not a script to run on the phone. A certificate installed only on your build PC does not establish trust on the phone.
-
-The PowerShell certificate/store operations and Windows packaging have not been executed in this macOS workspace.
-
-## Troubleshooting
-
-- **NU1202 / NU1605:** remove any separate `System.Text.Encoding.CodePages` reference (8.0.0 or 4.3.0) and use the checked-in project, which references only `Microsoft.NETCore.UniversalWindowsPlatform` 6.2.14. Its legacy dependency group supplies CodePages 4.0.1. Do not suppress downgrade warnings or upgrade individual framework packages to silence them. Close VS, delete only `src\UwpApp\bin` and `src\UwpApp\obj`, reopen, restore NuGet packages, and rebuild Release ARM. Keep minimum OS 15063 and startup provider registration.
-- **CS1061 `WebView` has no `IsLoaded`:** use the current `EmailHtmlPresenter`, which records readiness from `Loaded` in a private field. It handles both event/request orders without the unsupported property. The portable substitute also omits `IsLoaded` so it cannot hide this mismatch again.
-- **CS1503 `cannot convert from 'string' to 'System.IO.Stream'`:** UWP has no string-path `StreamReader`/`StreamWriter` constructor, even though .NET accepts one. The HTML-alternative spool in `MimeStreamReader` therefore opens a `FileStream` and wraps it. The source checks reject string-path readers/writers, so keep that pattern.
-- **`Your project file doesn't list 'win10' as a RuntimeIdentifier` and IDE0006 project-load warnings:** these come from PackageReference restore, not from the C# code. `GmailMobile.csproj` declares `win10`, `win10-arm`, `win10-x86`, `win10-x64` and their `-aot` variants. After changing or updating that list, close VS, delete only `src\UwpApp\obj`, reopen, run **Restore NuGet packages**, and rebuild; the identifiers are also asserted by the source checks.
-- **ILT0027:** confirm `Properties\Default.rd.xml` exists and its **Build Action is Content**. In the project XML it must be `<Content Include="Properties\Default.rd.xml" />`, not None. Include this file when copying the source to Windows. The directives preserve application metadata for runtime XAML bindings.
-- **Missing `Microsoft.UI.Xaml.Markup`:** this checkout uses `Windows.UI.Xaml` and contains no WinUI package or explicit reference to the missing component. After a clean restore, check that the selected **10.0.16299.0 SDK** is installed. Repair/install that SDK and the UWP workload using the VS 2017 installer if needed; restart VS and rebuild. Do not add modern WinUI packages or a random DLL to this Windows Mobile project. If it persists, run `msbuild src\UwpApp\GmailMobile.csproj /p:Configuration=Release /p:Platform=ARM /v:diag /fl /flp:logfile=uwp-build.log` in the VS 2017 Developer Command Prompt to identify which SDK/target injects the unresolved reference. Its origin has not been reproduced on this macOS host.
-
-- Sign-in rejected: create a fresh app password and check organizational IMAP restrictions.
-- Connection fails: check the clock, network and access to imap.gmail.com:993 and smtp.gmail.com:465.
-- Sending times out: check Sent before retrying to avoid duplicate delivery.
-- A folder is missing: enable "Show in IMAP" for it in Gmail settings.
-- Large message stops loading: use Retry, or Save original and inspect it in another reader.
-
-### Native crash diagnosis in VS 2017
-
-`0xC0000005` in `ntdll.dll` identifies an access violation, not the app method that caused it. The reported **Release x86** crash remains undiagnosed without a call stack. The user confirmed **minimum OS 15063, target SDK 16299**, with **Debug x86 starting successfully**. This narrows the failure to differences in Release; it does not yet distinguish .NET Native from optimization, deployment or other build differences. Keep that known Debug configuration for comparison. The checked-in SDK default now matches the confirmed local target, 16299; the minimum remains 15063.
-
-1. The reported local settings are **Target version 16299 / Min version 15063**. Also record the PC's OS build (`winver`); an SDK version is separate from the installed OS build. Keep the same SDK/minimum for both Debug and Release while collecting the comparison.
-2. After applying the dependency/directives fixes above, close VS, remove only this project's `bin` and `obj`, reopen and restore. Try **Debug | x86** on **Local Machine**. In **Debug → Windows → Output**, select **Debug** output and look for `GmailMobile startup:` messages. Breakpoints in the App constructor, OnLaunched and MainPage constructor distinguish activation failure from app initialization. If no App-constructor breakpoint is reached, say so.
-3. In **Debug → Windows → Exception Settings**, enable breaking on thrown CLR exceptions and Win32 access violation **0xC0000005**. In project **Debug** settings enable the native debugger (or mixed managed/native debugging, as offered by the installed VS version). Reproduce with **Release | x86** and leave the process paused at the failure.
-4. Open **Debug → Windows → Call Stack**, right-click and enable **Show External Code**. Copy the frames, the module containing the first relevant frame, and the exception details. Debug x86 is already confirmed to start. Report whether Release x86 still crashes after the current dependency/directives fixes and a clean restore, when it crashes, and whether the earlier missing-XAML/downgrade/directive warnings are gone. Load matching symbols through the Modules window if needed.
-
-Release configurations now generate PDB symbols while keeping optimization and .NET Native enabled. Keep those symbols with the exact build being debugged. Debug-only startup messages and managed-exception logging do not handle or suppress a native access violation. The navigation error handler retains the underlying page/XAML exception as InnerException. These are diagnostic changes, not a confirmed fix for the native crash. [Microsoft's .NET Native diagnostic guidance](https://learn.microsoft.com/en-us/windows/uwp/dotnet-native/getting-started-with-net-native).
-
-### Release x86 on Windows on ARM
-
-The user confirmed **VMware Fusion on an Apple M4 Mac** and an empty Call Stack window. The reported Output log loads `C:\Windows\SyChpe32\ntdll.dll`. This path is associated with Windows on ARM's x86 compatibility components, making the host's architecture/emulation relevant to this investigation. It does not prove the emulator caused the access violation. The log contains module loads and exception notifications, **not a call stack**; exit code 0 after debugging also does not clear the earlier access violations.
-
-The `.NET Native` executable is a launcher for the compiled app DLL, so a missing-PDB notice on `GmailMobile.exe` alone does not establish that application symbols are missing. At the first failure, use **Debug → Windows → Call Stack** (`Ctrl+Alt+C`), enable **Show External Code**, and copy the frames **before continuing or stopping**. In **Modules**, check whether `GmailMobile.dll` loaded and whether its matching symbols loaded. Note whether the App-constructor breakpoint was reached. [Microsoft's native output description](https://learn.microsoft.com/en-us/windows/uwp/dotnet-native/net-native-and-compilation).
-
-For a focused PC comparison, the project includes **DesktopDiagnostic | x86**. Select it in **Build → Configuration Manager**, keep the same SDK 16299/minimum 15063 as your current Windows checkout, select **Local Machine**, then rebuild/deploy using VS. If it is not shown after reloading the project, add the configuration name **DesktopDiagnostic**, copy settings from Release, and select x86. This configuration keeps the Release constants and optimization but sets `UseDotNetNativeToolchain=false`, generates symbols, and writes to its own `bin\x86\DesktopDiagnostic` folder. It intentionally does not define DEBUG, so the debug-only startup messages are absent; use breakpoints to observe entry.
-
-**Confirmed result:** Debug x86 and DesktopDiagnostic x86 both work in the user's VMware Fusion/M4 environment; native Release x86 still fails there. The failure is associated with the native build/launcher/runtime path, but this does not identify its exact cause. Use DesktopDiagnostic x86 for the current desktop workflow; it does not replace native Release ARM validation on the phone.
-
-This is a **desktop diagnosis configuration**, not the Lumia release artifact. All Release architectures, including **Release ARM**, still use .NET Native. The Lumia is a separate ARM32 target; an emulated x86 failure on an ARM64 Windows PC does not establish whether the phone package works. Do not change the minimum to 16299 just to select another native runtime, since that excludes the supported 15063 phone target. Record the host architecture and OS version; [Microsoft documents Windows on ARM's x86/x64 emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation). No emulator setting or system DLL was changed by this update.
-
-## Qualified assets
-
-The package includes all PNGs recursively under Assets. The manifest references logical base names without scale suffixes so Windows selects the matching scale or targetsize variant. SmallTile and LargeTile are mapped to the 71- and 310-pixel square tile slots; the existing square, wide, splash and StoreLogo references use the new qualified families. All 44 provided PNGs are preserved, including unplated targetsize icons; the portable checks validate their dimensions and manifest family references.
-
-## Reading large messages
-
-The reader downloads an initial 64 KiB chunk, then batches up to 256 KiB. Decoded text appears progressively; plain/fallback text uses 16,000-character pages and supported HTML uses a continuous layout. Attachments are decoded to temporary files. Leaving the reader cancels loading and removes its working files; stale temporary files are cleaned at the next launch. Network speed and available storage still constrain very large messages.
+These use scripted servers and local Windows-platform substitutes—not live Gmail, real Windows background/socket infrastructure, XAML rendering, or .NET Native. They pass locally, and the Lumia 830 testing confirmed core behavior and notifications, though broader testing (especially offline-to-online recovery and other devices/builds) is still needed.
 
 ## Credits
 
-Made with support from GPT-OSS-20B, Mistral Large 4, DeepSeek 4.1 Flash and Kimi k3.1 pro, and polished with GPT 6.3 Astra.
-
-The sign-in password link uses a nonnegative margin and wrapped text within the dialog's viewport. The earlier negative left margin could clip the beginning of the label, particularly with the older XAML control templates.
+Made with support from GLM 5.3 Flash, MiniMax M3.1 Flash, DeepSeek 4.1 Flash and Kimi k3.1 pro, and polished with GPT 6.3 Astra.

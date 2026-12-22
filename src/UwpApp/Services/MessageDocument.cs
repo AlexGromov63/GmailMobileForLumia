@@ -35,6 +35,7 @@ namespace GmailMobile.Services
         private IProgress<ReaderProgress> progress;
         private long characters, downloaded, total;
         private bool parserFailed, disposed, presentationCapped;
+        private Task cacheStore;
         private int htmlParts;
         private readonly object resourceGate = new object();
         private MessageAttachment[] resourceSnapshot = new MessageAttachment[0];
@@ -60,6 +61,11 @@ namespace GmailMobile.Services
             notify.TrySetResult(true);
         }
         internal void StopResourceWaits() => UpdateResources(true);
+        internal void AttachCacheStore(Task store)
+        {
+            if (store == null) return;
+            cacheStore = cacheStore == null ? store : Task.WhenAll(cacheStore, store);
+        }
         internal async Task<string> FindImageAsync(string reference, bool cid, CancellationToken token)
         {
             while (true)
@@ -100,7 +106,14 @@ namespace GmailMobile.Services
                     document.attachments, cancellation, preferHtml: true, htmlReady: document.HtmlReady);
                 return document;
             }
-            catch { await document.DeleteAsync(); throw; }
+            catch
+            {
+                // Cleanup is secondary to the creation failure and must never
+                // replace its exception/stack with a folder deletion error.
+                try { await document.DeleteAsync(); }
+                catch (Exception) { }
+                throw;
+            }
         }
         private void Warn(string message) { Notice = message; }
         private void WriteText(string value)
@@ -177,7 +190,17 @@ namespace GmailMobile.Services
             {
                 parser = null;
                 try { writer?.Dispose(); }
-                finally { writer = null; text?.Dispose(); text = null; raw?.Dispose(); raw = null; }
+                finally
+                {
+                    writer = null;
+                    try { text?.Dispose(); }
+                    finally
+                    {
+                        text = null;
+                        try { raw?.Dispose(); }
+                        finally { raw = null; }
+                    }
+                }
             }
         }
         internal async Task<string> ReadPageAsync(long page)
@@ -233,10 +256,29 @@ namespace GmailMobile.Services
         internal async Task DeleteAsync()
         {
             if (disposed) return;
-            disposed = true;
             StopResourceWaits();
+            // A detached cache snapshot may still be reading message.eml. Drain
+            // its ticket before removing the working folder; cache failure is
+            // always best-effort and never turns into a reader/deletion failure.
+            if (cacheStore != null)
+            {
+                try { await cacheStore; }
+                catch (Exception) { }
+            }
+            Exception failure = null;
             try { CloseWriters(); }
-            finally { if (folder != null) await folder.DeleteAsync(); }
+            catch (Exception ex) { failure = ex; }
+            if (folder != null)
+            {
+                try { await folder.DeleteAsync(); }
+                catch (DirectoryNotFoundException) { }
+                catch (FileNotFoundException) { }
+                catch (Exception ex) { if (failure == null) failure = ex; }
+            }
+            if (failure != null) throw failure;
+            // A failed/locked removal stays retryable because disposed was not
+            // set. Only a completely removed folder reaches this terminal state.
+            disposed = true;
         }
     }
 }

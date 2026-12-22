@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>7.3</LangVersion>
+    <DefineConstants>RELEASECHECKS</DefineConstants>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
@@ -18,6 +19,10 @@
          catch scope or member errors in the body presenter. -->
     <Compile Include="../../src/UwpApp/Views/EmailBodyPresenter.cs" />
     <Compile Include="../../src/UwpApp/Views/EmailHtmlPresenter.cs" />
+    <Compile Include="../../src/UwpApp/Views/SafeVisualTree.cs" />
+    <!-- Compiled against the ContentDialog/ListView substitutes so the
+         one-shot pending-action contract is exercised, not just parsed. -->
+    <Compile Include="../../src/UwpApp/Views/AccountDialog.xaml.cs" />
     <Reference Include="Microsoft.CodeAnalysis">
       <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>
     </Reference>

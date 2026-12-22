@@ -47,7 +47,9 @@
   </PropertyGroup>
   <!-- Desktop-only comparison for native-loader failures. This keeps Release
        optimization/constants but uses CoreCLR, like the working Debug build.
-       Use Release|ARM for the phone package. -->
+       DEBUG retains Conditional Debug.WriteLine calls for VS Output;
+       DESKTOP_DIAGNOSTIC additionally enables the persistent startup log.
+       Optimization and CoreCLR remain unchanged. Use Release|ARM for the phone. -->
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'DesktopDiagnostic|x86' ">
     <PlatformTarget>x86</PlatformTarget>
     <DebugSymbols>true</DebugSymbols>
@@ -55,7 +57,7 @@
     <UseDotNetNativeToolchain>false</UseDotNetNativeToolchain>
     <Optimize>true</Optimize>
     <OutputPath>bin\x86\DesktopDiagnostic\</OutputPath>
-    <DefineConstants>TRACE;NETFX_CORE;WINDOWS_UWP</DefineConstants>
+    <DefineConstants>DEBUG;TRACE;NETFX_CORE;WINDOWS_UWP;DESKTOP_DIAGNOSTIC</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
@@ -119,14 +121,34 @@
     <Compile Include="Models\MailCategory.cs" />
     <Compile Include="Models\MailFolder.cs" />
     <Compile Include="Services\AuthService.cs" />
+    <Compile Include="Services\AccountStore.cs" />
+    <Compile Include="Services\BackgroundTaskAccess.cs" />
+    <Compile Include="Services\BackgroundSyncService.cs" />
+    <Compile Include="Services\ComposeDraftStore.cs" />
     <Compile Include="Services\GmailImap.cs" />
+    <Compile Include="Services\GmailIdleSession.cs" />
+    <Compile Include="Services\InboxLiveService.cs" />
+    <Compile Include="Services\SocketBrokerService.cs" />
     <Compile Include="Services\GmailSmtp.cs" />
     <Compile Include="Services\MailConnection.cs" />
     <Compile Include="Services\MailMime.cs" />
+    <Compile Include="Services\MailUpdateSettings.cs" />
+    <Compile Include="Services\PlatformDiagnostics.cs" />
+    <Compile Include="Services\MailSyncService.cs" />
+    <Compile Include="Services\MessageCacheService.cs" />
     <Compile Include="Services\MessageDocument.cs" />
     <Compile Include="Services\HtmlEmailDocument.cs" />
     <Compile Include="Views\EmailHtmlPresenter.cs" />
     <Compile Include="Services\MimeStreamReader.cs" />
+    <Compile Include="Services\PreviewCacheService.cs" />
+    <Compile Include="Services\SyncStateStore.cs" />
+    <Compile Include="Services\NotificationLaunchStore.cs" />
+    <Compile Include="Services\OutgoingAttachment.cs" />
+    <Compile Include="Services\MailNotificationService.cs" />
+    <Compile Include="Services\LiveTileService.cs" />
+    <Compile Include="Services\TileMessageStore.cs" />
+    <Compile Include="Services\MailPreviewText.cs" />
+    <Compile Include="Services\ActivationRouter.cs" />
     <Compile Include="Services\MimeTransferDecoder.cs" />
     <Compile Include="Services\BodyRecords.cs" />
     <Compile Include="Services\BodyRecordWriter.cs" />
@@ -147,6 +169,10 @@
     </Compile>
     <Compile Include="Views\MainPage.xaml.cs">
       <DependentUpon>MainPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\SafeVisualTree.cs" />
+    <Compile Include="Views\AccountDialog.xaml.cs">
+      <DependentUpon>AccountDialog.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\SignInDialog.xaml.cs">
       <DependentUpon>SignInDialog.xaml</DependentUpon>
@@ -183,6 +209,10 @@
       <SubType>Designer</SubType>
     </Page>
     <Page Include="Views\MainPage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Views\AccountDialog.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

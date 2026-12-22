@@ -3,7 +3,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:GmailMobile.Views"
-    Background="{ThemeResource AppPageBackgroundBrush}">
+    Background="{ThemeResource AppPageBackgroundBrush}"
+    LayoutUpdated="MainPage_LayoutUpdated">
 
     <Page.Resources>
         <DataTemplate x:Key="MailboxListTemplate">
@@ -13,24 +14,28 @@
                       IsItemClickEnabled="True"
                       IsSwipeEnabled="False"
                       ItemClick="EmailList_ItemClick"
+                      Loaded="MailboxList_Loaded"
+                      SizeChanged="MailboxList_SizeChanged"
+                      Unloaded="MailboxList_Unloaded"
+                      LayoutUpdated="MailboxList_LayoutUpdated"
                       Style="{StaticResource AppMessageListStyle}"
                       ItemContainerStyle="{StaticResource AppMessageListItemStyle}">
                 <ListView.Footer>
                     <Button Content="{Binding MailboxLoadMore, Source={StaticResource Strings}}"
                             Command="{Binding LoadMoreCommand}"
-                            Margin="20,12,20,20"
+                            Margin="8,12,10,20"
                             HorizontalAlignment="Stretch"
                             Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </ListView.Footer>
                 <ListView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <!-- Keep UI virtualization explicit for low-memory phones. -->
-                        <ItemsStackPanel />
+                        <ItemsStackPanel ItemsUpdatingScrollMode="KeepItemsInView" />
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
                 <ListView.ItemTemplate>
                     <DataTemplate>
-                        <Grid Padding="20,12,20,12" Background="Transparent">
+                        <Grid Padding="8,12,10,12" Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
@@ -38,7 +43,7 @@
 
                             <!-- Unread marker uses the current phone accent color. -->
                             <Border Width="3"
-                                    Margin="0,2,12,2"
+                                    Margin="0,2,6,2"
                                     Background="{ThemeResource SystemControlBackgroundAccentBrush}"
                                     CornerRadius="2"
                                     VerticalAlignment="Stretch"
@@ -91,10 +96,18 @@
             </ListView>
         </DataTemplate>
         <DataTemplate x:Key="CategoryHeaderTemplate">
-            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6" AutomationProperties.Name="{Binding Name}">
+            <!-- The underline travels with the native Pivot header during a
+                 swipe. Reserve its height even on unselected headers. -->
+            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6,0,3"
+                        AutomationProperties.Name="{Binding Name}">
                 <SymbolIcon Symbol="{Binding Symbol}" Foreground="{Binding AccentBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="{Binding Name}" FontSize="11" TextAlignment="Center" TextTrimming="CharacterEllipsis"
+                <TextBlock Text="{Binding Name}" FontSize="12" TextAlignment="Center" TextTrimming="CharacterEllipsis"
                            MaxLines="1" Margin="0,4,0,0" />
+                <Grid Height="3" Margin="0,4,0,0" IsHitTestVisible="False">
+                    <Border Width="26" HorizontalAlignment="Center" CornerRadius="1.5"
+                            Background="{ThemeResource SystemControlForegroundAccentBrush}"
+                            Visibility="{Binding IsSelected, Converter={StaticResource BooleanVisibilityConverter}}" />
+                </Grid>
             </StackPanel>
         </DataTemplate>
     </Page.Resources>
@@ -123,11 +136,15 @@
                                   Margin="10,4,0,0"
                                   Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </StackPanel>
-                <TextBlock Text="{Binding AccountSubtitle}"
+                <!-- Read-only identity line: full account management lives in
+                     the bottom Account button's dialog, never in the header. -->
+                <TextBlock Margin="0,1,0,0"
+                           Text="{Binding HeaderSubtitle}"
                            Style="{StaticResource AppSecondaryTextStyle}"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.Name="{Binding AccountSubtitle}"
-                           Margin="0,1,0,0" />
+                           AutomationProperties.Name="{Binding HeaderSubtitle}"
+                           AutomationProperties.LiveSetting="Polite" />
+
             </StackPanel>
 
             <ComboBox x:Name="FolderPicker"
@@ -190,6 +207,7 @@
                    HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
                    ItemTemplate="{StaticResource MailboxListTemplate}"
                    SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
+                   SelectionChanged="MailboxPivot_SelectionChanged"
                    Padding="0" Margin="0"
                    Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
                 <Pivot.ItemContainerStyle>
@@ -213,6 +231,37 @@
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />
 
+            <Button x:Name="ReturnToTopButton" Visibility="Collapsed" Width="44" Height="44" Padding="0"
+                    Margin="0,0,16,16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Background="{ThemeResource AppPageBackgroundBrush}"
+                    Foreground="{ThemeResource AppPrimaryTextBrush}"
+                    AutomationProperties.Name="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    ToolTipService.ToolTip="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                    Click="ReturnToTop_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="TopButtonBorder" CornerRadius="22" Background="{TemplateBinding Background}"
+                                BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.85" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.65" /></VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.4" /></VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Button.Template>
+                <SymbolIcon Symbol="Up" />
+            </Button>
             <StackPanel HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         MaxWidth="300"
@@ -246,9 +295,12 @@
             <AppBarButton Icon="Setting"
                           Label="{Binding Settings, Source={StaticResource Strings}}"
                           Click="SettingsButton_Click" />
+            <!-- One account entry point: opens the management dialog when
+                 signed in, the normal sign-in flow when signed out. The short
+                 localized label keeps a long address from reflowing the bar. -->
             <AppBarButton Icon="Contact"
-                          Label="{Binding SignInOutText}"
-                          Command="{Binding SignInOutCommand}" />
+                          Label="{Binding AccountButtonText}"
+                          Command="{Binding AccountCommand}" />
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

@@ -113,12 +113,12 @@ extern "C" __declspec(dllexport) int MessageComposer_Send(const char* to, const 
     if (outError) *outError = nullptr;
     if (!to || !subject || !body) { SetError(outError, "Invalid argument (null)."); return -1; }
 
-    // Copy the token under the AuthModule mutex (no dangling g_token.c_str()).
-    int needed = AuthModule_GetTokenCopy(NULL, 0);
-    if (needed <= 0) { SetError(outError, "Not authenticated."); return -2; }
-    std::vector<char> tokenBuf(static_cast<size_t>(needed));
-    AuthModule_GetTokenCopy(tokenBuf.data(), needed);
-    std::string token(tokenBuf.data());
+    // Allocation and copying are atomic under the AuthModule mutex, avoiding
+    // a rotation/removal race between separate sizing and copy calls.
+    const char* rawToken = AuthModule_GetToken();
+    if (!rawToken) { SetError(outError, "Not authenticated."); return -2; }
+    std::string token(rawToken);
+    CoTaskMemFree(reinterpret_cast<void*>(const_cast<char*>(rawToken)));
 
     std::string cleanTo = StripCrlf(to);
     std::string cleanSubject = StripCrlf(subject);

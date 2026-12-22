@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using GmailMobile.Models;
@@ -19,6 +20,41 @@ namespace GmailMobile.Services
         internal Email[] Emails = new Email[0];
         internal string NextCursor;
         internal bool HasMore;
+        // EXAMINE returns this even when the folder/category has no messages.
+        internal string UidValidity;
+    }
+
+    /// <summary>
+    /// One bounded INBOX synchronization snapshot: the STATUS values plus, on
+    /// an incremental run only, up to 25 newest new-message previews. Emails
+    /// keep Gmail's ascending UID order and the usual folder:UIDVALIDITY:UID
+    /// identity.
+    /// </summary>
+    internal sealed class InboxSyncSnapshot
+    {
+        internal string UidValidity;
+        internal long UidNext;
+        internal int UnreadCount;
+        internal Email[] NewMessages = new Email[0];
+        // Total new UIDs seen after the high-water mark. It can exceed
+        // NewMessages.Length because only the newest 25 previews are fetched.
+        internal int NewMessageCount;
+        internal long HighestFetchedUid;
+        // True for a first run, UIDVALIDITY change, or an invalid persisted
+        // high-water cursor at/above UIDNEXT. Consumers must reset with us.
+        internal bool IsBaseline;
+    }
+
+    internal sealed class MailboxUidValidityChangedException : IOException
+    {
+        internal MailboxUidValidityChangedException(string folder, string uidValidity)
+            : base("The mailbox changed. Refresh the mailbox.")
+        {
+            Folder = folder;
+            UidValidity = uidValidity;
+        }
+        internal string Folder { get; }
+        internal string UidValidity { get; }
     }
 
     internal sealed class GmailImap : IDisposable
@@ -59,7 +95,7 @@ namespace GmailMobile.Services
                 {
                     if (line.StartsWith(tag + " OK", StringComparison.OrdinalIgnoreCase)) return;
                     if (command.StartsWith("LOGIN ", StringComparison.Ordinal) &&
-                        line.IndexOf(" NO ", StringComparison.OrdinalIgnoreCase) >= 0)
+                        IsCredentialRejection(line, tag))
                         throw new MailLoginException();
                     throw new IOException("Gmail refused " + command.Split(' ')[0] + ". Check the mailbox and try again.");
                 }
@@ -69,20 +105,133 @@ namespace GmailMobile.Services
                 var size = Regex.Match(line, @"\{(\d+)\}$");
                 if (size.Success)
                 {
-                    literal = await wire.ReadAsync(int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture));
+                    if (!int.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int literalSize) ||
+                        literalSize < 0 || literalSize > MaxMessageBytes)
+                        throw new IOException("Gmail response literal too large.");
+                    literal = await wire.ReadAsync(literalSize);
                     line += await wire.LineAsync();
                 }
                 receive?.Invoke(line, literal);
             }
         }
 
-        private async Task OpenAsync(MailAccount account, string folder, bool moving, bool writable = false)
+        // Parses SEARCH as bounded chunks instead of retaining the complete
+        // server line. UID state crosses chunk boundaries; all other response
+        // lines retain the ordinary 64 KiB protocol limit.
+        private sealed class SearchResponse
+        {
+            private readonly StringBuilder line = new StringBuilder();
+            private readonly Action<long> found;
+            private bool decided, search, digits;
+            private long uid;
+
+            internal SearchResponse(Action<long> found) { this.found = found; }
+
+            internal void Write(string chunk)
+            {
+                if (!decided)
+                {
+                    line.Append(chunk);
+                    if (line.Length < 8) return;
+                    decided = true;
+                    search = line.ToString(0, 8).Equals("* SEARCH", StringComparison.OrdinalIgnoreCase);
+                    if (search)
+                    {
+                        string initial = line.ToString();
+                        line.Clear();
+                        Parse(initial, 8);
+                    }
+                    return;
+                }
+                if (search) { Parse(chunk, 0); return; }
+                if (line.Length + chunk.Length > 65536)
+                    throw new IOException("Gmail response line too long.");
+                line.Append(chunk);
+            }
+
+            private void Parse(string chunk, int start)
+            {
+                for (int i = start; i < chunk.Length; i++)
+                {
+                    char c = chunk[i];
+                    if (c >= '0' && c <= '9')
+                    {
+                        if (uid > (uint.MaxValue - (c - '0')) / 10L)
+                            throw new IOException("Invalid Gmail message ID.");
+                        uid = uid * 10 + (c - '0');
+                        digits = true;
+                    }
+                    else if (digits) Emit();
+                }
+            }
+
+            private void Emit()
+            {
+                if (uid > 0) found(uid);
+                uid = 0;
+                digits = false;
+            }
+
+            internal bool Finish(out string text)
+            {
+                if (!decided) { decided = true; search = false; }
+                if (search)
+                {
+                    if (digits) Emit();
+                    text = null;
+                    return true;
+                }
+                text = line.ToString().TrimEnd('\r');
+                return false;
+            }
+        }
+
+        private async Task SearchCommandAsync(string command, Action<long> found)
+        {
+            string tag = "A" + (++sequence).ToString(CultureInfo.InvariantCulture);
+            await wire.WriteAsync(tag + " " + command);
+            while (true)
+            {
+                var response = new SearchResponse(found);
+                await wire.StreamLineAsync(response.Write);
+                if (response.Finish(out string line)) continue;
+                if (line.StartsWith(tag + " ", StringComparison.Ordinal))
+                {
+                    if (line.StartsWith(tag + " OK", StringComparison.OrdinalIgnoreCase)) return;
+                    throw new IOException("Gmail refused SEARCH. Check the mailbox and try again.");
+                }
+                if (!line.StartsWith("* ") || line.StartsWith("* BYE", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Gmail ended the IMAP session.");
+            }
+        }
+
+        // Login only. STATUS and other mailbox metadata commands run in the
+        // authenticated (not yet selected) state; SELECT/EXAMINE callers use
+        // this before opening a folder.
+        // A tagged NO can also mean throttling, a temporary outage or too
+        // many concurrent sessions. Only an explicit auth failure invalidates
+        // stored credentials on an unattended connection.
+        internal static bool IsCredentialRejection(string response, string tag) =>
+            response.StartsWith(tag + " NO [AUTHENTICATIONFAILED]", StringComparison.OrdinalIgnoreCase);
+
+        internal static void ValidateCredentials(MailAccount account)
+        {
+            if (account == null || !MailConnection.IsAddress(account.Address) ||
+                !Regex.IsMatch(account.Password, @"\A[a-zA-Z0-9]{16}\z"))
+                throw new MailLoginException();
+        }
+
+        private async Task ConnectAsync(MailAccount account)
         {
             await wire.ConnectAsync(false);
             if (!(await wire.LineAsync()).StartsWith("* OK")) throw new IOException("Gmail IMAP unavailable.");
-            if (!MailConnection.IsAddress(account.Address) || !Regex.IsMatch(account.Password, @"\A[a-zA-Z0-9]{16}\z"))
-                throw new MailLoginException();
+            ValidateCredentials(account);
             await CommandAsync("LOGIN \"" + account.Address + "\" \"" + account.Password + "\"");
+        }
+
+        private async Task OpenAsync(MailAccount account, string folder, bool moving, bool writable = false, string destination = "TRASH")
+        {
+            await ConnectAsync(account);
             if (moving || folder != "INBOX")
             {
                 if (moving)
@@ -109,12 +258,12 @@ namespace GmailMobile.Services
                     foreach (string attr in list.Groups[1].Value.Split(' '))
                     {
                         string key = attr.TrimStart('\\').ToUpperInvariant();
-                        if (key == "TRASH" || key == "SENT" || key == "DRAFTS")
-                            folders[key] = mailbox;
+                        if (key == "TRASH" || key == "SENT" || key == "DRAFTS" || key == "JUNK" || key == "SPAM")
+                            folders[key == "JUNK" ? "SPAM" : key] = mailbox;
                     }
                 });
             }
-            if (!folders.ContainsKey(folder) || (moving && !folders.ContainsKey("TRASH")))
+            if (!folders.ContainsKey(folder) || (moving && !folders.ContainsKey(destination)))
                 throw new IOException("Gmail did not list this folder. Check Show in IMAP in Gmail settings.");
             await CommandAsync(((moving || writable) ? "SELECT " : "EXAMINE ") + folders[folder], (line, data) =>
             {
@@ -138,33 +287,11 @@ namespace GmailMobile.Services
                 // large inbox does not allocate a huge array on the phone.
                 var newest = new Queue<long>();
                 var wanted = Math.Max(1, Math.Min(25, limit));
-                await CommandAsync("UID SEARCH X-GM-RAW \"" + CategoryQuery(category) + "\"", (line, data) =>
+                await SearchCommandAsync("UID SEARCH X-GM-RAW \"" + CategoryQuery(category) + "\"", uid =>
                 {
-                    if (data != null || !line.StartsWith("* SEARCH", StringComparison.OrdinalIgnoreCase)) return;
-                    long uid = 0;
-                    bool digits = false;
-                    for (int i = 7; i < line.Length; i++)
-                    {
-                        char current = line[i];
-                        if (current >= '0' && current <= '9')
-                        {
-                            uid = uid * 10 + (current - '0');
-                            digits = true;
-                        }
-                        else if (digits)
-                        {
-                            newest.Enqueue(uid);
-                            if (newest.Count > wanted) newest.Dequeue();
-                            uid = 0;
-                            digits = false;
-                        }
-                    }
-                    if (digits)
-                    {
-                        newest.Enqueue(uid);
-                        if (newest.Count > wanted) newest.Dequeue();
-                    }
-                }, 1048576);
+                    newest.Enqueue(uid);
+                    if (newest.Count > wanted) newest.Dequeue();
+                });
                 if (newest.Count == 0) return new Email[0];
 
                 return await FetchMessagesAsync(folder,
@@ -182,12 +309,15 @@ namespace GmailMobile.Services
             string category, string beforeId, int pageSize = 25)
         {
             await OpenAsync(account, folder, false);
-            var result = new MailboxPage();
+            var result = new MailboxPage { UidValidity = validity };
             long before = long.MaxValue;
             if (!string.IsNullOrEmpty(beforeId))
             {
                 if (!beforeId.StartsWith(folder + ":", StringComparison.Ordinal))
                     throw new IOException("The mailbox changed. Refresh the mailbox.");
+                var cursorParts = beforeId.Split(':');
+                if (cursorParts.Length == 3 && cursorParts[1] != validity)
+                    throw new MailboxUidValidityChangedException(folder, validity);
                 before = long.Parse(CheckId(beforeId), CultureInfo.InvariantCulture);
             }
             if (count == 0 || before <= 1) return result;
@@ -196,30 +326,13 @@ namespace GmailMobile.Services
             string criteria = before == long.MaxValue ? "ALL" :
                 "UID 1:" + (before - 1).ToString(CultureInfo.InvariantCulture);
             if (!string.IsNullOrEmpty(category)) criteria += " X-GM-RAW \"" + CategoryQuery(category) + "\"";
-            await CommandAsync("UID SEARCH " + criteria, (line, data) =>
+            // Keep only one page plus a lookahead UID, including if a server
+            // returns UIDs out of order. The response itself is streamed.
+            await SearchCommandAsync("UID SEARCH " + criteria, uid =>
             {
-                if (data != null || !line.StartsWith("* SEARCH", StringComparison.OrdinalIgnoreCase)) return;
-                long uid = 0;
-                bool digits = false;
-                // Keep only one page plus a lookahead UID, including if a server
-                // returns UIDs out of order. No Split/array of the whole mailbox.
-                for (int i = 8; i <= line.Length; i++)
-                {
-                    char c = i < line.Length ? line[i] : ' ';
-                    if (c >= '0' && c <= '9')
-                    {
-                        if (uid > (uint.MaxValue - (c - '0')) / 10L)
-                            throw new IOException("Invalid Gmail message ID.");
-                        uid = uid * 10 + (c - '0'); digits = true;
-                    }
-                    else if (digits)
-                    {
-                        if (uid > 0 && uid < before) newest.Add(uid);
-                        if (newest.Count > wanted + 1) newest.Remove(newest.Min);
-                        uid = 0; digits = false;
-                    }
-                }
-            }, 1048576);
+                if (uid < before) newest.Add(uid);
+                if (newest.Count > wanted + 1) newest.Remove(newest.Min);
+            });
             result.HasMore = newest.Count > wanted;
             if (result.HasMore) newest.Remove(newest.Min);
             if (newest.Count == 0) return result;
@@ -229,6 +342,103 @@ namespace GmailMobile.Services
             // between SEARCH and FETCH. Full bodies remain in the disk-backed reader.
             foreach (var email in result.Emails) email.Body = email.Snippet;
             return result;
+        }
+
+        // One bounded round trip per account: EXAMINE INBOX, explicit STATUS for
+        // unread/UIDNEXT/UIDVALIDITY, then (only for a trusted incremental run)
+        // SEARCH for UIDs after the high-water mark and FETCH the newest 25
+        // previews. A first run or a UIDVALIDITY change returns status only, so
+        // historical mail is never reported as new.
+        internal async Task<InboxSyncSnapshot> SyncInboxAsync(MailAccount account,
+            string expectedUidValidity, long afterUid, int limit = 25)
+        {
+            await OpenAsync(account, "INBOX", false);
+            var snapshot = new InboxSyncSnapshot { UidValidity = validity };
+            await CommandAsync("STATUS \"INBOX\" (UNSEEN UIDNEXT UIDVALIDITY)", (line, data) =>
+            {
+                if (data != null || !line.StartsWith("* STATUS", StringComparison.OrdinalIgnoreCase)) return;
+                var unseen = Regex.Match(line, @"\bUNSEEN\s+(\d+)", RegexOptions.IgnoreCase);
+                if (unseen.Success)
+                    snapshot.UnreadCount = (int)Math.Min(int.MaxValue,
+                        long.Parse(unseen.Groups[1].Value, CultureInfo.InvariantCulture));
+                var uidNext = Regex.Match(line, @"\bUIDNEXT\s+(\d+)", RegexOptions.IgnoreCase);
+                if (uidNext.Success)
+                    snapshot.UidNext = long.Parse(uidNext.Groups[1].Value, CultureInfo.InvariantCulture);
+                var uidValidity = Regex.Match(line, @"\bUIDVALIDITY\s+(\d+)", RegexOptions.IgnoreCase);
+                if (uidValidity.Success) snapshot.UidValidity = uidValidity.Groups[1].Value;
+            });
+            if (string.IsNullOrEmpty(snapshot.UidValidity))
+                throw new IOException("Gmail did not identify the mailbox.");
+            // Preview IDs use the STATUS validity, which is authoritative even if
+            // the mailbox was recreated between EXAMINE and STATUS.
+            validity = snapshot.UidValidity;
+
+            bool baseline = string.IsNullOrEmpty(expectedUidValidity) ||
+                !string.Equals(expectedUidValidity, snapshot.UidValidity, StringComparison.Ordinal);
+            
+            // Force baseline if stored high-water mark exceeds or equals UIDNEXT (possible
+            // after mailbox reset, UID wrap, or clock skew). This prevents missing new
+            // messages when the server's UIDNEXT is not monotonically increasing.
+            if (!baseline && snapshot.UidNext > 0 && afterUid >= snapshot.UidNext)
+            {
+                baseline = true;
+            }
+            
+            if (baseline)
+            {
+                snapshot.IsBaseline = true;
+                return snapshot;
+            }
+
+            int wanted = Math.Max(1, Math.Min(25, limit));
+            long first = afterUid > 0 ? afterUid + 1 : 1;
+            var newest = new SortedSet<long>();
+            int seen = 0;
+            // Keep only the newest page worth of UIDs while streaming a long
+            // absence; the full SEARCH line is never allocated on the phone.
+            await SearchCommandAsync("UID SEARCH UID " + first.ToString(CultureInfo.InvariantCulture) + ":*", uid =>
+            {
+                if (uid <= afterUid) return;
+                if (seen < int.MaxValue) seen++;
+                newest.Add(uid);
+                if (newest.Count > wanted) newest.Remove(newest.Min);
+            });
+            snapshot.NewMessageCount = seen;
+            if (newest.Count == 0) return snapshot;
+
+            var fetched = await FetchSyncHeadersAsync("INBOX", string.Join(",", newest));
+            // FetchSyncHeadersAsync sorts newest first for the mailbox; a sync
+            // result keeps Gmail's ascending UID order instead.
+            Array.Reverse(fetched);
+            snapshot.NewMessages = fetched;
+            if (fetched.Length > 0)
+                snapshot.HighestFetchedUid = Uid(fetched[fetched.Length - 1].Id);
+            return snapshot;
+        }
+
+        // Incremental notification sync only needs enough to identify a message
+        // and render its tile preview. Fetch at most 8 KiB per arrival, never
+        // a full body or attachments; the reader downloads those on demand.
+        private async Task<Email[]> FetchSyncHeadersAsync(string folder, string uids)
+        {
+            var messages = new List<Email>();
+            await CommandAsync("UID FETCH " + uids +
+                " (UID FLAGS BODY.PEEK[]<0.8192>)", (line, data) =>
+            {
+                if (data == null) return;
+                var uid = Regex.Match(line, @"\bUID (\d+)");
+                if (!uid.Success) throw new IOException("Missing Gmail message ID.");
+                var email = MailMime.Parse(data);
+                email.Id = folder + ":" + validity + ":" + uid.Groups[1].Value;
+                email.IsRead = line.IndexOf(@"\Seen", StringComparison.OrdinalIgnoreCase) >= 0;
+                email.IsInTrash = folder == "TRASH";
+                if (string.IsNullOrWhiteSpace(email.Body)) email.Snippet = string.Empty;
+                email.Body = string.Empty;
+                email.IsPartial = false;
+                messages.Add(email);
+            });
+            messages.Sort((a, b) => Uid(b.Id).CompareTo(Uid(a.Id)));
+            return messages.ToArray();
         }
 
         private async Task<Email[]> FetchMessagesAsync(string folder, string command, int maxBytes)
@@ -329,16 +539,20 @@ namespace GmailMobile.Services
             return parts[2];
         }
 
-        internal async Task TrashAsync(MailAccount account, string id)
+        internal Task TrashAsync(MailAccount account, string id) => MoveAsync(account, id, "TRASH");
+
+        internal Task SpamAsync(MailAccount account, string id) => MoveAsync(account, id, "SPAM");
+
+        private async Task MoveAsync(MailAccount account, string id, string destination)
         {
             string folder = id.Split(':')[0];
-            if (folder == "TRASH") throw new InvalidOperationException("Already in Trash.");
-            await OpenAsync(account, folder, true);
+            if (folder == destination) throw new InvalidOperationException("Already in destination folder.");
+            await OpenAsync(account, folder, true, destination: destination);
             string uid = CheckId(id);
             if (canMove)
-                await CommandAsync("UID MOVE " + uid + " " + folders["TRASH"]);
+                await CommandAsync("UID MOVE " + uid + " " + folders[destination]);
             else
-                await CommandAsync("UID STORE " + uid + " +X-GM-LABELS (" + folders["TRASH"] + ")");
+                await CommandAsync("UID STORE " + uid + " +X-GM-LABELS (" + folders[destination] + ")");
         }
 
         public void Dispose() => wire.Dispose();

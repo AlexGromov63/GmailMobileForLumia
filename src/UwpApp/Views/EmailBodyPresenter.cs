@@ -233,8 +233,20 @@ namespace GmailMobile.Views
 
         private static Brush Brush(string key)
         {
-            object value = Application.Current.Resources[key];
-            return value as Brush ?? new SolidColorBrush(Windows.UI.Colors.Gray);
+            var resources = Application.Current?.Resources;
+            // A missing theme/app entry must not throw from native IMap.Lookup.
+            // Keep the normal app/theme lookup when the requested brush exists.
+            try
+            {
+                if (resources != null && resources.ContainsKey(key))
+                {
+                    var brush = resources[key] as Brush;
+                    if (brush != null) return brush;
+                }
+            }
+            catch (System.Runtime.InteropServices.COMException) { }
+            catch (System.Collections.Generic.KeyNotFoundException) { }
+            return new SolidColorBrush(Windows.UI.Colors.Gray);
         }
 
         private static async System.Threading.Tasks.Task OpenLink(Uri target)
