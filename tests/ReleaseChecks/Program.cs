@@ -8886,6 +8886,7 @@ internal static class Program
         foreach (string invalid in new[] { json.Replace("Release", "../other"), json.Replace("uploaded", "new"),
             json.Replace("draft\":false", "draft\":true"), json.Replace("prerelease\":false", "prerelease\":true"),
             json.Replace(Asset(bundle), ""), json.Replace("_arm.", "_x86."), json.Replace("1.2.0.0", "1.2.0"),
+            json.Replace("GmailMobile_", "GmailMobilePreview_"),
             json.Replace("1.2.0.0", "1.65536.0.0"), json.Replace(bundle, bundle + ".zip") })
             Assert(Parse(invalid) == null, "Invalid bundle offered: " + invalid);
 

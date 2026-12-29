@@ -115,6 +115,14 @@ If a newer ARM bundle is available, tap **Download for Lumia** and open the down
 
 For maintainers, publish the signed ARM bundle as a stable GitHub release marked latest. Use a simple tag like `v1.2.0.0` and the actual package version in the filename, e.g. `GmailMobile_1.2.0.0_arm.appxbundle`. The checker compares all four numbers in the filename with the installed package version. Keep the package identity and publisher unchanged.
 
+## Test a pull request on a Lumia
+
+After the portable checks pass on a PR to `main`, the Windows job builds **Gmail Mobile Preview** in Release ARM mode. Open the PR's **Checks** tab, follow the link to the GitHub Actions run, and download the **GmailMobile-PR-…-ARM** artifact from the run summary within 14 days.
+
+Extract the archive. Only test code and certificates from a PR you trust. Use a test phone and account. Install the included public test certificate, then any required ARM dependencies, then the preview `.appxbundle`. The preview has a separate app identity and local data. Each build uses a fresh test certificate and keeps the source version, so replacing an older preview may require uninstalling that preview and trusting the new certificate.
+
+The PR job builds a temporary copy with the hosted runner's Windows SDK 19041 and keeps the minimum OS at 15063. It uses no release signing key, creates no GitHub release and leaves the VS 2017 project on SDK 16299. To publish a stable update, build with the production identity and signing certificate using the steps below.
+
 ## Build and install
 
 1. On Windows, open `src\UwpApp\GmailMobile.csproj` in VS 2017, restore packages, and select **Release | ARM**.

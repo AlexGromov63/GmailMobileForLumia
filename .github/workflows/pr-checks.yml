@@ -30,3 +30,28 @@ jobs:
         run: dotnet test tests/GmailMobile.Tests/GmailMobile.Tests.csproj --configuration Release
       - name: Check mail delivery, updates, UI and package metadata
         run: dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj --configuration Release
+
+  preview:
+    name: Package Lumia preview (Release ARM)
+    needs: portable
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          vs-version: '[17.0,18.0)'
+          msbuild-architecture: x86
+      - name: Build and validate the test-signed ARM bundle
+        shell: powershell
+        run: .\scripts\Build-PrPreview.ps1
+      - name: Upload Lumia preview and public test certificate
+        uses: actions/upload-artifact@v7
+        with:
+          name: GmailMobile-PR-${{ github.event.pull_request.number }}-ARM-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumia-preview
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

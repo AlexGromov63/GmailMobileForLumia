@@ -4,7 +4,10 @@ param(
     # Omit for first-time sideload setup; pass a thumbprint to pin later builds.
     [ValidatePattern('^[A-Fa-f0-9 ]{40,}$')]
     [string]$CertificateThumbprint,
-    [string]$MSBuildPath = 'msbuild.exe'
+    [string]$MSBuildPath = 'msbuild.exe',
+    # Hosted runners have newer SDKs. Local VS 2017 builds keep the project default.
+    [ValidatePattern('^10\.0\.[0-9]+\.0$')]
+    [string]$TargetPlatformVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,6 +119,9 @@ $properties = @(
     '/p:PackageCertificateKeyFile=',
     "/p:PackageCertificateThumbprint=$($certificate.Thumbprint)"
 )
+if ($TargetPlatformVersion) {
+    $properties += "/p:TargetPlatformVersion=$TargetPlatformVersion"
+}
 # Separate restore/build invocations also work with the VS 2017 MSBuild toolset.
 & $msbuild.Source $project '/t:Restore' @properties
 if ($LASTEXITCODE -ne 0) { throw "Package restore failed (exit $LASTEXITCODE)." }
