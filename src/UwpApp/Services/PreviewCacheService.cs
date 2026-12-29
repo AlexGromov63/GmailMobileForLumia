@@ -158,8 +158,8 @@ namespace GmailMobile.Services
                 From = From ?? string.Empty,
                 To = To ?? string.Empty,
                 Subject = Subject ?? string.Empty,
-                Snippet = Snippet ?? string.Empty,
-                Body = Body ?? string.Empty,
+                Snippet = MailPreviewText.Readable(Snippet),
+                Body = MailPreviewText.Readable(Body),
                 Timestamp = new DateTime(TimestampTicks, (DateTimeKind)TimestampKind),
                 IsPartial = IsPartial,
                 IsInTrash = IsInTrash,
@@ -317,13 +317,10 @@ namespace GmailMobile.Services
             try
             {
                 var folder = ApplicationData.Current.LocalCacheFolder;
-                StorageFile file;
-                try { file = await folder.GetFileAsync(path.FileName).AsTask().ConfigureAwait(false); }
-                catch (FileNotFoundException)
-                {
-                    // Clean miss: no file exists, so there is nothing to retry.
-                    return new PreviewCacheRead(PreviewCacheLoadStatus.Missing, null);
-                }
+                // Empty categories are normal on first launch. Look up the
+                // optional preview without throwing for each missing file.
+                var file = await folder.TryGetItemAsync(path.FileName).AsTask().ConfigureAwait(false) as StorageFile;
+                if (file == null) return new PreviewCacheRead(PreviewCacheLoadStatus.Missing, null);
 
                 byte[] json;
                 try

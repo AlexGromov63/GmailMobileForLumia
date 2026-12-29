@@ -15,6 +15,8 @@ namespace GmailMobile.ViewModels
     public class ComposeEmailViewModel : INotifyPropertyChanged
     {
         private readonly MailAccount _composeAccount = AuthService.Current;
+        public string FromAddress => _composeAccount?.Address ?? string.Empty;
+        internal bool IsCurrentAccount => _composeAccount != null && ReferenceEquals(_composeAccount, AuthService.Current);
         private string _to = string.Empty;
         public string To
         {
@@ -63,6 +65,18 @@ namespace GmailMobile.ViewModels
         public ObservableCollection<OutgoingAttachment> Attachments { get; } =
             new ObservableCollection<OutgoingAttachment>();
         public bool HasAttachments => Attachments.Count > 0;
+        public string AttachmentSummary
+        {
+            get
+            {
+                long bytes = 0;
+                foreach (var file in Attachments) bytes += file.Size;
+                var strings = AppStrings.Current;
+                return string.Format(strings.Culture, strings.ComposeFiles, Attachments.Count, MaxAttachments,
+                    bytes / (1024d * 1024d));
+            }
+        }
+
         private OutgoingAttachment _selectedAttachment;
         public OutgoingAttachment SelectedAttachment
         {
@@ -111,19 +125,30 @@ namespace GmailMobile.ViewModels
 
         public ComposeEmailViewModel()
         {
+            Attachments.CollectionChanged += (sender, args) =>
+            {
+                OnPropertyChanged(nameof(HasAttachments));
+                OnPropertyChanged(nameof(AttachmentSummary));
+            };
             SendCommand = new RelayCommand(async () => await SendAsync(),
                 () => IsReady && !IsSending && !string.IsNullOrWhiteSpace(To) && !string.IsNullOrWhiteSpace(Subject));
             RemoveAttachmentCommand = new RelayCommand(() =>
             {
                 if (SelectedAttachment == null || !Attachments.Remove(SelectedAttachment)) return;
-                SelectedAttachment = null;
-                OnPropertyChanged(nameof(HasAttachments));
+                SelectedAttachment = Attachments.Count == 0 ? null : Attachments[Attachments.Count - 1];
             }, () => IsReady && !IsSending && SelectedAttachment != null);
         }
 
         public async Task<bool> AddAttachmentsAsync(IEnumerable<StorageFile> files)
         {
             if (!IsReady || IsSending || files == null) return false;
+            IsReady = false;
+            try { return await ReadAttachmentsAsync(files); }
+            finally { IsReady = true; }
+        }
+
+        private async Task<bool> ReadAttachmentsAsync(IEnumerable<StorageFile> files)
+        {
             LastError = null;
             var selected = new List<StorageFile>(files);
             if (selected.Count == 0) return true;
@@ -158,7 +183,6 @@ namespace GmailMobile.ViewModels
             if (IsSending) return false;
             foreach (var attachment in loaded) Attachments.Add(attachment);
             if (Attachments.Count > 0) SelectedAttachment = Attachments[Attachments.Count - 1];
-            OnPropertyChanged(nameof(HasAttachments));
             return true;
         }
 

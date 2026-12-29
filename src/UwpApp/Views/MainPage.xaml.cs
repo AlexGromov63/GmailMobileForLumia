@@ -8,6 +8,9 @@ using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Data;
+using Windows.UI.Xaml.Media.Animation;
+using Windows.UI.Xaml.Automation;
 using Windows.UI.Xaml.Navigation;
 using GmailMobile.Models;
 using GmailMobile.Services;
@@ -51,6 +54,8 @@ namespace GmailMobile.Views
             NavigationCacheMode = NavigationCacheMode.Required;
             Debug.WriteLine("GmailMobile startup: constructing mailbox view model");
             _vm = new MainPageViewModel();
+            _searchTimer.Tick += (s, args) => UpdateSearch();
+            BuildCategoryStrip();
             this.DataContext = _vm;
             _vm.PropertyChanged += MainPageViewModel_PropertyChanged;
             _vm.NewestRowInsertedAtTop += OnNewestRowInsertedAtTop;
@@ -64,6 +69,18 @@ namespace GmailMobile.Views
 
         private void MainPageViewModel_PropertyChanged(object sender, PropertyChangedEventArgs e)
         {
+            if (_searchAccount != null)
+            {
+                if (!ReferenceEquals(AuthService.Current, _searchAccount) ||
+                    e.PropertyName == nameof(MainPageViewModel.SelectedFolder)) CloseSearch();
+                else if (e.PropertyName == nameof(MainPageViewModel.Emails) ||
+                         (e.PropertyName == nameof(MainPageViewModel.IsLoading) && !_vm.IsLoading))
+                    QueueSearch();
+            }
+            if (e.PropertyName == nameof(MainPageViewModel.SelectedCategory))
+                PositionIndicator(true);
+            else if (e.PropertyName == nameof(MainPageViewModel.ShowCategories))
+                PositionIndicator(false);
             if (e.PropertyName != nameof(MainPageViewModel.ScrollContextVersion)) return;
             _folderPosition.ResetScrollPosition();
             foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
@@ -76,6 +93,7 @@ namespace GmailMobile.Views
             foreach (var state in _listStates.Values.ToArray()) PrepareRestore(state);
             _isMailboxVisible = true;
             _vm.Activate(); // subscribes to changes and refreshes stale data
+            UpdateSearch();
             if (e.NavigationMode == NavigationMode.Back &&
                 _readerBookmark?.TryRestore(CurrentPosition, _vm.ScrollContextVersion) == true)
             {
@@ -93,6 +111,8 @@ namespace GmailMobile.Views
                 PrepareRestore(state);
             }
             _isMailboxVisible = false;
+            _searchTimer.Stop();
+            PositionIndicator(false);
             base.OnNavigatedFrom(e);
             _vm.Deactivate(); // unsubscribes events and stops prefetch (no leaks)
         }
@@ -116,6 +136,7 @@ namespace GmailMobile.Views
                 if (current == null || !string.Equals(current.Key,
                     Services.AccountStore.NormalizeKey(accountKey), StringComparison.Ordinal)) return false;
             }
+            CloseSearch();
             foreach (var folder in _vm.Folders)
                 if (string.Equals(folder.Id, "INBOX", StringComparison.Ordinal))
                 {
@@ -131,10 +152,82 @@ namespace GmailMobile.Views
         // UI-thread entry point for a later IDLE/socket notification agent.
         internal void NotifyInboxChanged() => _vm.MarkInboxCategoriesDirty();
 
+        internal void RecordReaderChange(EmailChangeEventArgs args) => _vm.RecordReaderChange(args);
+
         internal Task FlushPreviewCacheAsync()
         {
             foreach (var state in _listStates.Values.ToArray()) SaveCategoryPosition(state);
             return _vm.FlushPreviewCacheAsync();
+        }
+
+        private Storyboard _indicatorMotion;
+
+        private void BuildCategoryStrip()
+        {
+            foreach (var category in _vm.Categories)
+            {
+                var button = new Button { Content = category, Style = (Style)Resources["CategoryButton"] };
+                button.SetBinding(AutomationProperties.NameProperty,
+                    new Binding { Source = category, Path = new PropertyPath(nameof(MailCategory.Name)) });
+                button.Click += CategoryButton_Click;
+                Grid.SetColumn(button, CategoryButtons.ColumnDefinitions.Count);
+                CategoryButtons.ColumnDefinitions.Add(new ColumnDefinition
+                    { Width = new GridLength(1, GridUnitType.Star) });
+                CategoryButtons.Children.Add(button);
+            }
+        }
+
+        private void CategoryButton_Click(object sender, RoutedEventArgs e)
+        {
+            var category = ((Button)sender).Content as MailCategory;
+            if (category != null && _vm.ShowCategories) _vm.SelectedCategory = category;
+        }
+
+        private void CategoryStrip_Loaded(object sender, RoutedEventArgs e) => PositionIndicator(false);
+
+        private void CategoryStrip_SizeChanged(object sender, SizeChangedEventArgs e) => PositionIndicator(false);
+
+        private void PositionIndicator(bool animate)
+        {
+            if (_vm == null || IndicatorTranslation == null) return;
+            // Read the animated position before cancelling an interrupted slide.
+            double from = IndicatorTranslation.X;
+            try { _indicatorMotion?.Stop(); }
+            catch (COMException) { /* The old page may already be detached. */ }
+            _indicatorMotion = null;
+            int index = _vm.Categories.IndexOf(_vm.SelectedCategory);
+            if (index < 0 || CategoryStrip.ActualWidth <= 0) return;
+            double target = MailCategory.IndicatorLeft(CategoryStrip.ActualWidth,
+                CategoryIndicator.Width, index, _vm.Categories.Count);
+            // Commit the final position first. No completion callback can race
+            // a later tap, a wrap, a size change or a cached-page restore.
+            IndicatorTranslation.X = target;
+            for (int i = 0; i < CategoryButtons.Children.Count; i++)
+                CategoryButtons.Children[i].Opacity = i == index ? 1 : 0.74;
+            if (!animate || !_isMailboxVisible || !_vm.ShowCategories || Math.Abs(target - from) < 0.5) return;
+            try
+            {
+                if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+                var slide = new DoubleAnimation
+                {
+                    From = from, To = target, FillBehavior = FillBehavior.Stop,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(175)),
+                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                };
+                Storyboard.SetTarget(slide, IndicatorTranslation);
+                Storyboard.SetTargetProperty(slide, "X");
+                _indicatorMotion = new Storyboard();
+                _indicatorMotion.Children.Add(slide);
+                _indicatorMotion.Begin();
+            }
+            catch (Exception ex)
+            {
+                // Animation is optional. A failed storyboard must never interrupt
+                // SelectedCategory's mailbox switch or leave an older target.
+                _indicatorMotion = null;
+                IndicatorTranslation.X = target;
+                PlatformDiagnostics.Failure("Category indicator", ex);
+            }
         }
 
         private void MailboxPivot_Loaded(object sender, RoutedEventArgs e) =>
@@ -142,16 +235,6 @@ namespace GmailMobile.Views
 
         private void MailboxPivot_SizeChanged(object sender, SizeChangedEventArgs e) =>
             _vm?.SizeCategoryHeaders(e.NewSize.Width);
-
-        private void MailboxList_SizeChanged(object sender, SizeChangedEventArgs e)
-        {
-            // The row template carries the compact phone margins. Apply the
-            // extra inset once per list on wider screens, including folders.
-            var list = (ListView)sender;
-            list.Padding = e.NewSize.Width < 480
-                ? new Thickness(0, 0, 0, 8)
-                : new Thickness(12, 0, 10, 8);
-        }
 
         private void MailboxPivot_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
@@ -201,7 +284,7 @@ namespace GmailMobile.Views
 
         private void MainPage_LayoutUpdated(object sender, object e)
         {
-            if (_vm == null || !_isMailboxVisible) return;
+            if (_vm == null || !_isMailboxVisible || _searchAccount != null) return;
             // LayoutUpdated has no reliable sender. Reacquire viewers here after
             // native list templates are re-created during Back navigation.
             foreach (var list in _listStates.Keys.ToArray()) EnsureListState(list);
@@ -382,7 +465,7 @@ namespace GmailMobile.Views
 
         private void SaveCategoryPosition(CategoryListState state)
         {
-            if (!_isMailboxVisible || state?.Category == null || state.List == null || state.Scroll == null ||
+            if (!_isMailboxVisible || _searchAccount != null || state?.Category == null || state.List == null || state.Scroll == null ||
                 state.ApplyingRestore || state.RestorePending) return;
             state.Category.ScrollVerticalOffset = state.Scroll.VerticalOffset;
             if (!TryGetFirstVisible(state, out Email anchor, out double top)) return;
@@ -392,7 +475,7 @@ namespace GmailMobile.Views
 
         private void TryRestore(CategoryListState state)
         {
-            if (!_isMailboxVisible || state?.Category == null || state.List == null || state.Scroll == null ||
+            if (!_isMailboxVisible || _searchAccount != null || state?.Category == null || state.List == null || state.Scroll == null ||
                 state.List.Items == null || !state.RestorePending || state.ApplyingRestore || _vm == null ||
                 !ReferenceEquals(CurrentPosition, state.Category) ||
                 state.List.ActualWidth <= 0 || state.Scroll.ViewportHeight <= 0) return;
@@ -508,6 +591,9 @@ namespace GmailMobile.Views
         private void EmailList_ItemClick(object sender, ItemClickEventArgs e)
         {
             if (!(e.ClickedItem is Email email)) return;
+            if ((sender as ListView)?.DataContext is MailboxSearch results &&
+                (_searchAccount == null || !ReferenceEquals(_searchAccount, AuthService.Current) ||
+                 !ReferenceEquals(SearchListHost.Content, results) || !results.Emails.Contains(email))) return;
             var state = EnsureListState(sender as ListView);
             if (state?.Scroll != null && ReferenceEquals(state.Category, CurrentPosition))
             {

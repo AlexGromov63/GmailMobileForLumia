@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.UI.Core;
 using Windows.UI.Xaml;
@@ -24,6 +25,10 @@ namespace GmailMobile.Views
         private bool _hasCacheSize;
         private bool _cacheSizeUnavailable;
         private long _lastCacheSizeBytes;
+        private CancellationTokenSource _releaseCheck;
+        private GitHubRelease _release;
+        private bool _checkedRelease;
+        private Version _installedVersion;
 
         public SettingsPage()
         {
@@ -33,9 +38,15 @@ namespace GmailMobile.Views
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            var package = Windows.ApplicationModel.Package.Current.Id.Version;
+            _installedVersion = new Version(package.Major, package.Minor, package.Build, package.Revision);
+            RefreshReleaseLabels();
             EnglishRadio.IsChecked = !AppStrings.Current.IsRussian;
             RussianRadio.IsChecked = AppStrings.Current.IsRussian;
             ApplyMailUpdateSettings();
+            ShowDeliveryTools(false);
+            DeliveryReport.Visibility = Visibility.Collapsed;
+            UpdateRepairButton();
 #if DEBUG
             MailUpdatesBrokerStatusText.Visibility = Visibility.Visible;
             BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
@@ -50,15 +61,66 @@ namespace GmailMobile.Views
             _ = RefreshCacheSizeAsync();
         }
 
-#if DEBUG
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
+            var pending = _releaseCheck;
+            _releaseCheck = null;
+            pending?.Cancel();
+#if DEBUG
             BackgroundSyncService.StatusChanged -= OnTimerStatusChanged;
             SocketBrokerService.StatusChanged -= OnBrokerStatusChanged;
             AppStrings.Current.LanguageChanged -= OnBrokerLanguageChanged;
+#endif
             base.OnNavigatedFrom(e);
         }
 
+        private async void CheckRelease_Click(object sender, RoutedEventArgs e)
+        {
+            if (_releaseCheck != null) return;
+            using (var check = new CancellationTokenSource())
+            {
+                _releaseCheck = check;
+                _release = null;
+                _checkedRelease = false;
+                RefreshReleaseLabels();
+                try
+                {
+                    var result = await GitHubRelease.CheckAsync(check.Token);
+                    if (_releaseCheck == check) _release = result;
+                }
+                catch (Exception)
+                {
+                    // Offline, API throttling, timeout and invalid metadata all leave the
+                    // public releases link available. Leaving Settings cancels silently.
+                }
+                finally
+                {
+                    if (_releaseCheck == check)
+                    {
+                        _releaseCheck = null;
+                        _checkedRelease = true;
+                        RefreshReleaseLabels();
+                    }
+                }
+            }
+        }
+
+        private void RefreshReleaseLabels()
+        {
+            var text = AppStrings.Current;
+            InstalledVersionText.Text = string.Format(text.Culture, text.InstalledVersion, _installedVersion);
+            CheckReleaseButton.IsEnabled = _releaseCheck == null;
+            bool newer = _release != null && _release.Version > _installedVersion;
+            DownloadReleaseButton.NavigateUri = newer ? _release.DownloadUri : null;
+            DownloadReleaseButton.Visibility = newer ? Visibility.Visible : Visibility.Collapsed;
+            ReleaseStatusText.Text = _releaseCheck != null ? text.CheckingRelease :
+                !_checkedRelease ? "" :
+                _release == null ? text.ReleaseUnavailable :
+                newer ? string.Format(text.Culture, text.ReleaseAvailable, _release.Version) : text.ReleaseCurrent;
+            ReleaseStatusText.Visibility = ReleaseStatusText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+#if DEBUG
         private void OnTimerStatusChanged(object sender, BackgroundSyncStatusChangedEventArgs e)
         {
             try { _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, RefreshBrokerStatus); }
@@ -121,6 +183,90 @@ namespace GmailMobile.Views
                 available ? strings.BrokerAwakeOnly : strings.MailUpdatesBrokerFallback) + "\n" + checks;
         }
 #endif
+
+        private void UpdateRepairButton()
+        {
+            var current = AuthService.Current;
+            RepairButton.Visibility = current != null &&
+                SyncStateStore.Read(current.Key, out _) == SyncReadStatus.Invalid
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ShowDeliveryTools(bool show)
+        {
+            DeliveryToolsPanel.Visibility = CloseTools.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            OpenTools.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void DeliveryTools_Click(object sender, RoutedEventArgs e)
+        {
+            if (DeliveryToolsPanel.Visibility == Visibility.Visible) ShowDeliveryTools(false);
+            else DeliveryCheck_Click(sender, e);
+        }
+
+        private void DeliveryCheck_Click(object sender, RoutedEventArgs e)
+        {
+            ShowDeliveryTools(true);
+            var strings = AppStrings.Current;
+            var text = new System.Text.StringBuilder(strings.DeliveryNote);
+            text.AppendLine().Append(strings.SocketHandoffStatus).Append(" · ")
+                .Append(SocketBrokerService.LastHandoffStatus ?? strings.SocketNever);
+            text.AppendLine().Append(strings.SocketWakeStatus).Append(" · ")
+                .Append(SocketBrokerService.LastWakeStatus ?? strings.SocketNever);
+            try { text.AppendLine().Append("Windows · ").Append(ToastNotificationManager.CreateToastNotifier().Setting); }
+            catch (Exception) { text.Append("—"); }
+            int slot = 0;
+            foreach (var account in AuthService.SavedAccounts)
+            {
+                text.AppendLine().AppendLine().AppendFormat(strings.Culture, strings.DeliverySlot, ++slot)
+                    .AppendLine(account.IsCurrent ? " *" : "").Append(DeliveryStatus.Describe(account.Key));
+            }
+            DeliveryReport.Text = text.ToString();
+            DeliveryReport.Visibility = Visibility.Visible;
+            UpdateRepairButton();
+        }
+
+        private async void RepairButton_Click(object sender, RoutedEventArgs e)
+        {
+            var current = AuthService.Current;
+            if (current == null) return;
+            var strings = AppStrings.Current;
+            RepairButton.IsEnabled = false;
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = strings.RepairSync,
+                    Content = new TextBlock { Text = strings.RepairExplanation, TextWrapping = TextWrapping.Wrap },
+                    PrimaryButtonText = strings.RepairSync,
+                    CloseButtonText = strings.Cancel,
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                lock (AccountStore.SyncRoot)
+                {
+                    if (!ReferenceEquals(current, AuthService.Current)) return;
+                    if (!SyncStateStore.RepairInvalid(current.Key))
+                    {
+                        ShowDeliveryTools(true);
+                        DeliveryReport.Text = strings.SyncReadFailed;
+                        DeliveryReport.Visibility = Visibility.Visible;
+                        return;
+                    }
+                }
+                await MailSyncService.RequestAsync(MailSyncTrigger.Foreground, MailSyncScope.ActiveOnly,
+                    current.Key, System.Threading.CancellationToken.None);
+                DeliveryCheck_Click(sender, e);
+            }
+            catch (Exception ex)
+            {
+                Services.PlatformDiagnostics.Failure("Sync repair", ex);
+                ShowDeliveryTools(true);
+                DeliveryReport.Text = strings.SyncReadFailed;
+                DeliveryReport.Visibility = Visibility.Visible;
+            }
+            finally { RepairButton.IsEnabled = true; UpdateRepairButton(); }
+        }
 
         private void TestNotificationButton_Click(object sender, RoutedEventArgs e)
         {
@@ -195,6 +341,8 @@ namespace GmailMobile.Views
         private void EnglishRadio_Click(object sender, RoutedEventArgs e)
         {
             AppStrings.Current.SetLanguage("en");
+            RefreshReleaseLabels();
+            if (DeliveryToolsPanel.Visibility == Visibility.Visible) DeliveryCheck_Click(sender, e);
             RefreshCacheSizeLabel();
             UpdateClearCacheButtonState();
         }
@@ -202,6 +350,8 @@ namespace GmailMobile.Views
         private void RussianRadio_Click(object sender, RoutedEventArgs e)
         {
             AppStrings.Current.SetLanguage("ru");
+            RefreshReleaseLabels();
+            if (DeliveryToolsPanel.Visibility == Visibility.Visible) DeliveryCheck_Click(sender, e);
             RefreshCacheSizeLabel();
             UpdateClearCacheButtonState();
         }

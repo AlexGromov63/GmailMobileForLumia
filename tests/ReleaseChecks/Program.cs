@@ -35,8 +35,18 @@ internal static class Program
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         await Check("C# 7.3 syntax, project references, XAML resources and localization", SourceChecks);
         await Check("UWP API compatibility regression guards", UwpCompatibilityChecks);
+        await Check("Offline mailbox search, display names and unread filter", MailboxSearchCases);
+        await Check("Long-header reader recovers missing previews across refresh", PreviewRecoveryCases);
+        await Check("Mobile search, reader, draft and settings UI wiring", MobileWorkflowCases);
+        await Check("Stable unread gutter and theme-preserving editor focus", EditorThemeCases);
+        await Check("HTML deadline, missing Loaded and late navigation callbacks", HtmlDeadlineCases);
+        await Check("Local first layout and large newsletter original", FastLayoutCases);
+        await Check("Paging takes priority over category prefetch", PagingPriorityCases);
+        await Check("Read and Trash from search reconcile hidden categories", ReaderSearchChangeCases);
         await Check("MIME plain UTF-8 and legacy charsets", () => MimeCases());
         await Check("HTML-free previews preserve intentional plain text", PreviewTextCases);
+        await Check("Mislabeled and escaped markup across MIME transfer boundaries", MalformedMarkupCases);
+        await Check("Multipart preview selection and offline preview repair", PreviewSelectionCases);
         await Check("MIME attachments preserve exact bytes", () => AttachmentCases());
         await Check("Empty and unsupported MIME alternatives", () => AlternativeCases());
         await Check("Truncated and malformed Base64 previews decode without throwing", Base64PreviewCases);
@@ -78,6 +88,7 @@ internal static class Program
         await Check("Cross-category temporary new-mail status", NewMailNoticeCases);
         await Check("Settings notification status uses declarative theme resources", NotificationStatusResourceCases);
         await Check("Persistent preview order, bounds, atomic recovery and account isolation", PersistentPreviewStorageCases);
+        await Check("Refused IMAP connection preserves cached mail and retries once", RefusedMailboxCases);
         await Check("Persistent first-page cursor and stale/offline restart", PersistentPreviewPagingCases);
         await Check("First-page merge, collection identity and UIDVALIDITY replacement", PersistentPreviewMergeCases);
         await Check("Refresh UID windows, deletions and selected-list bound", MailboxRefreshWindowCases);
@@ -104,9 +115,11 @@ internal static class Program
         await Check("Message cache store/load ordering and index corruption recovery", MessageCacheOrderingCases);
         await Check("Reader retry, paging commands, cancel and close", ReaderCases);
         await Check("Body records, links and inert HTML", BodyCases);
+        await Check("Gmail composer fonts, size, nesting and native rendering", ComposerFontCases);
         await Check("HTML layout markup, progressive CID resources and download batches", HtmlLayoutCases);
         await Check("Native Pivot markup and qualified package asset families", AssetAndPivotCases);
         await Check("Category selection, carousel wraparound and compact Lumia list", CategoryHeaderCases);
+        await Check("Pivot header spacing and alternate template fallback", CompactPivotCases);
         await Check("Settings diagnostics follow the UWP build configuration", SettingsDiagnosticCases);
         await Check("IMAP STATUS parsing, baseline and bounded new-UID previews", ImapSyncCases);
         await Check("Sync state persistence, restart high-water and UIDVALIDITY reset", SyncStateCases);
@@ -118,6 +131,10 @@ internal static class Program
         await Check("Background TimeTrigger registration, interval changes and denied access", BackgroundRegistrationCases);
         await Check("Background activation deferral, cancellation and signed-out no-op", BackgroundActivationCases);
         await Check("Toast single, multiple, baseline suppression and dedupe", GoalDToastCases);
+        await Check("Cursor outage, retry preservation and explicit repair", CursorRecoveryCases);
+        await Check("Large sparse arrival summaries survive failed submissions and restart", SummaryRecoveryCases);
+        await Check("Scheduled accounts rotate and partial runs retain prior success", DeliveryScheduleCases);
+        await Check("Read confirmation removes only the matching account toast", DismissalCases);
         await Check("Background delivery survives interruption after saving new mail", InterruptedNotificationCases);
         await Check("Toast foreground, private, notifications-off and system-disabled", GoalDToastPreferenceCases);
         await Check("Live tile aggregate, private mode, zero clear and XML escaping", GoalDLiveTileCases);
@@ -133,8 +150,11 @@ internal static class Program
         await Check("Goal E live activity coalesces into one foreground sync", GoalELiveCoalescingCases);
         await Check("Goal E live activity uses the shared notification path once", GoalENotificationCases);
         await Check("Goal E app-open status fallback without IDLE capability", GoalENoIdleFallbackCases);
+        await Check("Inbox refresh wakes a refused live connection without waiting for backoff", MailboxRecoveryWakeCases);
         await Check("Goal E reconnect backoff resets after a stable session", GoalEReconnectBackoffCases);
         await Check("Goal E account switch invalidates the old live session", GoalEAccountSwitchCases);
+        await Check("Live session cleanup waits for cancellation with a bounded fallback", LiveCleanupCases);
+        await Check("On-demand GitHub updates select only stable Lumia bundles", GitHubReleaseCases);
         await Check("Package update refreshes background access and both registrations once", BackgroundUpdateCases);
         await Check("Goal E socket broker registration and Wake/DoNotWake fallback", GoalEBrokerRegistrationCases);
         await Check("Goal E broker reclaim keeps one socket and discards stale accounts", GoalEBrokerReclaimCases);
@@ -172,6 +192,7 @@ internal static class Program
         StorageFile.FailCopyAndReplace = false;
         ApplicationDataContainer.FailWrites = false;
         ApplicationDataContainer.FailReads = false;
+        ApplicationDataContainer.FailCursorReads = false;
         ToastNotifier.ThrowOnShow = false;
         StreamSocket.ConnectedAsync = null;
         StorageFile.BeforeOpenReadAsync = null;
@@ -424,7 +445,7 @@ internal static class Program
 
         var winrtConfigureAwaitOperations = new HashSet<string>(StringComparer.Ordinal)
         {
-            "GetFileAsync", "CreateFileAsync", "DeleteAsync", "CopyAndReplaceAsync",
+            "GetFileAsync", "TryGetItemAsync", "CreateFileAsync", "DeleteAsync", "CopyAndReplaceAsync",
             "GetFilesAsync", "GetFoldersAsync", "GetBasicPropertiesAsync", "RequestAccessAsync",
             "CreateFolderAsync", "CopyAsync", "GetFileFromPathAsync", "PickSaveFileAsync",
             "LaunchFileAsync", "LaunchUriAsync", "CancelIOAsync"
@@ -1781,11 +1802,19 @@ internal static class Program
             // this point must be recorded, not dispatched to those pages and
             // not deferred until the normal five-minute stale interval.
             vm.Deactivate();
-            Reply(PreviewPage(12));
+            int before = StreamSocket.Connections.Count;
+            for (int id = 12; id <= 16; id++) Reply(PreviewPage(id));
+            vm.NotifyInboxChanged();
             vm.NotifyInboxChanged();
             vm.RefreshIfStale(); // inactive: deliberately a no-op
+            Equal(before, StreamSocket.Connections.Count, "Hidden mailbox started network work");
             vm.Activate();
+            await Until(() => vm.Categories[4].Emails.FirstOrDefault()?.Id == "INBOX:7:16");
             await WaitForIdle(vm);
+            Equal(before + 5, StreamSocket.Connections.Count, "Hidden events did not coalesce into one category pass");
+            Assert(StreamSocket.Connections[before].Written.Contains("category:primary") &&
+                StreamSocket.Connections[before + 4].Written.Contains("category:forums"),
+                "Resume lost active-first category order");
             Equal("INBOX:7:12", vm.Emails.Single().Id,
                 "Hidden-page live event was not refreshed immediately on activation");
         }
@@ -1794,6 +1823,197 @@ internal static class Program
             vm?.Deactivate();
             await ResetAccounts();
         }
+    }
+
+    private static Task MailboxSearchCases()
+    {
+        var older = new Email { Id = "INBOX:7:2", From = "\"Ольга\" <olga@example.com>", To = "me@example.com",
+            Subject = "Q4 budget", Snippet = "Plan revision", Timestamp = DateTime.UtcNow.AddDays(-1) };
+        var newer = new Email { Id = "INBOX:7:4", From = "other@example.com", IsRead = true,
+            Subject = "Q4 report", Snippet = AppStrings.Current.NoPreview, Timestamp = DateTime.UtcNow };
+        var rows = new[] { older, newer, older };
+        Equal("Ольга", older.ListName, "Friendly list name");
+        Assert(older.DisplaySender.Contains("olga@example.com"), "Reader lost sender address");
+        Equal("olga@example.com", ReplyRequest.Create(older, "me@example.com").To, "Display name changed reply routing");
+        Equal("other@example.com", newer.ListName, "Bare address was hidden");
+        Equal("", newer.PreviewLine, "Empty preview reserved space");
+        var sent = new Email { Id = "SENT:7:3", To = "Buyer <buyer@example.com>", From = "me@example.com" };
+        Assert(sent.ListName.EndsWith("Buyer") && sent.To.Contains("buyer@example.com"), "Sent row did not identify recipient");
+        var all = new MailboxSearch(rows, "   ", false);
+        Equal(2, all.Total, "Duplicate rows counted twice");
+        Assert(all.Emails.SequenceEqual(new[] { newer, older }), "Search order or deduplication changed");
+        Equal(older, new MailboxSearch(rows, "q4", true).Emails.Single(), "Unread filter ignored");
+        Equal(older, new MailboxSearch(rows, "ОЛЬГА Me@ Q4 rev", false).Emails.Single(), "Cross-field search");
+        Equal(0, new MailboxSearch(rows, "olga report", false).Emails.Length, "Terms leaked between messages");
+        older.IsRead = true;
+        Equal(0, new MailboxSearch(rows, "", true).Emails.Length, "Stale unread rows");
+        return Task.CompletedTask;
+    }
+
+    private static async Task PreviewRecoveryCases()
+    {
+        await SignIn();
+        var inbox = new MainPageViewModel();
+        var reader = new EmailDetailViewModel();
+        try
+        {
+            const string id = "INBOX:7:85";
+            string mime = "Subject: Quarterly review\r\nFrom: Office <sender@example.org>\r\nX-Long: " +
+                new string('a', 8192) + "\r\n" + Part("<p>Meeting agenda &amp; notes</p>", "text/html");
+            string prefix = Open() + "* SEARCH 85\r\nA3 OK search\r\n" +
+                Fetch(mime.Substring(0, 8192), 85, mime.Length).Replace("FLAGS ()", "FLAGS (\\Seen)") + "A4 OK fetched\r\n";
+            Reply(prefix);
+            inbox.Activate();
+            await WaitForIdle(inbox);
+            var row = inbox.Emails.Single();
+            Assert(row.IsPartial && row.PreviewLine == "", "Fixture was not a header-only prefix");
+            int requests = StreamSocket.Connections.Count;
+            ReplyDownload(id, mime);
+            await reader.OpenAsync(row);
+            Assert(!reader.ShowPageControls && reader.ShowTextPager, "Single page lost text or reserved a pager");
+            Equal("Meeting agenda & notes", row.PreviewLine, "Reader did not repair the missing preview");
+            await reader.CloseAsync();
+            Equal(requests + 1, StreamSocket.Connections.Count, "Preview repair fetched twice");
+            int changes = 0;
+            inbox.Emails.CollectionChanged += (sender, args) => changes++;
+            Reply(prefix);
+            await inbox.LoadEmailsAsync();
+            Equal(0, changes, "Unchanged list rebuilt on refresh");
+            Assert(ReferenceEquals(row, inbox.Emails.Single()), "Refresh discarded recovered row");
+            int before = StreamSocket.Connections.Count;
+            Equal(row, inbox.SearchLoaded("quarterly agenda", false).Emails.Single(), "Recovery was not searchable");
+            Equal(before, StreamSocket.Connections.Count, "Local search opened a connection");
+            Reply(prefix.Replace("UIDVALIDITY 7", "UIDVALIDITY 8"));
+            await inbox.LoadEmailsAsync();
+            Equal("", inbox.Emails.Single().PreviewLine, "Preview crossed a UID validity boundary");
+            inbox.Deactivate();
+            await AuthService.SignOutAsync();
+            Equal(0, inbox.SearchLoaded("", false).Total, "Former account remained searchable");
+        }
+        finally { inbox.Deactivate(); await reader.CloseAsync(); await ResetAccounts(); }
+    }
+
+    private static Task EditorThemeCases()
+    {
+        string app = Path.Combine(Root(), "src/UwpApp");
+        var inbox = File.ReadAllText(Path.Combine(app, "Views/MainPage.xaml"));
+        var detail = File.ReadAllText(Path.Combine(app, "Views/EmailDetailPage.xaml"));
+        Assert(!inbox.Contains("Binding Initial}") && !detail.Contains("AvatarInitial") &&
+            inbox.Contains("ColumnDefinition Width=\"8\"") && inbox.Contains("Border Width=\"3\"") &&
+            inbox.Contains("UnreadVisibilityConverter"), "Unread marker moved the text or restored letter circles");
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var styles = XDocument.Load(Path.Combine(app, "Themes/AppResources.xaml"));
+        var editor = styles.Descendants().Single(n => (string)n.Attribute(x + "Key") == "AppEditorStyle");
+        var focus = editor.Descendants().Single(n => (string)n.Attribute(x + "Name") == "Focused");
+        Assert(focus.Descendants().Attributes("Target").Any() &&
+            focus.Descendants().Attributes("Target").All(a => a.Value.StartsWith("EditorRule.")) &&
+            editor.Descendants().Any(n => (string)n.Attribute(x + "Name") == "ContentElement") &&
+            editor.Descendants().Any(n => (string)n.Attribute("Background") == "{TemplateBinding Background}"),
+            "Focus overrides the editing surface or lost the text host");
+        var fields = XDocument.Load(Path.Combine(app, "Views/ComposeEmailPage.xaml")).Descendants()
+            .Where(n => n.Name.LocalName == "TextBox").ToArray();
+        Assert(fields.Length == 3 && fields.All(n => (string)n.Attribute("Style") == "{StaticResource AppEditorStyle}") &&
+            inbox.Contains("Style=\"{StaticResource AppEditorStyle}\""), "Editor style missing");
+        return Task.CompletedTask;
+    }
+
+    private static async Task HtmlDeadlineCases()
+    {
+        var timerField = typeof(EmailHtmlPresenter).GetField("loadTimeout",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        foreach (bool loaded in new[] { false, true })
+        using (var presenter = new EmailHtmlPresenter("", (s, cid, token) => Task.FromResult<string>(null)))
+        {
+            int ready = 0, failed = 0;
+            presenter.Failed += () => failed++;
+            presenter.Ready += () => ready++;
+            var timer = (Windows.UI.Xaml.DispatcherTimer)timerField.GetValue(presenter);
+            presenter.Load();
+            Assert(timer.Running && timer.Interval == TimeSpan.FromSeconds(5), "No bounded first layout");
+            if (loaded) presenter.View.RaiseLoaded();
+            timer.RaiseTick();
+            presenter.View.RaiseLoaded();
+            if (loaded)
+            {
+                presenter.View.RaiseDomLoaded();
+                await Throws<OperationCanceledException>(() => presenter.UriToStreamAsync(presenter.View.DocumentUri).Task);
+            }
+            else Assert(presenter.View.DocumentUri == null, "Late Loaded revived failed navigation");
+            timer.RaiseTick();
+            Assert(!timer.Running && failed == 1 && ready == 0, "Timeout duplicated fallback or accepted stale readiness");
+        }
+        using (var presenter = new EmailHtmlPresenter("", null, true))
+        {
+            int failed = 0;
+            presenter.Failed += () => failed++;
+            var timer = (Windows.UI.Xaml.DispatcherTimer)timerField.GetValue(presenter);
+            presenter.Load();
+            presenter.View.RaiseLoaded();
+            Assert(timer.Interval == TimeSpan.FromSeconds(20), "Manual layout lost its extended budget");
+            presenter.View.RaiseDomLoaded();
+            timer.RaiseTick();
+            Assert(!timer.Running && failed == 0, "Late timer replaced a ready document");
+        }
+    }
+
+    private static async Task FastLayoutCases()
+    {
+        const string styles = "<link rel='stylesheet' href='https://styles.example/email.css'>" +
+            "<style>@import url('https://styles.example/font.css');.body{font-family:Georgia}</style>";
+        const string message = "<table><tr><td class='body'>Readable</td></tr></table>";
+        string fast = HtmlEmailDocument.Build(styles + message);
+        Assert(!fast.Contains("styles.example") && fast.Contains("font-family:Georgia") &&
+            fast.Contains("style-src 'unsafe-inline'; font-src data:") && fast.Contains("<table>") &&
+            fast.Contains("Readable"), "Automatic layout waited on CSS or lost local formatting");
+        string full = HtmlEmailDocument.Build(styles + message, externalStyles: true);
+        Assert(full.Contains("email.css") && full.Contains("font.css") && full.Contains("script-src 'none'"),
+            "Original view lost sender styling or active-content restrictions");
+        foreach (int size in new[] { 500, 210000 })
+        {
+            var doc = await MessageDocument.CreateAsync(CancellationToken.None, null);
+            try
+            {
+                var bytes = Encoding.ASCII.GetBytes(Part(styles + "<!--" + new string('x', size) + "-->" + message, "text/html"));
+                for (int i = 0; i < bytes.Length; i += 8192)
+                    await doc.AppendAsync(bytes.Skip(i).Take(8192).ToArray(), bytes.Length);
+                doc.Finish();
+                Assert(doc.HtmlSourcePath != null && doc.PreferNative == (size > 200000) &&
+                    HtmlEmailDocument.Read(doc.HtmlSourcePath, externalStyles: true).Contains("email.css"),
+                    "Wrong first layout mode or lost the original");
+                string first = await doc.ReadPageAsync(0);
+                Assert(first.Contains("Readable") && ReferenceEquals(first, await doc.ReadPageAsync(0)),
+                    "First readable page missing or copied twice");
+            }
+            finally { await doc.DeleteAsync(); }
+        }
+    }
+
+    private static Task MobileWorkflowCases()
+    {
+        string views = Path.Combine(Root(), "src/UwpApp/Views");
+        var main = File.ReadAllText(Path.Combine(views, "MainPage.xaml"));
+        var search = File.ReadAllText(Path.Combine(views, "MainPage.Search.cs"));
+        Assert(main.Contains("Binding PreviewLine") && main.Contains("Binding ListName") &&
+            main.Contains("UnreadFilter_Click") && search.Contains("ReferenceEquals(_searchAccount, AuthService.Current)") &&
+            search.Contains("UnwatchSearchSources()") && search.Contains("SearchListHost.Content = null"),
+            "Search missing account or subscription cleanup");
+        var detail = File.ReadAllText(Path.Combine(views, "EmailDetailPage.xaml"));
+        Assert(detail.Contains("Details_Click") && detail.Contains("Binding ShowPageControls") &&
+            detail.Contains("Binding ShowTextPager"), "Reader navigation and text visibility must be independent");
+        var compose = File.ReadAllText(Path.Combine(views, "ComposeEmailPage.xaml.cs"));
+        Assert(compose.Contains("_autosave.Stop()") && compose.Contains("await SaveDraftAsync()") &&
+            compose.Contains("_savedVersion == _editVersion") && compose.Contains("saving == _editVersion"),
+            "Draft debounce or stale save protection missing");
+        var discard = MethodBody(compose, "private async void Discard_Click(");
+        var save = MethodBody(compose, "public async Task SaveDraftAsync(");
+        Assert(discard.Contains("ContentDialogResult.Primary") && discard.Contains("!_vm.IsCurrentAccount") &&
+            discard.Contains("await ClearDraftAsync()") && discard.Contains("_discarded = true") &&
+            save.LastIndexOf("_discarded") > save.IndexOf("await DraftLock.WaitAsync()"),
+            "Discard must confirm and prevent autosave resurrecting a draft");
+        var settings = File.ReadAllText(Path.Combine(views, "SettingsPage.xaml"));
+        Assert(settings.Contains("DeliveryTools_Click") && settings.Contains("DeliveryCheck_Click") &&
+            settings.IndexOf("RepairButton") < settings.IndexOf("DeliveryToolsPanel"), "Repair is hidden in diagnostics");
+        return Task.CompletedTask;
     }
 
     private static async Task ComposeCases()
@@ -1823,8 +2043,21 @@ internal static class Program
             StorageFile.SizeOverride = null;
             StorageFile.BeforeOpenReadAsync = null;
         }
-        Assert(await vm.AddAttachmentsAsync(new[] { attachmentFile }) && vm.HasAttachments &&
-            vm.Attachments.Single().Size == 4, "Composer did not read the selected attachment");
+        Equal(AuthService.Current.Address, vm.FromAddress, "Composer shows a different sender");
+        var allowRead = new TaskCompletionSource<bool>();
+        var started = new TaskCompletionSource<bool>();
+        StorageFile.BeforeOpenReadAsync = _ => { started.TrySetResult(true); return allowRead.Task; };
+        try
+        {
+            var attaching = vm.AddAttachmentsAsync(new[] { attachmentFile });
+            await Until(() => started.Task.IsCompleted);
+            Assert(!vm.SendCommand.CanExecute(null) && !await vm.SendAsync(), "Send raced attachment loading");
+            allowRead.TrySetResult(true);
+            Assert(await attaching && vm.HasAttachments && vm.Attachments.Single().Size == 4 &&
+                vm.AttachmentSummary.Contains("1") && vm.SendCommand.CanExecute(null),
+                "Composer did not finish selecting an attachment");
+        }
+        finally { allowRead.TrySetResult(true); StorageFile.BeforeOpenReadAsync = null; }
         Assert(!await vm.AddAttachmentsAsync(Enumerable.Repeat(attachmentFile, 5)) &&
             vm.LastError == AppStrings.Current.AttachmentLimit && vm.Attachments.Count == 1,
             "Composer accepted more than five attachments or partially added a rejected batch");
@@ -1888,6 +2121,12 @@ internal static class Program
             Equal("a@example.com", restored.To, "Draft recipient round-trip");
             Equal("subject", restored.Subject, "Draft subject round-trip");
             Equal(100, restored.Body.Length, "Exact-limit draft body round-trip");
+            await Throws<InvalidDataException>(() => ComposeDraftStore.SaveAsync(fileName, new ComposeDraftContent
+            {
+                To = "a@example.com", Subject = new string('s', 1024 * 1024), Body = "new"
+            }, 100));
+            Equal("subject", (await ComposeDraftStore.LoadAsync(fileName, 100)).Subject,
+                "Unrestorable autosave overwrote a valid draft");
             Equal(0, Directory.GetFiles(ApplicationData.Current.LocalFolder.Path, fileName + "*.tmp").Length,
                 "Successful draft save left temporary content");
             await ComposeDraftStore.ClearAsync(fileName);
@@ -1967,7 +2206,7 @@ internal static class Program
             accountDialog.Contains("AddAccountButton_Click") && accountDialog.Contains("SignOutButton_Click") &&
             xaml.Contains("ItemsSource=\"{Binding Folders}\"") &&
             xaml.Contains("SelectedItem=\"{Binding SelectedFolder, Mode=TwoWay}\"") &&
-            xaml.Contains("<Pivot"),
+            xaml.Contains("<local:CompactPivot"),
             "Account management markup is not wired to the view model");
         Assert(typeof(SavedAccountSummary).GetProperty("Password") == null,
             "Saved account summaries must not expose passwords");
@@ -2692,6 +2931,93 @@ internal static class Program
         StreamSocket.Replies.Clear();
     }
 
+    private static async Task ReaderSearchChangeCases()
+    {
+        await ResetAccounts();
+        await SignIn();
+        Reply(PreviewPage(1));
+        var inbox = new MainPageViewModel();
+        EventHandler<EmailChangeEventArgs> bridge = (sender, args) => inbox.RecordReaderChange(args);
+        try
+        {
+            inbox.Activate();
+            await WaitForIdle(inbox);
+            for (int id = 2; id <= 5; id++) Reply(PreviewPage(id));
+            inbox.NotifyMailboxRendered();
+            await WaitForIdle(inbox);
+            inbox.Deactivate();
+            EmailService.EmailChanged += bridge;
+            const string id2 = "INBOX:7:2";
+            Equal(5, inbox.SearchLoaded("", true).Emails.Length, "Missing unread tabs");
+            inbox.RecordReaderChange(new EmailChangeEventArgs(new MailAccount("other@example.org", "x"),
+                id2, EmailChangeKind.Deleted));
+            Equal(5, inbox.SearchLoaded("", false).Total, "Foreign move changed search results");
+            inbox.RecordReaderChange(new EmailChangeEventArgs(AuthService.Current, id2, EmailChangeKind.Read));
+            Equal(4, inbox.SearchLoaded("", true).Emails.Length, "Read result remained in unread search");
+            const string move = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1 MOVE\r\nA2 OK capabilities\r\n" +
+                "* LIST (\\Trash) \"/\" \"[Gmail]/Trash\"\r\nA3 OK list\r\n* OK [UIDVALIDITY 7]\r\nA4 OK selected\r\n";
+            Reply(move + "A5 NO denied\r\n");
+            await Throws<IOException>(() => EmailService.DeleteEmailAsync(id2));
+            Equal(5, inbox.SearchLoaded("", false).Total, "Failed Trash removed a search result");
+            int before = StreamSocket.Connections.Count;
+            Reply(move + "A5 OK moved\r\n");
+            Assert(await EmailService.DeleteEmailAsync(id2), "Server move failed");
+            Equal(4, inbox.SearchLoaded("", false).Total, "Trash in another category remained in results");
+            Equal(before + 1, StreamSocket.Connections.Count, "Reader move caused speculative network traffic");
+            await inbox.FlushPreviewCacheAsync();
+            var disk = await PreviewCacheService.LoadAsync(Account.Key, "INBOX", "social");
+            Assert(disk != null && disk.PurgedIds.Contains(id2), "Hidden category lost durable deletion marker");
+        }
+        finally
+        {
+            EmailService.EmailChanged -= bridge;
+            inbox.Deactivate();
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task PagingPriorityCases()
+    {
+        await ResetAccounts();
+        await SignIn();
+        Reply(PreviewPage(Enumerable.Range(1, 50), Enumerable.Range(26, 25), 50));
+        var inbox = new MainPageViewModel();
+        var wait = new TaskCompletionSource<bool>();
+        try
+        {
+            inbox.Activate();
+            await WaitForIdle(inbox);
+            int start = StreamSocket.Connections.Count;
+            Reply(PreviewPage(59)); // interrupted Social request
+            Reply(PreviewPage(Enumerable.Range(1, 25), Enumerable.Range(1, 25), 50));
+            for (int id = 60; id <= 63; id++) Reply(PreviewPage(id));
+            StreamSocket.ConnectedAsync = socket => wait.Task;
+            inbox.NotifyMailboxRendered();
+            await Until(() => StreamSocket.Connections.Count == start + 1);
+            Assert(inbox.IsLoading && inbox.LoadMoreCommand.CanExecute(null),
+                "Speculative work blocked the visible page command");
+            StreamSocket.ConnectedAsync = null;
+            Task append = inbox.LoadMoreAsync();
+            wait.TrySetResult(true);
+            await append;
+            Equal(50, inbox.Emails.Count, "Paging did not finish before background categories");
+            Equal("INBOX:7:1", inbox.Emails.Last().Id, "Paging lost the active cursor");
+            await Until(() => inbox.Categories[4].Emails.FirstOrDefault()?.Id == "INBOX:7:63");
+            await WaitForIdle(inbox);
+            Equal(start + 6, StreamSocket.Connections.Count, "Interrupted category work did not resume once");
+            Assert(StreamSocket.Connections[start + 1].Written.Contains("UID 1:25") &&
+                StreamSocket.Connections[start + 1].Written.Contains("category:primary"),
+                "Another category ran before the user's page request");
+        }
+        finally
+        {
+            StreamSocket.ConnectedAsync = null;
+            wait.TrySetResult(true);
+            inbox.Deactivate();
+            await ResetAccounts();
+        }
+    }
+
     private static async Task CategoryPrefetchCancellationCases()
     {
         await SignIn();
@@ -2703,6 +3029,8 @@ internal static class Program
         StreamSocket.DelayMilliseconds = 50;
         int connections = StreamSocket.Connections.Count;
         vm.NotifyMailboxRendered();
+        Assert(!vm.IsMailboxLoading && vm.RefreshCommand.CanExecute(null),
+            "Speculative prefetch blocked the selected mailbox");
         await Until(() => StreamSocket.Connections.Count == connections + 1);
         vm.Deactivate();
         await WaitForIdle(vm);
@@ -2863,6 +3191,81 @@ internal static class Program
         Assert(await PreviewCacheService.LoadAsync(accountA, "INBOX", "primary") == null &&
             await PreviewCacheService.LoadAsync(accountB, "INBOX", "primary") != null,
             "Account deletion removed another account or retained its own data");
+    }
+
+    private static async Task RefusedMailboxCases()
+    {
+        await ResetAccounts();
+        PasswordVault.Entries.Add(new PasswordCredential(AccountStore.Resource, Account.Address, Account.Password));
+        Reply(PreviewPage(41));
+        var initial = new MainPageViewModel();
+        int loads = 0;
+        initial.PropertyChanged += (sender, args) =>
+        {
+            if (args.PropertyName == nameof(initial.IsLoading) && initial.IsLoading) loads++;
+        };
+        initial.Activate();
+        await WaitForIdle(initial);
+        Equal(1, loads, "Cold vault restore cancelled and restarted the first mailbox load");
+        initial.Deactivate();
+        await initial.FlushPreviewCacheAsync();
+        var vm = new MainPageViewModel { MailboxRetryDelay = TimeSpan.FromMilliseconds(350) };
+        int calls = 0;
+        var refusal = new System.Runtime.InteropServices.COMException("refused", unchecked((int)0x800704C9));
+        var disk = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        StorageFile.BeforeOpenReadAsync = file => disk.Task;
+        bool overlay = false;
+        vm.PropertyChanged += (sender, args) =>
+        {
+            if (args.PropertyName == nameof(vm.ShowEmptyState)) overlay = vm.ShowEmptyState;
+        };
+        try
+        {
+            StreamSocket.ConnectedAsync = socket =>
+            {
+                if (++calls == 1) throw refusal;
+                return Task.CompletedTask;
+            };
+            Reply("");
+            Reply(PreviewPage(42));
+            vm.Activate();
+            await WaitForIdle(vm);
+            Assert(overlay && vm.MailboxBanner == AppStrings.Current.ImapUnreachable,
+                "Failure without cached rows hid the connection explanation");
+            disk.TrySetResult(true);
+            await WaitUntil(() => vm.Emails.Count == 1 && !overlay, "Late cache restore left the error over saved mail");
+            Assert(vm.Emails[0].Id == "INBOX:7:41" && vm.LastError == AppStrings.Current.ImapUnreachable &&
+                vm.MailboxBanner == null && vm.HeaderSubtitle.Contains("Saved") &&
+                AuthService.IsAuthenticated, "Connection refusal hid saved mail or exposed a raw exception");
+            Assert(StreamSocket.Connections.Last().Written == "", "LOGIN sent on refused connection");
+            await WaitUntil(() => calls == 2 && !vm.IsLoading, "No automatic mailbox recovery");
+            Assert(vm.LastError == null && vm.Emails[0].Id == "INBOX:7:42" &&
+                vm.HeaderSubtitle == vm.AccountSubtitle, "Successful retry retained a stale state");
+
+            vm.MailboxRetryDelay = TimeSpan.FromMilliseconds(60);
+            StreamSocket.ConnectedAsync = socket => { calls++; throw refusal; };
+            Reply("");
+            Reply("");
+            await vm.LoadEmailsAsync();
+            await WaitUntil(() => calls == 4 && !vm.IsLoading, "Permanent refusal did not retry");
+            await Task.Delay(150);
+            Equal(4, calls, "Permanent refusal hot-looped");
+            Reply("");
+            await vm.LoadEmailsAsync();
+            vm.Deactivate();
+            await Task.Delay(150);
+            Equal(5, calls, "Hidden mailbox issued a stale retry");
+            Assert(!ImapConnectionException.IsTransient(unchecked((int)0x800B0109)),
+                "Certificate failure was classified as a transient refusal");
+        }
+        finally
+        {
+            disk.TrySetResult(true);
+            StorageFile.BeforeOpenReadAsync = null;
+            StreamSocket.ConnectedAsync = null;
+            vm.Deactivate();
+            await ResetAccounts();
+        }
     }
 
     private static async Task PersistentPreviewPagingCases()
@@ -3920,7 +4323,7 @@ internal static class Program
         vm.RetryCommand.Execute(null);
         await Until(() => !vm.IsLoading);
         Assert(!vm.CanRetry && vm.SaveOriginalCommand.CanExecute(null), "Successful retry did not enable files");
-        Assert(vm.NextPageCommand.CanExecute(null), "Next page not enabled");
+        Assert(vm.NextPageCommand.CanExecute(null) && vm.ShowPageControls, "Next page not enabled");
         int changes = 0;
         vm.PageChanged += () => changes++;
         vm.NextPageCommand.Execute(null);
@@ -4288,7 +4691,16 @@ internal static class Program
         var plainLine = new BodyLine();
         plainLine.Spans.Add(new BodySpan { Text = "one" });
         plainLine.Spans.Add(new BodySpan { Text = "two" });
-        var plainBlock = RenderedText(EmailBodyPresenter.Build(new[] { plainLine }));
+        var themeBrush = new Windows.UI.Xaml.Media.SolidColorBrush(Windows.UI.Colors.Gray);
+        var plainBlock = RenderedText(EmailBodyPresenter.Build(new[] { plainLine }, null, themeBrush));
+        Assert(ReferenceEquals(plainBlock.Foreground, themeBrush) &&
+            ReferenceEquals(((Windows.UI.Xaml.Documents.Run)plainBlock.Inlines[0]).Foreground, themeBrush),
+            "Native reader lost the page foreground");
+        var readerPage = XDocument.Load(Path.Combine(Root(), "src/UwpApp/Views/EmailDetailPage.xaml"));
+        var bodyHost = readerPage.Descendants().Single(e =>
+            (string)e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "BodyHost");
+        Equal("Segoe UI", (string)bodyHost.Attribute("FontFamily"), "Reader system font");
+        Equal("{ThemeResource AppPrimaryTextBrush}", (string)bodyHost.Attribute("Foreground"), "Reader theme");
         Assert(plainBlock.Inlines.Count == 1 && ((Windows.UI.Xaml.Documents.Run)plainBlock.Inlines[0]).Text == "onetwo",
             "Identical fragments were not coalesced");
         var styledLine = new BodyLine();
@@ -4314,7 +4726,7 @@ internal static class Program
         // End-to-end: an HTML message renders styled lines in the reader.
         await SignIn();
         string htmlBody = Part("<html><body><p>Rendered <b>bold</b> body</p>" +
-            "<a href=\"https://example.com/link\">link</a></body></html>", "text/html");
+            "<a href=\"https://example.com/link\">link</a><img width='1' height='1' src='https://example.com/pixel'></body></html>", "text/html");
         Reply(Open() + Fetch(htmlBody) + "A3 OK fetched\r\n");
         var email = new Email { Id = "INBOX:7:9", Body = "preview", IsRead = true };
         var vm = new EmailDetailViewModel();
@@ -4323,13 +4735,61 @@ internal static class Program
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Text == "bold" && s.Bold), "Reader HTML bold missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.Link == "https://example.com/link"), "Reader HTML link missing");
         Assert(vm.BodyLines.SelectMany(l => l.Spans).All(s => !s.Text.Contains("<html")), "Reader HTML markup leaked");
-        Assert(vm.HasHtmlSource && !vm.UseHtml && vm.ShowTextPager, "Native body must remain visible until HTML DOM is ready");
+        Assert(!vm.BodyLines.SelectMany(l => l.Spans).Any(s => s.IsImage), "Tracking pixel in native view");
+        Assert(vm.CanRestoreHtml && !vm.HasHtmlSource && !vm.IsHtmlLoading && vm.ShowTextPager,
+            "Simple HTML should open in the native themed reader");
+        int beforeOriginal = StreamSocket.Connections.Count;
+        vm.RestoreHtmlView();
+        Equal(beforeOriginal, StreamSocket.Connections.Count, "Original view downloaded simple HTML again");
+        Assert(vm.OriginalRequested && vm.HasHtmlSource && !vm.UseHtml && vm.ShowTextPager, "Native body must remain visible until HTML DOM is ready");
         vm.MarkHtmlReady();
         Assert(vm.UseHtml && !vm.ShowTextPager, "Reader did not select full HTML layout");
         vm.UseTextFallback();
         Assert(!vm.UseHtml && vm.ShowTextPager && vm.BodyLines.Count > 0, "Failed WebView lost readable fallback");
         await vm.CloseAsync();
         StreamSocket.Replies.Clear();
+    }
+
+    private static async Task ComposerFontCases()
+    {
+        const string authored = "<div dir='ltr'><font face='georgia, serif' size='5'>A" +
+            "<span style='FONT-FAMILY: &quot;Courier New&quot;, monospace; font-size:12pt'>" +
+            "<a href='https://example.com'><b>B</b></a></span>C</font>D</div>";
+        string mail = Multi(Part("ABCD"), Part(authored, "text/html"));
+        foreach (int chunk in Chunks)
+        {
+            var records = Parse(mail, chunk, preferHtml: true);
+            var spans = Paged(records, 7).SelectMany(l => l.Spans).ToArray();
+            Equal("ABCD", string.Concat(spans.Select(s => s.Text)), "Font changes changed body text");
+            Equal("Georgia", MailFonts.Name(spans[0].Face), "Gmail face");
+            Equal(24, spans[0].FontPixels, "Gmail large");
+            Equal("Courier New", MailFonts.Name(spans[1].Face), "Nested CSS face");
+            Assert(spans[1].FontPixels == 16 && spans[1].Bold && spans[1].Link == "https://example.com",
+                "CSS size, weight or link lost");
+            Assert(spans[2].Face == spans[0].Face && spans[2].FontPixels == 24 &&
+                spans[3].Face == 0 && spans[3].FontPixels == 0, "Font state leaked");
+            var block = RenderedText(EmailBodyPresenter.Build(Paged(records, 4096)));
+            var first = (Windows.UI.Xaml.Documents.Run)block.Inlines[0];
+            Equal("Georgia", first.FontFamily.Source, "Native run family");
+            Assert(first.FontSize == 24 && block.LineHeight > first.FontSize && block.Inlines.Count == 4,
+                "Runs merged across font boundaries or large text clipped");
+        }
+        var doc = await MessageDocument.CreateAsync(CancellationToken.None, null);
+        try
+        {
+            byte[] data = Encoding.ASCII.GetBytes(mail);
+            await doc.AppendAsync(data, data.Length);
+            doc.Finish();
+            Assert(doc.PreferNative && doc.HtmlSourcePath != null, "Composer fonts forced a WebView");
+            string original = HtmlEmailDocument.Read(doc.HtmlSourcePath);
+            Assert(original.Contains("face=\"georgia, serif\"") && original.Contains("Courier New"), "Original fonts lost");
+        }
+        finally { await doc.DeleteAsync(); }
+        Equal("ABCD", MailPreviewText.FromHtml(authored), "Fonts changed preview text");
+        string comments = HtmlEmailDocument.Build("<!-- x > y --><p>A</p><!-- z --!><p>B</p>");
+        Assert(comments.Contains("<p>A</p><p>B</p>"), "Comment scanning consumed visible text");
+        Assert(MailFonts.Name(MailFonts.Find("https://example.com/a.ttf#Name")) == null,
+            "Untrusted font reference passed to XAML");
     }
 
     private static async Task HtmlLayoutCases()
@@ -4371,7 +4831,7 @@ internal static class Program
         Assert(!hostile.Contains("attacker.test") && !hostile.Contains("alert(") && !hostile.Contains("<form") &&
             !hostile.Contains("<iframe") && !hostile.Contains("file:///"), "Active email markup escaped the filter");
         Assert(hostile.Contains("script-src 'none'") && hostile.Contains("object-src 'none'"), "Missing content policy");
-        string print = HtmlEmailDocument.Build("<link rel='stylesheet' href='https://example.com/print.css' media='print'><template><style>body{display:none}</style></template><noscript><img src='https://example.com/photo.png'></noscript>");
+        string print = HtmlEmailDocument.Build("<link rel='stylesheet' href='https://example.com/print.css' media='print'><template><style>body{display:none}</style></template><noscript><img src='https://example.com/photo.png'></noscript>", externalStyles: true);
         Assert(print.Contains("media=\"print\"") && !print.Contains("body{display:none}") && print.Contains("photo.png"), "Print/template/noscript handling hides email content");
         string responsive = HtmlEmailDocument.Build("<picture><source media='(max-width:400px)' srcset='https://example.com/small.png 1x, https://example.com/large.png 2x'><img src='cid:logo'></picture><style media='print'>img{display:none}</style>");
         Assert(responsive.Contains("srcset=\"https://example.com/small.png 1x, https://example.com/large.png 2x\"") && responsive.Contains("<style media=\"print\">"), "Responsive image or print stylesheet lost");
@@ -4549,23 +5009,86 @@ internal static class Program
         var markup = XDocument.Load(Path.Combine(views, "MainPage.xaml"));
         XNamespace ns = markup.Root.Name.Namespace;
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var pivot = markup.Descendants(ns + "Pivot").Single();
+        var pivot = markup.Descendants(XName.Get("CompactPivot", "using:GmailMobile.Views")).Single();
         Equal("True", (string)pivot.Attribute("IsHeaderItemsCarouselEnabled"), "Native carousel disabled");
-        var header = markup.Descendants(ns + "DataTemplate").Single(t =>
-            (string)t.Attribute(x + "Key") == "CategoryHeaderTemplate");
-        var line = header.Descendants(ns + "Border").Single();
-        Assert(((string)line.Attribute("Visibility")).Contains("Binding IsSelected,") &&
-            line.Parent.Attribute("Height") != null && line.Attribute("CornerRadius") != null &&
-            (string)line.Parent.Attribute("IsHitTestVisible") == "False",
-            "The rounded indicator must stay inside the header without moving or blocking taps");
+        var strip = markup.Descendants(ns + "Grid").Single(t => (string)t.Attribute(x + "Name") == "CategoryStrip");
+        Equal("50", (string)strip.Attribute("Height"), "Category strip height");
+        var button = markup.Descendants(ns + "Style").Single(t => (string)t.Attribute(x + "Key") == "CategoryButton");
+        Equal("46", (string)button.Elements(ns + "Setter").Single(t =>
+            (string)t.Attribute("Property") == "Height").Attribute("Value"), "Category touch target");
+        Assert(markup.Descendants(ns + "Grid").Any(t => (string)t.Attribute("Grid.Row") == "0" &&
+            (string)t.Attribute("Padding") == "12,6,12,3"), "Excess space above the categories");
+        var line = strip.Descendants(ns + "Border").Single(t => (string)t.Attribute(x + "Name") == "CategoryIndicator");
+        Assert(!strip.Ancestors().Contains(pivot) && line.Attribute("Visibility") == null &&
+            line.Attribute("CornerRadius") != null && (string)line.Attribute("IsHitTestVisible") == "False" &&
+            line.Descendants(ns + "TranslateTransform").Count() == 1 &&
+            (string)pivot.Attribute("HeaderTemplate") == "{StaticResource CarouselSpacer}",
+            "Selection must use one persistent indicator outside the recycled Pivot");
+        foreach (double width in new[] { 320d, 360d, 375.5, 480d, 720d, 1366d, 320d })
+            foreach (int index in new[] { 0, 4, 0, 1, 3, 2, 0, 4 })
+            {
+                double left = MailCategory.IndicatorLeft(width, 30, index, 5);
+                Assert(left >= 0 && left + 30 <= width &&
+                    Math.Abs(left + 15 - width / 5 * (index + 0.5)) < 0.001, "Indicator drift");
+            }
         var view = File.ReadAllText(Path.Combine(views, "MainPage.xaml.cs"));
-        Assert(!view.Contains("FindCurrentCategoryHeader") && !view.Contains("CategoryUnderlineOffset") &&
-            pivot.Attribute("LayoutUpdated") == null, "Header tracking still depends on recycled visuals");
+        var motion = MethodBody(view, "private void PositionIndicator(");
+        Assert(motion.Contains("_indicatorMotion?.Stop()") && motion.Contains("IndicatorTranslation.X = target") &&
+            motion.Contains("DoubleAnimation") && motion.Contains("AnimationsEnabled") &&
+            !motion.Contains("Completed +=") && !motion.Contains("VisualTreeHelper") &&
+            pivot.Attribute("LayoutUpdated") == null, "Interrupted slides must preserve the newest selection");
         var list = markup.Descendants(ns + "ListView").Single();
-        Assert((string)list.Attribute("SizeChanged") == "MailboxList_SizeChanged" &&
-            list.Descendants(ns + "Grid").Any(grid => (string)grid.Attribute("Padding") == "8,12,10,12") &&
-            MethodBody(view, "private void MailboxList_SizeChanged(").Contains("e.NewSize.Width < 480"),
-            "Narrow message lists lost compact padding");
+        var row = list.Element(ns + "ListView.ItemTemplate").Element(ns + "DataTemplate").Element(ns + "Grid");
+        Assert(list.Attribute("SizeChanged") == null && (string)row.Attribute("Padding") == "4,7,12,7" &&
+            (string)row.Descendants(ns + "ColumnDefinition").First().Attribute("Width") == "8" &&
+            !row.Descendants(ns + "Border").Any(b => (string)b.Attribute("Background") == "{ThemeResource AppDividerBrush}"),
+            "Mailbox text should align with the 12-pixel header without an in-row divider");
+        var resources = XDocument.Load(Path.Combine(Root(), "src/UwpApp/Themes/AppResources.xaml"));
+        var item = resources.Descendants(ns + "Style").Single(t => (string)t.Attribute(x + "Key") == "AppMessageListItemStyle");
+        var surface = item.Descendants(ns + "ContentPresenter").Single();
+        var divider = item.Descendants(ns + "Border").Single();
+        Assert((string)list.Attribute("ItemContainerStyle") == "{StaticResource AppMessageListItemStyle}" &&
+            surface.Parent == divider.Parent && (string)surface.Attribute("Grid.Row") == "0" &&
+            (string)divider.Attribute("Grid.Row") == "1" && (string)divider.Attribute("Height") == "1" &&
+            (string)divider.Attribute("IsHitTestVisible") == "False" &&
+            (string)divider.Attribute("Background") == "{ThemeResource AppDividerBrush}",
+            "The mailbox divider must be separate from the interactive surface");
+        foreach (var feedback in new[] { "PointerOver", "Pressed" })
+        {
+            var state = item.Descendants(ns + "VisualState").Single(t => (string)t.Attribute(x + "Name") == feedback);
+            Equal((string)surface.Attribute(x + "Name") + ".Background",
+                (string)state.Descendants(ns + "Setter").Single().Attribute("Target"),
+                "Pointer feedback should affect only the message");
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task CompactPivotCases()
+    {
+        var pivot = new CompactPivot();
+        pivot.ApplyTemplate(); // No named template parts.
+        var layout = new Windows.UI.Xaml.Controls.Grid();
+        layout.RowDefinitions.Add(new Windows.UI.Xaml.Controls.RowDefinition { MinHeight = 36 });
+        layout.RowDefinitions.Add(new Windows.UI.Xaml.Controls.RowDefinition());
+        var header = new Windows.UI.Xaml.FrameworkElement { Width = 480, MinHeight = 36 };
+        var content = new Windows.UI.Xaml.FrameworkElement { Row = 1 };
+        var prev = new Windows.UI.Xaml.FrameworkElement();
+        var next = new Windows.UI.Xaml.FrameworkElement();
+        pivot.Parts["PivotLayoutElement"] = layout;
+        pivot.Parts["HeaderClipper"] = header;
+        pivot.Parts["PivotItemPresenter"] = content;
+        pivot.Parts["PreviousButton"] = prev;
+        pivot.Parts["NextButton"] = next;
+        pivot.ApplyTemplate();
+        Assert(header.Width == 480 && header.MaxHeight == 1 && header.MinHeight == 0 &&
+            !header.IsHitTestVisible && prev.Visibility == Windows.UI.Xaml.Visibility.Collapsed &&
+            next.Visibility == Windows.UI.Xaml.Visibility.Collapsed, "Invisible navigation took space or input");
+        Assert(layout.RowDefinitions[0].MaxHeight == 1 && layout.RowDefinitions[0].MinHeight == 0 &&
+            double.IsPositiveInfinity(layout.RowDefinitions[1].MaxHeight), "Incorrect header or content constraint");
+        content.Row = 0;
+        layout.RowDefinitions[0].MaxHeight = 300;
+        pivot.ApplyTemplate();
+        Equal(300d, layout.RowDefinitions[0].MaxHeight, "Unexpected template clipped the messages");
         return Task.CompletedTask;
     }
 
@@ -4599,8 +5122,8 @@ internal static class Program
             Equal(showDetails, code.Contains("BackgroundSyncService.StatusChanged+="),
                 "Timer diagnostic subscription for " + condition);
             if (!showDetails)
-                Assert(!code.Contains("RefreshBrokerStatus") && !code.Contains("LastHandoffStatus") &&
-                    !code.Contains(".StatusChanged"), "Release still processes the diagnostic log");
+                Assert(!code.Contains("RefreshBrokerStatus") && code.Contains("DeliveryCheck_Click") &&
+                    !code.Contains(".StatusChanged"), "Release should take a snapshot only on demand");
             Assert(code.Contains("TestNotificationButton_Click") && code.Contains("NotificationsToggle_Toggled"),
                 "Notification controls disappeared in " + condition);
         }
@@ -4648,7 +5171,7 @@ internal static class Program
         }
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var xaml = XDocument.Load(Path.Combine(app, "Views/MainPage.xaml"));
-        var pivot = xaml.Descendants(ns + "Pivot").Single();
+        var pivot = xaml.Descendants(XName.Get("CompactPivot", "using:GmailMobile.Views")).Single();
         Assert((string)pivot.Attribute("ItemsSource") == "{Binding Categories}" &&
             ((string)pivot.Attribute("SelectedItem")).Contains("TwoWay"), "Native Pivot selection is disconnected");
         Assert(!xaml.Descendants().Attributes().Any(a => a.Name.LocalName.StartsWith("Manipulation", StringComparison.Ordinal)), "Custom swipe gestures still intercept Pivot");
@@ -6624,7 +7147,7 @@ internal static class Program
             Assert(offline.Deferral.IsCompleted, "Offline deferral completed");
             Assert(BackgroundSyncService.LastAttemptUtc > BackgroundSyncService.LastTimerCheckUtc,
                 "Failed timer check masked the last successful check");
-            Equal(BackgroundSyncRunStatus.Completed, BackgroundSyncService.LastRun.Status, "Offline run reported");
+            Equal(BackgroundSyncRunStatus.Partial, BackgroundSyncService.LastRun.Status, "Offline run reported");
             Assert(BackgroundSyncService.LastRun.Sync.Results[0].IsRecoverable, "Offline result recoverable");
 
             // Only a foreground pass reconciles the visible page.
@@ -6757,6 +7280,158 @@ internal static class Program
         }
     }
 
+    private static async Task CursorRecoveryCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        GoalDResetStores(Account.Key);
+        GoalDSaveBaseline(Account.Key, 0, highWater: 49, notified: 49);
+        MailNotificationService.EnsureSubscribed();
+        try
+        {
+            int connections = StreamSocket.Connections.Count;
+            ApplicationDataContainer.FailCursorReads = true;
+            var failed = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Assert(failed.Results.Single().IsRecoverable && !failed.Results.Single().IsSuccess &&
+                StreamSocket.Connections.Count == connections, "Failed read attempted IMAP or silently reset");
+            Assert(!SyncStateStore.RecordNotification(Account.Key, "7", 50, 1) &&
+                !SyncStateStore.RepairInvalid(Account.Key), "Outage allowed destructive mutation");
+            ApplicationDataContainer.FailCursorReads = false;
+            var state = SyncStateStore.Load(Account.Key);
+            Assert(state.HighWaterUid == 49 && state.LastNotifiedUid == 49, "Failed read overwrote a cursor");
+            Reply(ArrivalReply(50));
+            await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Reply(Open() + StatusLine(1, 51) + "* SEARCH\r\nA4 OK search\r\n");
+            await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Equal(1, ToastNotifier.Shown.Count, "Recovery must submit exactly once");
+            var values = ApplicationData.Current.LocalSettings.Values;
+            var storage = values.Single(pair => pair.Key.StartsWith("mail_sync_state_") &&
+                pair.Value.ToString().Contains(Account.Key)).Key;
+            values[storage] = "{broken";
+            var invalid = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Assert(invalid.Results.Single().IsRecoverable && (string)values[storage] == "{broken",
+                "Invalid record was overwritten");
+            Assert(SyncStateStore.RepairInvalid(Account.Key), "Cannot repair invalid state");
+            Reply(Open() + StatusLine(2, 60));
+            var reset = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Assert(reset.Results.Single().IsBaseline && ToastNotifier.Shown.Count == 1 &&
+                !SyncStateStore.RepairInvalid(Account.Key), "Repair replayed history or erased healthy data");
+        }
+        finally
+        {
+            ApplicationDataContainer.FailCursorReads = false;
+            GoalDResetStores(Account.Key);
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task SummaryRecoveryCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        GoalDResetStores(Account.Key);
+        GoalDSaveBaseline(Account.Key, 0, highWater: 49, notified: 49);
+        MailNotificationService.EnsureSubscribed();
+        try
+        {
+            var ids = Enumerable.Range(25, 30).Select(i => i * 2).ToList();
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (attempt == 2)
+                {
+                    ids.RemoveAt(0);
+                    ids.Add(112);
+                    ids.Add(117);
+                }
+                ToastNotifier.ThrowOnShow = attempt < 2;
+                Reply(Open(ids.Count) + StatusLine(ids.Count, ids.Last() + 1) +
+                    "* SEARCH " + string.Join(" ", ids) + "\r\nA4 OK search\r\n" +
+                    string.Concat(ids.Skip(ids.Count - 25).Select(uid =>
+                        HeaderFetch(SyncHeader("From", "Mail"), uid))) + "A5 OK fetch\r\n");
+                var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+                var result = run.Results.Single();
+                Equal(25, result.NewMessages.Count, "Exceeded preview budget");
+                Equal(ids.Count, result.NewMessageCount, "Lost arrivals outside preview page");
+                Equal(attempt < 2 ? 50L : 0L, SyncStateStore.Load(Account.Key).NotificationRetryUid, "Retry floor");
+                Assert(StreamSocket.Connections.Last().Written.Contains("UID SEARCH UID 50:*"), "Incorrect retry search");
+                MailNotificationService.ResetForTests();
+                MailNotificationService.EnsureSubscribed();
+                if (attempt == 0)
+                {
+                    ApplicationDataContainer.FailCursorReads = true;
+                    await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+                    ApplicationDataContainer.FailCursorReads = false;
+                    Equal(50L, SyncStateStore.Load(Account.Key).NotificationRetryUid, "Pending retry erased");
+                    Reply(Open() + StatusLine(0, 109) + "* SEARCH\r\nA4 OK search\r\n");
+                    await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+                    Equal(50L, SyncStateStore.Load(Account.Key).NotificationRetryUid, "One empty search lost pending mail");
+                }
+            }
+            Assert(ToastTexts(ToastNotifier.Shown.Single()).First().Contains("31"), "Summary used preview count");
+            Reply(Open() + StatusLine(31, 118) + "* SEARCH\r\nA4 OK search\r\n");
+            await MailSyncService.RequestAsync(MailSyncTrigger.Background, CancellationToken.None);
+            Equal(1, ToastNotifier.Shown.Count, "Restart replayed accepted summary");
+        }
+        finally
+        {
+            ApplicationDataContainer.FailCursorReads = false;
+            GoalDResetStores(Account.Key);
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task DeliveryScheduleCases()
+    {
+        string[] accounts = { Account.Key, "second@example.com", "third@example.com" };
+        await GoalEAccountAsync(accounts);
+        var settings = MailUpdateSettings.Current;
+        bool enabled = settings.BackgroundChecksEnabled;
+        try
+        {
+            settings.BackgroundChecksEnabled = true;
+            foreach (var key in accounts) DeliveryStatus.Clear(key);
+            var prior = BackgroundSyncService.LastTimerCheckUtc;
+            foreach (var key in accounts)
+            {
+                Reply(Open() + StatusLine(0, 50) + "* SEARCH\r\nA4 OK search\r\n");
+                Reply("* OK ready\r\nA1 OK login\r\n* BYE offline\r\n");
+                Reply("* OK ready\r\nA1 OK login\r\n* BYE offline\r\n");
+                var run = await BackgroundSyncService.RunBackgroundAsync(CancellationToken.None);
+                Equal(key, run.Sync.Results.First().AccountKey, "Full-budget slot did not rotate");
+                Equal(BackgroundSyncRunStatus.Partial, run.Status, "Failure masked by one success");
+                Equal(prior, BackgroundSyncService.LastTimerCheckUtc, "Partial check advanced global success");
+                string report = DeliveryStatus.Describe(key);
+                Assert(report.Contains("Timer") && !report.Contains("@"), "Diagnostic source or privacy");
+            }
+        }
+        finally
+        {
+            settings.BackgroundChecksEnabled = enabled;
+            foreach (var key in accounts) { DeliveryStatus.Clear(key); SyncStateStore.Clear(key); }
+            await ResetAccounts();
+        }
+    }
+
+    private static async Task DismissalCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        GoalDResetStores(Account.Key);
+        GoalDSaveBaseline(Account.Key, 0, highWater: 49, notified: 49);
+        try
+        {
+            var mail = GoalDEmail("INBOX:7:50", "From", "Mail");
+            MailNotificationService.HandleResult(GoalDResult(Account.Key, Account.Address, "7", false, 1, mail));
+            var shown = ToastNotifier.Shown.Single();
+            var other = new ToastNotification(shown.Content) { Tag = shown.Tag, Group = "other" };
+            ToastNotifier.Shown.Add(other);
+            Reply(Open() + "* 1 FETCH (UID 50)\r\nA3 OK exists\r\nA4 NO failed\r\n");
+            await Throws<IOException>(() => EmailService.MarkReadAsync(mail.Id, CancellationToken.None));
+            Equal(2, ToastNotifier.Shown.Count, "Failed read dismissed a toast");
+            Reply(Open() + "* 1 FETCH (UID 50)\r\nA3 OK exists\r\nA4 OK stored\r\n");
+            await EmailService.MarkReadAsync(mail.Id, CancellationToken.None);
+            Equal(other, ToastNotifier.Shown.Single(), "Dismissal crossed accounts");
+        }
+        finally { GoalDResetStores(Account.Key); await ResetAccounts(); }
+    }
+
     private static async Task InterruptedNotificationCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -6838,6 +7513,7 @@ internal static class Program
             Equal("inbox-v7-u101", singleToast.Tag, "Per-message tag");
             Equal(MailNotificationService.BuildMessageArgument(key, single.Id), ToastLaunch(singleToast), "Single launch argument");
             var singleTexts = ToastTexts(singleToast);
+            Equal("Lunch?", singleTexts[0], "Subject is not the toast heading");
             Assert(singleTexts.Any(t => t.Contains("Bob")) && singleTexts.Any(t => t.Contains("Lunch?")) &&
                 singleTexts.Any(t => t == "me@example.com"), "Single toast lacks sender/subject/account: " + string.Join("|", singleTexts));
             NotificationLaunchRecord record;
@@ -6857,12 +7533,13 @@ internal static class Program
             var m1 = GoalDEmail("INBOX:7:102", "Carol <carol@example.com>", "One");
             var m2 = GoalDEmail("INBOX:7:103", "Dan <dan@example.com>", "Two");
             Equal(1, MailNotificationService.HandleResult(
-                GoalDResult(key, "me@example.com", "7", false, 2, m1, m2)), "Summary toast shown");
+                GoalDResult(key, "me@example.com", "7", false, 2, m2, m1)), "Summary toast shown");
             Equal(3, ToastNotifier.Shown.Count, "Multiple messages must not flood");
             var summaryToast = ToastNotifier.Shown[2];
             Equal("summary-v7-u103", summaryToast.Tag, "Summary tag");
             Equal(MailNotificationService.BuildSummaryArgument(key), ToastLaunch(summaryToast), "Summary launch argument");
             Assert(ToastTexts(summaryToast).Any(t => t.Contains("2")), "Summary title lacks count");
+            Assert(ToastTexts(summaryToast)[1].Contains("Dan"), "Summary must show newest UID");
             string summaryTarget;
             Assert(NotificationLaunchStore.TryGetSummaryTarget(key, out summaryTarget) && summaryTarget == key,
                 "Summary target not recorded");
@@ -6988,10 +7665,14 @@ internal static class Program
             // SuppressPopup=true; replay after leaving foreground is deduped.
             MailNotificationService.ForegroundOverrideForTests = true;
             settings.NotifyWhileForeground = false;
-            var foregroundMail = GoalDEmail("INBOX:7:111", "B <b@example.com>", "S111");
+            var foregroundMail = GoalDEmail("INBOX:7:111", "<p>Bob</p> <b@example.com>", "&lt;p&gt;Lunch &amp;amp; tea&lt;/p&gt;");
             Equal(1, MailNotificationService.HandleResult(
                 GoalDResult(key, "me@example.com", "7", false, 1, foregroundMail)), "Foreground Action Center toast missing");
             Equal(1, ToastNotifier.Shown.Count, "Foreground preference dropped toast");
+            var details = ToastTexts(ToastNotifier.Shown.Last());
+            Equal("Lunch & tea", details[0], "Escaped tags in toast heading");
+            Equal("Bob <b@example.com>", details[1], "Markup in toast sender");
+            Equal("<p>Bob</p> <b@example.com>", foregroundMail.From, "Notification mutated reply target");
             Assert(ToastNotifier.Shown.Last().SuppressPopup, "Foreground-disabled toast must suppress popup");
             MailNotificationService.ForegroundOverrideForTests = false;
             Equal(0, MailNotificationService.HandleResult(
@@ -7001,7 +7682,8 @@ internal static class Program
             MailNotificationService.ForegroundOverrideForTests = true;
             settings.NotifyWhileForeground = true;
             Equal(1, MailNotificationService.HandleResult(GoalDResult(key, "me@example.com", "7", false, 1,
-                GoalDEmail("INBOX:7:112", "C <c@example.com>", "S112"))), "Foreground-enabled toast missing");
+                GoalDEmail("INBOX:7:112", "C <c@example.com>", "<p>&nbsp;</p>"))), "Foreground-enabled toast missing");
+            Equal("C <c@example.com>", ToastTexts(ToastNotifier.Shown.Last())[0], "Missing subject did not promote the sender");
             Equal(2, ToastNotifier.Shown.Count, "Foreground-enabled toast count");
             Assert(!ToastNotifier.Shown.Last().SuppressPopup, "Foreground-enabled toast must not suppress popup");
             settings.NotifyWhileForeground = false;
@@ -7051,9 +7733,71 @@ internal static class Program
         return GoalDLiveTileCasesAsync();
     }
 
+    private static Task MalformedMarkupCases()
+    {
+        foreach (var source in new[]
+        {
+            "<P dir='ltr'>One &amp; two</P><div>Three</div>",
+            "<div dir='ltr'>&lt;p&gt;One &amp;amp; two&lt;/p&gt;&lt;p&gt;Three&lt;/p&gt;</div>",
+            "&lt;p&gt;One &amp;amp; two&lt;/p&gt;&lt;div&gt;Three&lt;/div&gt;",
+            "&amp;lt;p&amp;gt;One &amp;amp;amp; two&amp;lt;/p&amp;gt;&amp;lt;div&amp;gt;Three&amp;lt;/div&amp;gt;",
+            "\r\n<!-- generator -->\r\n<div>One &amp; two<br>Three</div>"
+        })
+        foreach (var type in new[] { "text/plain", "text/html" })
+        foreach (var encoding in new[] { "8bit", "quoted-printable", "base64" })
+        {
+            string body = encoding == "base64" ? Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) :
+                encoding == "8bit" ? source : source.Replace("=", "=3D").Replace("<", "=3C").Insert(2, "=\r\n");
+            string message = Part(body, type, encoding);
+            var parsed = MailMime.Parse(Encoding.UTF8.GetBytes(message));
+            Equal("One & two Three", parsed.Snippet, "Unexpected markup in preview " + encoding);
+            foreach (int chunk in new[] { 1, 7, 8192 })
+                Equal(parsed.Snippet, MailPreviewText.Plain(Text(Paged(Parse(message, chunk), 256))),
+                    "Reader/preview disagree " + type + " " + encoding + " chunk " + chunk);
+        }
+        var inferred = Paged(Parse(Part("<p><a href='https://example.com'>word</a><img src='https://example.com/a'></p>"), 3), 256);
+        Assert(inferred.SelectMany(l => l.Spans).All(s => !s.IsImage && s.Link == null),
+            "Inferred HTML enabled a remote resource or link");
+        var crossing = "&lt;p&gt;" + new string('x', 2037) + "&lt;/p&gt;";
+        Equal(new string('x', 2037), Text(Paged(Parse(Part(crossing), 1), 256)).Trim(), "Split escaped closing tag");
+        const string example = "Type <p> to start. 2 < 3 and <user@example.com>";
+        Equal(example, MailPreviewText.Readable(example), "Code and addresses must survive");
+        Equal("Hi", MailMime.Parse(Encoding.UTF8.GetBytes("Subject: greeting\n\n<p>Hi</p>")).Snippet, "Missing content type");
+        Equal("Hi", MailMime.Parse(Encoding.UTF8.GetBytes(Part("<p>Hi</p><div cla"))).Snippet, "Truncated tag");
+        return Task.CompletedTask;
+    }
+
+    private static async Task PreviewSelectionCases()
+    {
+        string mixed = Multi(Part("wrong file", "text/plain; name=notes.txt"),
+            Part("<p>Actual message</p>", "text/html"), Part("later disclaimer"))
+            .Replace("multipart/alternative", "multipart/mixed");
+        Equal("Actual message", MailMime.Parse(Encoding.UTF8.GetBytes(mixed)).Snippet, "Selected attached text");
+        string nested = Multi(Multi(Part(" "), Part("<div>Nested</div>", "text/html"))
+            .Replace("boundary=B", "boundary=B-long").Replace("--B", "--B-long"));
+        Equal("Nested", MailMime.Parse(Encoding.UTF8.GetBytes(nested.Replace("\r\n", "\n"))).Snippet,
+            "Nested boundary prefixes or LF-only MIME failed");
+        var legacy = Encoding.GetEncoding(1251).GetBytes("Привет");
+        Equal("Привет", MailMime.Parse(Encoding.UTF8.GetBytes(Part(Convert.ToBase64String(legacy),
+            "text/plain;\r\n charset=cp1251", "base64"))).Snippet, "Folded legacy charset");
+        await SignIn();
+        var snapshot = PreviewSnapshot(876);
+        snapshot.Emails[0].Snippet = "<p>Cached &amp; readable</p>";
+        snapshot.Emails[0].Body = "&lt;p&gt;Cached body&lt;/p&gt;";
+        await PreviewCacheService.SaveAsync(Account.Key, "INBOX", "primary", snapshot);
+        var saved = await PreviewCacheService.LoadAsync(Account.Key, "INBOX", "primary");
+        Equal("Cached & readable", saved.Emails[0].Snippet, "Offline cached markup");
+        Equal("Cached body", saved.Emails[0].Body, "Offline cached reader text");
+        Equal(snapshot.FirstPageCursor, saved.FirstPageCursor, "Preview repair discarded paging state");
+        await ClearPreviewCaches();
+        await ResetAccounts();
+    }
+
     private static Task PreviewTextCases()
     {
         Equal("Hello & welcome Next line", MailPreviewText.FromHtml("<html><head><style>.bad{color:red}</style></head><body><p>Hello &amp; welcome</p><div>Next line</div></body></html>"), "HTML formatting/entity cleanup");
+        Equal("Re: Meeting", MailPreviewText.Header("Re: <p>Meeting</p>"), "Reply header still contains markup");
+        Equal("Visible", MailPreviewText.FromHtml("<div title='" + new string('a', 20000) + "'>Visible</div>"), "Long quoted attribute hid the message");
         Equal("Visible", MailPreviewText.FromHtml("<p>Visible</p><script>hidden code"), "Truncated script leaked into preview");
         Equal("Visible", MailPreviewText.FromHtml("<p>Visible</p><!-- unfinished comment"), "Truncated comment leaked");
         Equal("2 < 3 && 5 > 4; <b>example</b>", MailPreviewText.Plain("2 < 3 && 5 > 4; <b>example</b>"), "Intentional plain text was stripped");
@@ -7375,7 +8119,7 @@ internal static class Program
             "Deprecated ToastCapable attribute must not appear on uap:VisualElements");
         var identity = manifest.Descendants().First(e => e.Name.LocalName == "Identity");
         Assert((string)identity.Attribute("Publisher") == "CN=GmailMobile Lumia", "Manifest publisher changed");
-        Assert((string)identity.Attribute("Version") == "1.1.0.0", "Manifest version changed");
+        Assert((string)identity.Attribute("Version") == "1.2.0.0", "Manifest version changed");
 
         string appSource = File.ReadAllText(Path.Combine(root, "App.xaml.cs"));
         Assert(appSource.Contains("OnActivated") && appSource.Contains("ToastNotificationActivatedEventArgs") &&
@@ -7920,6 +8664,38 @@ internal static class Program
         }
     }
 
+    private static async Task MailboxRecoveryWakeCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        var vm = new MainPageViewModel();
+        InboxLiveService.Options = new IdleLiveOptions { BackoffSeconds = new[] { 120 } };
+        try
+        {
+            Reply("");
+            StreamSocket.ConnectedAsync = socket => throw new System.Runtime.InteropServices.COMException(
+                "refused", unchecked((int)0x800704C9));
+            await InboxLiveService.StartAsync();
+            await WaitUntil(() => InboxLiveService.State == InboxLiveConnectionState.Backoff, "refused live connection");
+            StreamSocket.ConnectedAsync = null;
+            InboxLiveService.MailboxReachable(new MailAccount("other@example.com", "irrelevant"));
+            Equal(InboxLiveConnectionState.Backoff, InboxLiveService.State, "Other account interrupted delay");
+            var mailbox = GoalEScript(PreviewPage(49));
+            mailbox.End();
+            GoalEScript(GoalEIdleOpen() + "+ idling\r\n");
+            vm.Activate();
+            await GoalEWaitForIdle();
+            await WaitForIdle(vm);
+            Assert(vm.Emails.Single().Id == "INBOX:7:49" && InboxLiveService.LastError == null,
+                "Mailbox recovery failed to restore foreground IDLE");
+        }
+        finally
+        {
+            StreamSocket.ConnectedAsync = null;
+            vm.Deactivate();
+            await GoalEResetAsync();
+        }
+    }
+
     private static async Task GoalEReconnectBackoffCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -7949,14 +8725,44 @@ internal static class Program
             await GoalEWaitForIdle();
             await Task.Delay(50);
             script.End();
-            await WaitUntil(() => InboxLiveService.ReconnectAttempts >= 2,
-                "failure after a stable connection");
+            await WaitUntil(() =>
+            {
+                lock (delays) return delays.Count >= 2;
+            }, "failure after a stable connection");
+            Assert(InboxLiveService.CurrentSession == null && StreamSocket.Connections.Last().IsDisposed,
+                "Failed listener remained open during reconnect delay");
             lock (delays)
             {
                 Assert(delays.Count >= 2, "Backoff delays were not observed");
                 Equal(TimeSpan.FromSeconds(1), delays[0], "First bounded delay");
                 Equal(TimeSpan.FromSeconds(1), delays[1],
                     "Stable connection must reset reconnect backoff");
+            }
+        }
+        finally { await GoalEResetAsync(); }
+    }
+
+    private static async Task LiveCleanupCases()
+    {
+        await GoalEAccountAsync(Account.Address);
+        try
+        {
+            foreach (bool stalled in new[] { false, true })
+            {
+                GoalEScript(GoalEIdleOpen());
+                using (var session = new GmailIdleSession(Account, CancellationToken.None))
+                {
+                    await session.ConnectAsync();
+                    var socket = StreamSocket.Connections.Last();
+                    var loop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Task close = InboxLiveService.CloseSessionAfterLoopAsync(session, loop.Task);
+                    Assert(!socket.IsDisposed && !close.IsCompleted, "Disposed while cancellation was pending");
+                    if (!stalled) loop.SetResult(true);
+                    Assert(await Task.WhenAny(close, Task.Delay(2500)) == close, "Cleanup waited indefinitely");
+                    await close;
+                    Assert(socket.IsDisposed, "Old listener leaked after shutdown");
+                    if (stalled) loop.SetResult(true);
+                }
             }
         }
         finally { await GoalEResetAsync(); }
@@ -7989,7 +8795,7 @@ internal static class Program
                 InboxLiveService.CurrentSession != null &&
                 InboxLiveService.State == InboxLiveConnectionState.Idle,
                 "new account live session");
-            Assert(firstSocket.IsDisposed, "The old account socket was not closed");
+            await WaitUntil(() => firstSocket.IsDisposed, "old account socket cleanup", 1000);
             Equal(connections + 1, StreamSocket.Connections.Count,
                 "Exactly one new live connection after the switch");
             Assert(InboxLiveService.AccountSwitchCount >= 1, "Account switch was not counted");
@@ -8060,6 +8866,45 @@ internal static class Program
     }
 
     // ---- Goal E socket broker ----
+    private static async Task GitHubReleaseCases()
+    {
+        const string bundle = "GmailMobile_1.2.0.0_arm.appxbundle";
+        string Asset(string name) => "{\"state\":\"uploaded\",\"name\":\"" + name +
+            "\",\"browser_download_url\":\"https://example.org/ignored\"}";
+        string json = "{\"tag_name\":\"Release\",\"draft\":false,\"prerelease\":false,\"assets\":[" +
+            Asset(bundle) + "]}";
+        GitHubRelease Parse(string data) => GitHubRelease.Parse(Encoding.UTF8.GetBytes(data));
+        var result = Parse(json);
+        Equal(new Version(1, 2, 0, 0), result.Version, "Read the full package version");
+        Equal("https://github.com/AlexGromov63/GmailMobileForLumia/releases/download/Release/" + bundle,
+            result.DownloadUri.AbsoluteUri, "Download must stay in the official repository");
+        var multi = Parse(json.Replace("Release", "v1.2").Replace(Asset(bundle),
+            Asset(bundle.Replace("1.2.0.0", "1.2.0.10")) + "," +
+            Asset(bundle.Replace("1.2.0.0", "1.2.0.2")) + "," + Asset(bundle)));
+        Equal(new Version(1, 2, 0, 10), multi.Version, "Asset order and lexical versions");
+        Assert(Parse(json.Replace("1.2.0.0", "1.1.0.0")).Version < result.Version, "Older version ordering");
+        foreach (string invalid in new[] { json.Replace("Release", "../other"), json.Replace("uploaded", "new"),
+            json.Replace("draft\":false", "draft\":true"), json.Replace("prerelease\":false", "prerelease\":true"),
+            json.Replace(Asset(bundle), ""), json.Replace("_arm.", "_x86."), json.Replace("1.2.0.0", "1.2.0"),
+            json.Replace("GmailMobile_", "GmailMobilePreview_"),
+            json.Replace("1.2.0.0", "1.65536.0.0"), json.Replace(bundle, bundle + ".zip") })
+            Assert(Parse(invalid) == null, "Invalid bundle offered: " + invalid);
+
+        try
+        {
+            await GitHubRelease.CheckAsync(new CancellationToken(true));
+            throw new Exception("Cancelled check ran");
+        }
+        catch (OperationCanceledException) { }
+
+        string app = Path.Combine(Root(), "src/UwpApp");
+        var callers = Directory.GetFiles(app, "*.cs", SearchOption.AllDirectories)
+            .Where(file => File.ReadAllText(file).Contains("GitHubRelease.CheckAsync(")).ToArray();
+        Assert(callers.Length == 1 && Path.GetFileName(callers[0]) == "SettingsPage.xaml.cs" &&
+            MethodBody(File.ReadAllText(callers[0]), "private async void CheckRelease_Click").Contains("GitHubRelease.CheckAsync("),
+            "Update request must be confined to the Settings button");
+    }
+
     private static async Task BackgroundUpdateCases()
     {
         await GoalEAccountAsync(Account.Address);
@@ -8069,6 +8914,7 @@ internal static class Program
         string originalPackage = id.FullName;
         try
         {
+            id.FullName = "GmailMobile_1.1.0.0_x86__test";
             settings.BackgroundChecksEnabled = true;
             await BackgroundSyncService.EnsureRegisteredAsync();
             await SocketBrokerService.EnsureRegisteredAsync();
@@ -8077,7 +8923,7 @@ internal static class Program
                 .Single(t => t.Name == BackgroundSyncService.TaskName);
             var oldSocket = await GoalECreateBrokeredSocketAsync("old-version", new ScriptedStream(""), Account.Key);
             int resets = BackgroundExecutionManager.RemoveCount;
-            id.FullName = "GmailMobile_1.1.0.1_x86__test";
+            id.FullName = "GmailMobile_1.2.0.0_x86__test";
             await Task.WhenAll(SocketBrokerService.EnsureRegisteredAsync(), BackgroundSyncService.EnsureRegisteredAsync());
             Equal(resets + 1, BackgroundExecutionManager.RemoveCount, "Package access refresh count");
             Assert(oldTimer.IsUnregistered && oldBroker.IsUnregistered && oldSocket.IsDisposed,
@@ -8089,7 +8935,7 @@ internal static class Program
             Assert(registrations.All(key => BackgroundTaskRegistration.AllTasks.ContainsKey(key)),
                 "Same version restarted the timer or broker");
 
-            id.FullName = "GmailMobile_1.1.0.2_x86__test";
+            id.FullName = "GmailMobile_1.2.0.1_x86__test";
             BackgroundExecutionManager.NextStatus = BackgroundAccessStatus.DeniedByUser;
             await Task.WhenAll(BackgroundSyncService.EnsureRegisteredAsync(), SocketBrokerService.EnsureRegisteredAsync());
             Equal(0, BackgroundTaskRegistration.AllTasks.Count, "Upgrade ignored background denial");
@@ -9251,8 +10097,8 @@ internal static class Program
                 "Concurrent ownership created an unexpected connection");
             if (InboxLiveService.HandBackCount == 1)
             {
-                Assert(oldSocket.IsDisposed && !wake.IsDisposed,
-                    "Handback left both old and replacement sockets alive");
+                await WaitUntil(() => oldSocket.IsDisposed, "replaced listener cleanup", 1000);
+                Assert(!wake.IsDisposed, "Handback disposed the replacement socket");
             }
             else
             {

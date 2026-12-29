@@ -63,6 +63,13 @@ namespace GmailMobile.Models
             }
         }
 
+        internal static double IndicatorLeft(double viewport, double width, int index, int count)
+        {
+            if (count <= 0 || index < 0 || index >= count || viewport <= width) return 0;
+            return System.Math.Max(0, System.Math.Min(viewport - width,
+                viewport * (index + 0.5) / count - width / 2));
+        }
+
         internal const double MinimumHeaderWidth = 84;
         private double headerWidth = MinimumHeaderWidth;
         public double HeaderWidth

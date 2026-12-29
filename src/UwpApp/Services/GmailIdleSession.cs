@@ -650,16 +650,17 @@ namespace GmailMobile.Services
 
         public void Dispose()
         {
-            if (disposed) return;
-            disposed = true;
             lock (stateLock)
             {
+                if (disposed) return;
+                disposed = true;
                 try { idleWaitCts?.Cancel(); }
                 catch (Exception) { }
             }
+            // A late continuation after a forced close must see a closed
+            // connection, never a null reference. Transfer detaches separately.
             try { wire?.Dispose(); }
             catch (Exception) { }
-            wire = null;
         }
 
         internal static async Task WithCancellation(Task task, CancellationToken cancellation)

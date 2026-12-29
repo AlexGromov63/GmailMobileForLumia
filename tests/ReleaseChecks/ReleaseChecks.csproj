@@ -19,6 +19,7 @@
          catch scope or member errors in the body presenter. -->
     <Compile Include="../../src/UwpApp/Views/EmailBodyPresenter.cs" />
     <Compile Include="../../src/UwpApp/Views/EmailHtmlPresenter.cs" />
+    <Compile Include="../../src/UwpApp/Views/CompactPivot.cs" />
     <Compile Include="../../src/UwpApp/Views/SafeVisualTree.cs" />
     <!-- Compiled against the ContentDialog/ListView substitutes so the
          one-shot pending-action contract is exercised, not just parsed. -->

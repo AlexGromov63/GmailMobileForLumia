@@ -35,23 +35,43 @@ namespace GmailMobile.ViewModels
         public string PageBody { get; private set; }
         public IReadOnlyList<BodyLine> BodyLines { get; private set; } = NoLines;
         internal string HtmlSourcePath { get; private set; }
-        private string failedHtmlPath;
+        private string alternateHtmlPath;
         private bool htmlReady;
+        internal bool OriginalRequested { get; private set; }
         public bool UseHtml => htmlReady && !string.IsNullOrEmpty(HtmlSourcePath);
         public bool HasHtmlSource => !string.IsNullOrEmpty(HtmlSourcePath);
         public bool IsHtmlLoading => HasHtmlSource && !htmlReady;
         public bool IsReaderBusy => IsLoading || IsHtmlLoading;
         public string ReaderStatus => IsLoading ? LoadStatus : IsHtmlLoading ? AppStrings.Current.ReaderRendering : "";
         public bool ShowTextPager => !UseHtml;
+        public bool ShowPageControls => ShowTextPager && availablePages > 1 && !IsLoading;
         public bool CanRestoreHtml => !closed && !HasHtmlSource &&
-            !string.IsNullOrEmpty(failedHtmlPath) && documentSession?.IsCurrent == true;
-        private void SetHtmlSource(string path)
+            !string.IsNullOrEmpty(alternateHtmlPath) && documentSession?.IsCurrent == true;
+        // Decide before creating a WebView. Keep the saved original available
+        // and respect a manual switch during progressive download.
+        private void OfferHtml(string path, bool preferNative)
         {
-            if (path == failedHtmlPath) path = null;
+            if (alternateHtmlPath != null && alternateHtmlPath != path)
+            {
+                alternateHtmlPath = null;
+                Notify(nameof(CanRestoreHtml));
+            }
+            if (preferNative && path != null && path != HtmlSourcePath && path != alternateHtmlPath)
+            {
+                alternateHtmlPath = path;
+                Notify(nameof(CanRestoreHtml));
+            }
+            SetHtmlSource(path);
+        }
+
+        private void SetHtmlSource(string path, bool originalRequested = false)
+        {
+            if (path == alternateHtmlPath) path = null;
             if (HtmlSourcePath == path) return;
+            OriginalRequested = path != null && originalRequested;
             HtmlSourcePath = path;
             htmlReady = false;
-            Notify(nameof(HtmlSourcePath)); Notify(nameof(CanRestoreHtml)); Notify(nameof(HasHtmlSource)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus));
+            Notify(nameof(HtmlSourcePath)); Notify(nameof(CanRestoreHtml)); Notify(nameof(HasHtmlSource)); Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(ShowPageControls)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus));
             UpdateCommands();
         }
         internal bool MarkHtmlReady()
@@ -60,7 +80,7 @@ namespace GmailMobile.ViewModels
             if (!htmlReady)
             {
                 htmlReady = true;
-                Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); UpdateCommands();
+                Notify(nameof(UseHtml)); Notify(nameof(ShowTextPager)); Notify(nameof(ShowPageControls)); Notify(nameof(IsHtmlLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); UpdateCommands();
             }
             if (document?.Complete == true) PopulateAttachments();
             return true;
@@ -89,17 +109,17 @@ namespace GmailMobile.ViewModels
             if (closed) return;
             // Repeated native failure/readable requests must keep the original
             // source available for the user's explicit switch back to HTML.
-            if (HasHtmlSource) failedHtmlPath = HtmlSourcePath;
+            if (HasHtmlSource) alternateHtmlPath = HtmlSourcePath;
             SetHtmlSource(null);
+            // Changing the source already tells the page to render text.
             if (document?.Complete == true) PopulateAttachments();
-            Notify(nameof(BodyLines));
         }
         internal void RestoreHtmlView()
         {
             if (!CanRestoreHtml || busy) return;
-            string path = failedHtmlPath;
-            failedHtmlPath = null;
-            SetHtmlSource(path);
+            string path = alternateHtmlPath;
+            alternateHtmlPath = null;
+            SetHtmlSource(path, originalRequested: true);
         }
 
         internal async Task ReturnToTopAsync()
@@ -133,16 +153,6 @@ namespace GmailMobile.ViewModels
             if (closed || !session.IsCurrent || !ReferenceEquals(session, documentSession) ||
                 !ReferenceEquals(current, document) || path == null) return null;
             return path;
-        }
-        public string AvatarInitial
-        {
-            get
-            {
-                string name = SelectedEmail?.DisplaySender ?? "";
-                foreach (char c in name)
-                    if (char.IsLetterOrDigit(c)) return char.ToUpperInvariant(c).ToString();
-                return "?";
-            }
         }
         public string PageInfo => (page + 1) + " / " + availablePages + (IsLoading ? "+" : "");
         public string LoadStatus { get; private set; }
@@ -260,9 +270,8 @@ namespace GmailMobile.ViewModels
             expectedAccountKey = AccountStore.NormalizeKey(accountKey) ?? AuthService.Current?.Key;
             SelectedEmail = preview;
             Notify(nameof(SelectedEmail));
-            Notify(nameof(AvatarInitial));
             bodyDecoder.Reset();
-            SetPage(preview.Body, flush: true);
+            SetPage(AppStrings.IsPreviewPlaceholder(preview.Body) ? preview.PreviewLine : preview.Body, flush: true);
             return StartAsync();
         }
 
@@ -279,7 +288,7 @@ namespace GmailMobile.ViewModels
         private void ResetDocumentPresentation()
         {
             ++documentGeneration;
-            failedHtmlPath = null;
+            alternateHtmlPath = null;
             SetHtmlSource(null);
             page = 0; availablePages = 1;
             bodyDecoder.Reset();
@@ -301,7 +310,7 @@ namespace GmailMobile.ViewModels
             int current = ++generation;
             accountChanged = false;
             documentSession = null;
-            failedHtmlPath = null;
+            alternateHtmlPath = null;
             SetHtmlSource(null);
             IsLoading = true;
             canRetry = false;
@@ -333,14 +342,17 @@ namespace GmailMobile.ViewModels
                 {
                     if (closed || current != generation || documentIdentity != documentGeneration ||
                         !IsLoading || !load.IsCurrent || !ReferenceEquals(documentSession, load)) return;
-                    SetHtmlSource(p.HtmlSourcePath);
+                    OfferHtml(p.HtmlSourcePath, p.PreferNative);
                     availablePages = Math.Max(1, (p.Characters + MessageDocument.PageChars - 1) / MessageDocument.PageChars);
                     if (page == 0 && !string.IsNullOrEmpty(p.FirstPage) && PageBody != p.FirstPage)
                     {
                         bodyDecoder.Reset();
                         SetPage(p.FirstPage, flush: false);
                     }
-                    LoadStatus = AppStrings.Current.ReaderLoading + " " + (p.Downloaded / 1024) + " / " + (p.Total / 1024) + " " + AppStrings.Current.ReaderKiB;
+                    var strings = AppStrings.Current;
+                    LoadStatus = p.Total > 0 ? string.Format(strings.Culture, strings.ReaderProgress,
+                        Math.Min(100d, 100d * p.Downloaded / p.Total), Math.Ceiling(p.Downloaded / 1024d),
+                        Math.Ceiling(p.Total / 1024d)) : strings.ReaderLoading;
                     Notify(nameof(LoadStatus)); Notify(nameof(ReaderStatus)); Notify(nameof(PageInfo)); UpdateCommands();
                 });
 
@@ -378,19 +390,35 @@ namespace GmailMobile.ViewModels
                 }
                 load.EnsureCurrent();
                 if (closed || !ReferenceEquals(documentSession, load)) return;
-                SetHtmlSource(document.HtmlSourcePath);
+                OfferHtml(document.HtmlSourcePath, document.PreferNative);
                 availablePages = document.Pages;
                 PopulateAttachments();
                 LastError = document.Notice;
                 await fileGate.WaitAsync(token);
                 try
                 {
-                    bodyDecoder.Reset();
-                    SetPage(await document.ReadPageAsync(page), flush: page + 1 >= availablePages);
-                    PageChanged?.Invoke();
+                    var raw = await document.ReadPageAsync(page);
+                    // Reuse a fully decoded progressive snapshot. Only flush
+                    // a final partial record, or decode a changed snapshot.
+                    if (!ReferenceEquals(raw, PageBody) || (availablePages == 1 && bodyDecoder.HasPending))
+                    {
+                        bodyDecoder.Reset();
+                        SetPage(raw, flush: page + 1 >= availablePages);
+                    }
                 }
                 finally { fileGate.Release(); }
                 load.EnsureCurrent();
+                // Long headers can fill the list's entire bounded IMAP prefix.
+                // Reuse the decoded body only after a successful, current load.
+                if (!closed && SelectedEmail.IsPartial && SelectedEmail.PreviewLine.Length == 0 && page == 0)
+                {
+                    string snippet = MailPreviewText.FromLines(BodyLines);
+                    if (snippet.Length != 0 && snippet != AppStrings.Current.ReaderNoReadableText)
+                    {
+                        SelectedEmail.Body = snippet;
+                        SelectedEmail.Snippet = snippet;
+                    }
+                }
                 BeginMarkRead(load);
                 LoadStatus = "";
             }
@@ -431,8 +459,7 @@ namespace GmailMobile.ViewModels
             SelectedEmail?.RefreshLanguage();
             // Attachment rows format their size with the active culture.
             foreach (var attachment in Attachments) attachment.NotifyDisplayNameChanged();
-            // The avatar and image placeholders are localized at render time.
-            Notify(nameof(AvatarInitial));
+            // Image placeholders are localized at render time.
             Notify(nameof(ReaderStatus));
             Notify(nameof(BodyLines));
         }
@@ -632,7 +659,7 @@ namespace GmailMobile.ViewModels
         {
             Notify(nameof(IsLoading)); Notify(nameof(IsReaderBusy)); Notify(nameof(ReaderStatus)); Notify(nameof(IsDeleting)); Notify(nameof(CanRetry));
             Notify(nameof(ShowLoadCommands)); Notify(nameof(LoadStatus)); Notify(nameof(CanRestoreHtml)); Notify(nameof(CanReply));
-            Notify(nameof(LastError)); Notify(nameof(PageInfo)); UpdateCommands();
+            Notify(nameof(LastError)); Notify(nameof(PageInfo)); Notify(nameof(ShowPageControls)); UpdateCommands();
         }
         private void UpdateCommands()
         {

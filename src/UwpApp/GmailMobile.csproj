@@ -134,6 +134,8 @@
     <Compile Include="Services\MailMime.cs" />
     <Compile Include="Services\MailUpdateSettings.cs" />
     <Compile Include="Services\PlatformDiagnostics.cs" />
+    <Compile Include="Services\DeliveryStatus.cs" />
+    <Compile Include="Services\GitHubRelease.cs" />
     <Compile Include="Services\MailSyncService.cs" />
     <Compile Include="Services\MessageCacheService.cs" />
     <Compile Include="Services\MessageDocument.cs" />
@@ -160,6 +162,7 @@
     <Compile Include="ViewModels\ComposeEmailViewModel.cs" />
     <Compile Include="ViewModels\EmailDetailViewModel.cs" />
     <Compile Include="ViewModels\MainPageViewModel.cs" />
+    <Compile Include="ViewModels\MailboxSearch.cs" />
     <Compile Include="Views\ComposeEmailPage.xaml.cs">
       <DependentUpon>ComposeEmailPage.xaml</DependentUpon>
     </Compile>
@@ -167,9 +170,11 @@
     <Compile Include="Views\EmailDetailPage.xaml.cs">
       <DependentUpon>EmailDetailPage.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Views\MainPage.Search.cs" />
     <Compile Include="Views\MainPage.xaml.cs">
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Views\CompactPivot.cs" />
     <Compile Include="Views\SafeVisualTree.cs" />
     <Compile Include="Views\AccountDialog.xaml.cs">
       <DependentUpon>AccountDialog.xaml</DependentUpon>

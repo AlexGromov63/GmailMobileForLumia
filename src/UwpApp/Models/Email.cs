@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using GmailMobile.Localization;
+using GmailMobile.Services;
 
 namespace GmailMobile.Models
 {
@@ -8,10 +9,64 @@ namespace GmailMobile.Models
     {
         public string Id { get; set; } = string.Empty;
         public string ThreadId { get; set; } = string.Empty;
-        public string From { get; set; } = string.Empty;
+        // Search and virtualized rows read the same formatted headers often.
+        // Keep localization fallbacks dynamic and invalidate on raw changes.
+        private string from = string.Empty, subject = string.Empty;
+        private string formattedFrom, formattedSubject;
+        public string From
+        {
+            get => from;
+            set { from = value; formattedFrom = null; }
+        }
         public string To { get; set; } = string.Empty;
-        public string Subject { get; set; } = string.Empty;
-        public string Snippet { get; set; } = string.Empty;
+        public string Subject
+        {
+            get => subject;
+            set { subject = value; formattedSubject = null; }
+        }
+        private string snippet = string.Empty;
+        public string Snippet
+        {
+            get => snippet;
+            set
+            {
+                if (snippet == value) return;
+                snippet = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Snippet)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PreviewLine)));
+            }
+        }
+        public string PreviewLine => AppStrings.IsPreviewPlaceholder(Snippet) ? string.Empty : Snippet;
+
+        // Keep the full mailbox and unmodified headers for details and replies.
+        // Sent mail and drafts are identified by their recipient in the list.
+        private bool Outgoing => !string.IsNullOrWhiteSpace(To) && Id != null &&
+            (Id.StartsWith("SENT:", StringComparison.Ordinal) || Id.StartsWith("DRAFTS:", StringComparison.Ordinal));
+        public string Correspondent
+        {
+            get
+            {
+                string address = Outgoing ? MailPreviewText.Sender(To) : DisplaySender;
+                int open = address.LastIndexOf('<');
+                if (open >= 0 && address.EndsWith(">", StringComparison.Ordinal) &&
+                    address.IndexOf('<') == open && address.IndexOf('@', open) > open)
+                {
+                    string label = address.Substring(0, open).Trim().Trim('"').Trim();
+                    if (label.Length > 0 && label.IndexOf('@') < 0) return label;
+                    if (label.Length == 0) return address.Substring(open + 1, address.Length - open - 2);
+                }
+                return address;
+            }
+        }
+        public string ListName => Outgoing ? AppStrings.Current.To + " · " + Correspondent : Correspondent;
+        public string FullDate => Timestamp == default(DateTime) ? "" :
+            Timestamp.ToLocalTime().ToString("f", AppStrings.Current.Culture);
+
+        internal bool SamePreview(Email other) => other != null && Id == other.Id &&
+            ThreadId == other.ThreadId && From == other.From && To == other.To &&
+            Subject == other.Subject && Snippet == other.Snippet && Body == other.Body &&
+            Timestamp == other.Timestamp && IsPartial == other.IsPartial && IsInTrash == other.IsInTrash &&
+            IsRead == other.IsRead;
         public string Body { get; set; } = string.Empty;
         public DateTime Timestamp { get; set; }
         public bool IsPartial { get; set; }
@@ -34,13 +89,27 @@ namespace GmailMobile.Models
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplaySubject)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplaySender)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayDate)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ListName)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FullDate)));
         }
 
-        public string DisplaySubject =>
-            string.IsNullOrWhiteSpace(Subject) ? AppStrings.Current.NoSubject : Subject;
+        public string DisplaySubject
+        {
+            get
+            {
+                var text = formattedSubject ?? (formattedSubject = MailPreviewText.Header(Subject));
+                return text.Length == 0 ? AppStrings.Current.NoSubject : text;
+            }
+        }
 
-        public string DisplaySender =>
-            string.IsNullOrWhiteSpace(From) ? AppStrings.Current.UnknownSender : From;
+        public string DisplaySender
+        {
+            get
+            {
+                var text = formattedFrom ?? (formattedFrom = MailPreviewText.Sender(From));
+                return text.Length == 0 ? AppStrings.Current.UnknownSender : text;
+            }
+        }
 
         /// <summary>Compact, familiar date text for the message list and reading view.</summary>
         public string DisplayDate

@@ -12,6 +12,7 @@ namespace GmailMobile.Views
     {
         private readonly EmailDetailViewModel _vm;
         private EmailHtmlPresenter htmlPresenter;
+        private int presentationGeneration;
 
         internal bool IsDeleting => _vm.IsDeleting;
 
@@ -28,6 +29,7 @@ namespace GmailMobile.Views
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            EmailService.EmailChanged += OnReaderChange;
             if (e.Parameter is GmailMobile.Models.EmailOpenRequest request && request.Email != null)
                 await _vm.OpenAsync(request.Email, request.AccountKey);
             else if (e.Parameter is GmailMobile.Models.Email email)
@@ -36,6 +38,8 @@ namespace GmailMobile.Views
 
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
+            ++presentationGeneration;
+            EmailService.EmailChanged -= OnReaderChange;
             base.OnNavigatedFrom(e);
             _vm.DeleteSucceeded -= OnDeleteSucceeded;
             _vm.PageChanged -= OnPageChanged;
@@ -46,34 +50,55 @@ namespace GmailMobile.Views
             _ = _vm.CloseAsync();
         }
 
+        private async void OnReaderChange(object sender, EmailChangeEventArgs args)
+        {
+            // A cache failure must not make a confirmed move appear to fail.
+            try
+            {
+                if (Dispatcher.HasThreadAccess) MainPage.ActiveInstance?.RecordReaderChange(args);
+                else await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal,
+                    () => MainPage.ActiveInstance?.RecordReaderChange(args));
+            }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Reader mailbox update", ex); }
+        }
+
         private void OnViewModelPropertyChanged(object sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(EmailDetailViewModel.HasAttachments) && !_vm.HasAttachments)
                 AttachmentTray.Visibility = Visibility.Collapsed;
             if (e.PropertyName == nameof(EmailDetailViewModel.HtmlSourcePath))
             {
-                htmlPresenter?.Dispose();
+                int generation = ++presentationGeneration;
+                var old = htmlPresenter;
                 htmlPresenter = null;
+                old?.Dispose();
                 HtmlHost.Content = null;
-                if (_vm.HasHtmlSource)
+                if (!_vm.HasHtmlSource)
                 {
+                    // Keep the existing selectable text and scroll position.
+                    // Rebuild only when HTML replaced it or inline images now
+                    // need the native image resolver.
+                    if (BodyHost.Content == null || HasInlineImages()) RenderText();
+                    return;
+                }
+
+                // Let the first native text layout paint before activating Edge.
+                // A pending request can be superseded by Back, a late MIME part
+                // or a manual change to readable view.
+                _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Low, () =>
+                {
+                    if (generation != presentationGeneration || !_vm.HasHtmlSource) return;
                     try
                     {
-                        var presenter = new EmailHtmlPresenter(_vm.HtmlSourcePath, _vm.FindHtmlImageAsync);
+                        var presenter = new EmailHtmlPresenter(_vm.HtmlSourcePath, _vm.FindHtmlImageAsync,
+                            _vm.OriginalRequested);
                         htmlPresenter = presenter;
                         presenter.Failed += () =>
                         {
-                            if (ReferenceEquals(htmlPresenter, presenter))
-                            {
-                                PlatformDiagnostics.Failure("EmailDetailPage HTML presenter fallback",
-                                    new InvalidOperationException("HTML presenter failed; using readable fallback."));
-                                _vm.UseTextFallback();
-                            }
+                            if (ReferenceEquals(htmlPresenter, presenter)) _vm.UseTextFallback();
                         };
                         presenter.Ready += () =>
                         {
-                            // Keep readable text when readiness is rejected (closed/obsolete
-                            // session or text fallback); clear it only after HTML is selected.
                             if (ReferenceEquals(htmlPresenter, presenter) && _vm.MarkHtmlReady())
                                 BodyHost.Content = null;
                         };
@@ -83,13 +108,34 @@ namespace GmailMobile.Views
                     catch (Exception ex)
                     {
                         PlatformDiagnostics.Failure("EmailDetailPage HTML presenter setup", ex);
-                        _vm.UseTextFallback();
+                        if (generation == presentationGeneration) _vm.UseTextFallback();
                     }
-                }
-                else BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
+                });
             }
             if (e.PropertyName == nameof(EmailDetailViewModel.BodyLines) && !_vm.UseHtml)
-                BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, _vm.HasHtmlSource ? null : (Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>>)_vm.ResolveFallbackImageAsync);
+                RenderText();
+        }
+
+        private void MessageScroll_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+        {
+            // Do not replace the page underneath a reader who has started scrolling.
+            if (_vm.IsHtmlLoading && !_vm.OriginalRequested && MessageScroll.VerticalOffset > 32)
+                _vm.UseTextFallback();
+        }
+
+        private bool HasInlineImages()
+        {
+            foreach (var line in _vm.BodyLines)
+                foreach (var span in line.Spans)
+                    if (span.IsImage) return true;
+            return false;
+        }
+
+        private void RenderText()
+        {
+            Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<Uri>> resolve = null;
+            if (!_vm.HasHtmlSource) resolve = _vm.ResolveFallbackImageAsync;
+            BodyHost.Content = EmailBodyPresenter.Build(_vm.BodyLines, resolve, BodyHost.Foreground);
         }
 
         private void OnPageChanged()
@@ -102,6 +148,39 @@ namespace GmailMobile.Views
         {
             // Navigate back only after a successful deletion.
             if (Frame.CanGoBack) Frame.GoBack();
+        }
+
+        private async void Details_Click(object sender, RoutedEventArgs e)
+        {
+            var email = _vm.SelectedEmail;
+            if (email == null) return;
+            var strings = Localization.AppStrings.Current;
+            var details = new StackPanel();
+            void Field(string title, string value)
+            {
+                if (string.IsNullOrWhiteSpace(value)) return;
+                details.Children.Add(new TextBlock
+                {
+                    Text = title, Style = (Style)Application.Current.Resources["AppSecondaryTextStyle"]
+                });
+                details.Children.Add(new TextBlock
+                {
+                    Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                    Margin = new Thickness(0, 1, 0, 12)
+                });
+            }
+            Field(strings.FromLabel, email.DisplaySender);
+            Field(strings.To, email.To);
+            Field(strings.ReaderWhen, email.FullDate);
+            Field(strings.Subject, email.DisplaySubject);
+            var dialog = new ContentDialog
+            {
+                Title = strings.ReaderDetails, CloseButtonText = strings.Back,
+                Content = new ScrollViewer { Content = details, MaxHeight = 320,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }
+            };
+            try { await dialog.ShowAsync(); }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Message details", ex); }
         }
 
         private void ReadableView_Click(object sender, RoutedEventArgs e) => _vm.UseTextFallback();

@@ -112,17 +112,20 @@ namespace GmailMobile.Services
             internal readonly string Path;
             private StreamWriter writer;
             private int characters;
+            // Large newsletters are expensive to lay out twice on a Lumia.
+            // Still spool the complete HTML for an explicit Original view.
+            internal bool AutoLayout => characters <= 192 * 1024;
             private bool capped;
             internal HtmlPart(string directory)
             {
                 Path = System.IO.Path.Combine(directory, "html-" + Guid.NewGuid().ToString("N") + ".html");
                 writer = new StreamWriter(new FileStream(Path, FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false));
             }
-            internal void Write(string value)
+            internal void Write(char[] value, int count)
             {
-                characters += value.Length;
+                characters += count;
                 if (characters > HtmlEmailDocument.MaxSourceChars) { capped = true; return; }
-                writer.Write(value);
+                writer.Write(value, 0, count);
             }
             internal string Finish()
             {
@@ -141,13 +144,13 @@ namespace GmailMobile.Services
         private readonly CancellationToken cancellation;
         private readonly int depth;
         private readonly bool preferHtml;
-        private readonly Action<string> htmlReady;
+        private readonly Action<string, bool> htmlReady;
         private bool readingHeaders = true, lineStart = true, boundaryLineStart = true, lastByteWasNewline = true, disposed;
         private Body body;
         private bool failedPart;
 
         internal MimeStreamReader(string directory, Action<string> write, Action<string> warn,
-            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0, bool preferHtml = false, Action<string> htmlReady = null)
+            List<MessageAttachment> attachments, CancellationToken cancellation, int depth = 0, bool preferHtml = false, Action<string, bool> htmlReady = null)
         {
             this.directory = directory; this.write = write; this.warn = warn;
             this.attachments = attachments; this.cancellation = cancellation; this.depth = depth; this.preferHtml = preferHtml; this.htmlReady = htmlReady;
@@ -229,7 +232,7 @@ namespace GmailMobile.Services
         private static string Field(string headers, string key) =>
             Regex.Match(headers, "^" + key + @":[ \t]*([^\r\n]*)", RegexOptions.IgnoreCase | RegexOptions.Multiline).Groups[1].Value.Trim();
 
-        private static string Parameter(string header, string key)
+        internal static string Parameter(string header, string key)
         {
             var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (Match m in Regex.Matches(header, ";\\s*([^=;\\s]+)\\s*=\\s*(?:\"((?:\\\\.|[^\"])*)\"|([^;\\s]+))"))
@@ -278,7 +281,7 @@ namespace GmailMobile.Services
             }
             catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is NotSupportedException) { return m.Value; }
         });
-        private static Encoding EncodingFor(string charset)
+        internal static Encoding EncodingFor(string charset)
         {
             if (string.IsNullOrEmpty(charset)) return Encoding.UTF8;
             // Common aliases found in old mail.
@@ -405,7 +408,7 @@ namespace GmailMobile.Services
                 // Select the first readable alternative and stream it immediately.
                 // Later alternatives are suppressed, so plain/HTML never duplicate.
                 var htmlPart = media == "text/html" && htmlReady != null ? new HtmlPart(directory) : null;
-                bool selectedHtml = false;
+                bool selectedText = false, needsLayout = false;
                 try
                 {
                     body = Body.Text(transfer, encoding, media == "text/html", value =>
@@ -413,7 +416,7 @@ namespace GmailMobile.Services
                         // An empty or undecodable part must not reserve the
                         // alternative branch before it produces any visible text.
                         if (string.IsNullOrWhiteSpace(value)) { write(value); return; }
-                        selectedHtml = true;
+                        selectedText = true;
                         SelectBranch();
                         write(value);
                     }, () =>
@@ -421,9 +424,16 @@ namespace GmailMobile.Services
                         if (htmlPart != null)
                         {
                             string path = htmlPart.Finish();
-                            if (selectedHtml) htmlReady(path);
+                            if (selectedText) htmlReady(path, needsLayout && htmlPart.AutoLayout);
                         }
-                    }, () => htmlPart?.Dispose(), htmlPart == null ? (Action<string>)null : htmlPart.Write);
+                        else if (selectedText)
+                        {
+                            // A mixed document cannot be represented by its
+                            // single HTML fragment without losing other text.
+                            htmlReady?.Invoke(null, false);
+                        }
+                    }, () => htmlPart?.Dispose(), htmlPart == null ? (Action<char[], int>)null : htmlPart.Write,
+                        rich => needsLayout = rich);
                 }
                 catch { htmlPart?.Dispose(); throw; }
             }
@@ -431,7 +441,7 @@ namespace GmailMobile.Services
             {
                 // The native fallback includes the forwarded message as well.
                 // Do not replace the whole message with only its first HTML part.
-                htmlReady?.Invoke(null);
+                htmlReady?.Invoke(null, false);
                 body = Body.Nested(transfer, new MimeStreamReader(directory, write, warn, attachments, cancellation, depth + frames.Count + 1, preferHtml));
                 SelectBranch();
                 write("\r\n──────── Forwarded message ────────\r\n");
@@ -495,7 +505,7 @@ namespace GmailMobile.Services
                 transfer.Finish(); finish(); completed = true;
             }
             internal static Body Text(string encoding, Encoding charset, bool html, Action<string> write,
-                Action finished = null, Action disposed = null, Action<string> rawHtml = null)
+                Action finished = null, Action disposed = null, Action<char[], int> rawHtml = null, Action<bool> layout = null)
             {
                 var body = new Body();
                 var decoder = charset.GetDecoder();
@@ -505,21 +515,39 @@ namespace GmailMobile.Services
                 // the writer emits nothing until real content appears, so an
                 // empty part still cannot claim the alternative branch.
                 var writer = new BodyRecordWriter(value => { emitted = true; write(value); });
-                var converter = html ? (BodyConverter)new HtmlBodyConverter(writer) : new TextBodyConverter(writer);
+                // A MIME line, transfer block or folded quoted-printable run
+                // can end halfway through the opening tag. Inspect one bounded
+                // prefix after transfer and charset decoding, then stream.
+                var prefix = new char[MailPreviewText.ProbeChars];
+                int used = 0;
+                BodyConverter converter = null;
                 Action<byte[], int, bool> convert = (bytes, count, flush) =>
                 {
                     int n = decoder.GetChars(bytes, 0, count, chars, 0, flush);
-                    if (n > 0)
+                    if (n > 0) rawHtml?.Invoke(chars, n);
+                    if (converter == null)
                     {
-                        rawHtml?.Invoke(new string(chars, 0, n));
-                        converter.Write(chars, n);
+                        int take = Math.Min(prefix.Length - used, n);
+                        Array.Copy(chars, 0, prefix, used, take);
+                        used += take;
+                        if (!flush && used < prefix.Length) return;
+                        int depth = MailPreviewText.MarkupDepth(new string(prefix, 0, used));
+                        converter = html || depth >= 0
+                            ? (BodyConverter)new HtmlBodyConverter(writer, !html || depth > 0, depth)
+                            : new TextBodyConverter(writer);
+                        converter.Write(prefix, used);
+                        prefix = null;
+                        n -= take;
+                        if (n > 0) Array.Copy(chars, take, chars, 0, n);
                     }
+                    if (n > 0) converter.Write(chars, n);
                 };
                 body.transfer = new MimeTransferDecoder(encoding, (bytes, count) => convert(bytes, count, false));
                 body.finish = () =>
                 {
                     convert(new byte[0], 0, true);
-                    converter.Finish();
+                    converter?.Finish();
+                    layout?.Invoke((converter as HtmlBodyConverter)?.NeedsLayout == true);
                     if (emitted) write("\r\n\r\n");
                     finished?.Invoke();
                 };

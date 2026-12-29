@@ -21,6 +21,37 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> EnglishStrings = new Dictionary<string, string>
         {
+            ["SearchMail"] = "Search mail",
+            ["AppUpdates"] = "App updates",
+            ["InstalledVersion"] = "Installed version {0}",
+            ["CheckRelease"] = "Check for updates",
+            ["CheckingRelease"] = "Checking GitHub…",
+            ["ReleaseCurrent"] = "No newer Lumia version is available.",
+            ["ReleaseAvailable"] = "Version {0} is available. Open the downloaded bundle to confirm installation in Windows.",
+            ["ReleaseUnavailable"] = "Couldn’t verify a Lumia update. Try again later or open GitHub releases.",
+            ["DownloadRelease"] = "Download for Lumia",
+            ["ReleaseHistory"] = "GitHub releases",
+            ["SearchHint"] = "Search loaded mail",
+            ["SearchCount"] = "{0} of {1} loaded messages",
+            ["SearchNone"] = "No matches in loaded mail",
+            ["SearchHelp"] = "Try a name, address, subject or preview.",
+            ["UnreadOnly"] = "Unread",
+            ["CloseSearch"] = "Close search",
+            ["FromLabel"] = "From",
+            ["ReaderDetails"] = "Message details",
+            ["ReaderWhen"] = "Date",
+            ["DiscardDraft"] = "Discard draft",
+            ["DiscardPrompt"] = "Remove this draft from this device and close the editor? The original files and Gmail messages stay intact.",
+            ["DiscardFailed"] = "Could not discard the draft. Your message is still open.",
+            ["DraftSavedLocal"] = "Draft saved on this device",
+            ["DraftRestoredLocal"] = "Draft restored",
+            ["DraftEditing"] = "Unsaved changes",
+            ["ComposeFiles"] = "Attachments · {0} of {1} · {2:0.##} MB of 10 MB",
+            ["DeliveryTools"] = "Delivery status and tests",
+            ["DeliveryHide"] = "Hide delivery tools",
+            ["AlertSettings"] = "Notifications and privacy",
+            ["AccountPickerHint"] = "Choose a mailbox to switch accounts.",
+            ["ReaderProgress"] = "{0:0}% · {1} of {2} KiB",
             ["MailboxLoadMore"] = "Load more messages",
             ["ReaderReadableView"] = "Readable view",
             ["ReaderOriginalView"] = "Original view",
@@ -135,6 +166,8 @@ namespace GmailMobile.Localization
             ["SignInRejected"] = "Gmail rejected the app password. Create a new one and sign in again.",
             ["SignInRefused"] = "Gmail refused sign-in. Check your email, app password and account permissions.",
             ["SignInRequired"] = "Please sign in first.",
+            ["ImapUnreachable"] = "Cannot reach imap.gmail.com on port 993. Try another network and tap Refresh.",
+            ["SavedMail"] = "Offline · Saved {0:g}",
             ["MailTimedOut"] = "Gmail timed out. Check your connection.",
             ["MessageMoved"] = "Message moved or removed. Refresh the mailbox.",
             ["SettingsTitle"] = "Settings",
@@ -142,23 +175,29 @@ namespace GmailMobile.Localization
             ["LanguageTitle"] = "Language",
             ["LanguageDescription"] = "Choose the language used by the app. Message content is not translated.",
             ["MailUpdatesTitle"] = "Mail updates",
-            ["MailUpdatesDescription"] = "Choose how new mail is checked and announced.",
-            ["MailUpdatesBackgroundTitle"] = "Check for new mail in the background",
-            ["MailUpdatesBackgroundDescription"] = "Check all accounts periodically and when Windows restores internet access, even while the app is closed.",
+            ["MailUpdatesDescription"] = "Choose when to check all accounts.",
+            ["MailUpdatesBackgroundTitle"] = "Background checks",
+            ["MailUpdatesBackgroundDescription"] = "Check on a schedule and when the connection returns, even with the app closed.",
             ["MailUpdatesLiveTitle"] = "Live connection",
-            ["MailUpdatesLiveDescription"] = "Near-real-time delivery via IMAP IDLE and Windows socket activity when supported. If IDLE is unavailable, the open app falls back to checking every 30 seconds.",
+            ["MailUpdatesLiveDescription"] = "Get mail as it arrives when supported. Otherwise the open app checks every 30 seconds.",
             ["MailUpdatesIntervalTitle"] = "Check every",
-            ["MailUpdatesIntervalDescription"] = "How often the fallback background check runs.",
+            ["MailUpdatesIntervalDescription"] = "Backup schedule for background checks.",
             ["MailUpdatesInterval15"] = "15 minutes",
             ["MailUpdatesInterval30"] = "30 minutes",
             ["MailUpdatesInterval60"] = "1 hour",
             ["MailUpdatesNotificationsTitle"] = "Notifications",
             ["MailUpdatesNotificationsDescription"] = "Show a notification when new mail arrives.",
-            ["MailUpdatesForegroundTitle"] = "Show notifications while Gmail Mobile is open",
-            ["MailUpdatesForegroundDescription"] = "Off by default. New mail already appears in the app.",
+            ["MailUpdatesForegroundTitle"] = "While the app is open",
+            ["MailUpdatesForegroundDescription"] = "Also show alerts while you use the app.",
             ["MailUpdatesDetailsTitle"] = "Show sender and subject",
             ["MailUpdatesDetailsDescription"] = "Used in notifications and on the Live Tile.",
-            ["MailUpdatesTimingNote"] = "Windows controls the actual background timing; battery saver and power settings may delay checks. The interval applies only to fallback background checks, not to Live connection socket wakes. The shortest interval is 15 minutes.",
+            ["MailUpdatesTimingNote"] = "Windows may delay scheduled checks to save battery. Live delivery uses a separate connection.",
+            ["DeliveryCheck"] = "Check mail delivery status",
+            ["RepairSync"] = "Reset sync for the active account",
+            ["RepairExplanation"] = "The saved sync position is damaged. Resetting skips alerts for mail already in the Inbox at the next check. Your mail stays in Gmail.",
+            ["SyncReadFailed"] = "Could not read the sync position. The next check will try again.",
+            ["DeliverySlot"] = "Account {0}",
+            ["DeliveryNote"] = "Times are UTC. * marks the active account. Submitted means Windows received the request. Check Action Center for delivery.",
             ["SocketNever"] = "Never",
             ["LastMailToast"] = "Last mail notification sent to Windows {0:g}",
             ["SocketHandoffStatus"] = "Last handoff status",
@@ -224,6 +263,37 @@ namespace GmailMobile.Localization
 
         private static readonly Dictionary<string, string> RussianStrings = new Dictionary<string, string>
         {
+            ["SearchMail"] = "Поиск писем",
+            ["AppUpdates"] = "Обновления приложения",
+            ["InstalledVersion"] = "Установлена версия {0}",
+            ["CheckRelease"] = "Проверить обновления",
+            ["CheckingRelease"] = "Проверяем GitHub…",
+            ["ReleaseCurrent"] = "Более новой версии для Lumia нет.",
+            ["ReleaseAvailable"] = "Доступна версия {0}. Откройте скачанный пакет и подтвердите установку в Windows.",
+            ["ReleaseUnavailable"] = "Не удалось проверить обновления для Lumia. Повторите попытку позже или откройте релизы на GitHub.",
+            ["DownloadRelease"] = "Скачать для Lumia",
+            ["ReleaseHistory"] = "Релизы на GitHub",
+            ["SearchHint"] = "Поиск в загруженных",
+            ["SearchCount"] = "Найдено {0} из {1} загруженных",
+            ["SearchNone"] = "Среди загруженных писем совпадений нет",
+            ["SearchHelp"] = "Ищите по имени, адресу, теме или тексту предпросмотра.",
+            ["UnreadOnly"] = "Непрочитанные",
+            ["CloseSearch"] = "Закрыть поиск",
+            ["FromLabel"] = "От",
+            ["ReaderDetails"] = "Сведения о письме",
+            ["ReaderWhen"] = "Дата",
+            ["DiscardDraft"] = "Удалить черновик",
+            ["DiscardPrompt"] = "Удалить этот черновик с устройства и закрыть редактор? Исходные файлы и письма в Gmail сохранятся.",
+            ["DiscardFailed"] = "Не удалось удалить черновик. Письмо по-прежнему открыто.",
+            ["DraftSavedLocal"] = "Черновик сохранён на устройстве",
+            ["DraftRestoredLocal"] = "Черновик восстановлен",
+            ["DraftEditing"] = "Есть несохранённые изменения",
+            ["ComposeFiles"] = "Вложения · {0} из {1} · {2:0.##} МБ из 10 МБ",
+            ["DeliveryTools"] = "Состояние доставки и тесты",
+            ["DeliveryHide"] = "Скрыть сведения о доставке",
+            ["AlertSettings"] = "Уведомления и конфиденциальность",
+            ["AccountPickerHint"] = "Выберите почтовый ящик для переключения.",
+            ["ReaderProgress"] = "{0:0}% · {1} из {2} КиБ",
             ["MailboxLoadMore"] = "Загрузить ещё письма",
             ["ReaderReadableView"] = "Режим чтения",
             ["ReaderOriginalView"] = "Исходный вид",
@@ -338,6 +408,8 @@ namespace GmailMobile.Localization
             ["SignInRejected"] = "Gmail отклонил пароль приложения. Создайте новый пароль и войдите снова.",
             ["SignInRefused"] = "Gmail отклонил вход. Проверьте адрес, пароль приложения и разрешения аккаунта.",
             ["SignInRequired"] = "Сначала войдите в аккаунт.",
+            ["ImapUnreachable"] = "Не удалось подключиться к imap.gmail.com через порт 993. Смените сеть и нажмите «Обновить».",
+            ["SavedMail"] = "Нет связи · Сохранено {0:g}",
             ["MailTimedOut"] = "Gmail не ответил вовремя. Проверьте подключение.",
             ["MessageMoved"] = "Письмо перемещено или удалено. Обновите почту.",
             ["SettingsTitle"] = "Параметры",
@@ -345,23 +417,29 @@ namespace GmailMobile.Localization
             ["LanguageTitle"] = "Язык",
             ["LanguageDescription"] = "Выберите язык интерфейса. Содержимое писем не переводится.",
             ["MailUpdatesTitle"] = "Обновления почты",
-            ["MailUpdatesDescription"] = "Выберите, как проверять новую почту и как о ней сообщать.",
-            ["MailUpdatesBackgroundTitle"] = "Проверять почту в фоне",
-            ["MailUpdatesBackgroundDescription"] = "Проверять все аккаунты по расписанию и при восстановлении подключения к Интернету, даже когда приложение закрыто.",
+            ["MailUpdatesDescription"] = "Настройте проверку всех аккаунтов.",
+            ["MailUpdatesBackgroundTitle"] = "Фоновые проверки",
+            ["MailUpdatesBackgroundDescription"] = "По расписанию и при восстановлении сети, даже если приложение закрыто.",
             ["MailUpdatesLiveTitle"] = "Живое подключение",
-            ["MailUpdatesLiveDescription"] = "Почти мгновенная доставка через IMAP IDLE и активность сокета Windows, когда они поддерживаются. Если IDLE недоступен, открытое приложение проверяет почту каждые 30 секунд.",
+            ["MailUpdatesLiveDescription"] = "При поддержке устройства письма приходят сразу. Иначе открытое приложение проверяет почту каждые 30 секунд.",
             ["MailUpdatesIntervalTitle"] = "Проверять каждые",
-            ["MailUpdatesIntervalDescription"] = "Как часто выполняется резервная фоновая проверка.",
+            ["MailUpdatesIntervalDescription"] = "Резервный интервал фоновой проверки.",
             ["MailUpdatesInterval15"] = "15 минут",
             ["MailUpdatesInterval30"] = "30 минут",
             ["MailUpdatesInterval60"] = "1 час",
             ["MailUpdatesNotificationsTitle"] = "Уведомления",
             ["MailUpdatesNotificationsDescription"] = "Показывать уведомление о новом письме.",
-            ["MailUpdatesForegroundTitle"] = "Показывать уведомления, когда Gmail Mobile открыт",
-            ["MailUpdatesForegroundDescription"] = "По умолчанию выключено. Новые письма уже видны в приложении.",
+            ["MailUpdatesForegroundTitle"] = "В открытом приложении",
+            ["MailUpdatesForegroundDescription"] = "Показывать уведомления и во время работы с почтой.",
             ["MailUpdatesDetailsTitle"] = "Показывать отправителя и тему",
             ["MailUpdatesDetailsDescription"] = "Используется в уведомлениях и на плитке.",
-            ["MailUpdatesTimingNote"] = "Фактическое время фоновой проверки определяет Windows; экономия заряда и настройки питания могут отложить проверку. Интервал относится только к резервным фоновым проверкам и не действует на пробуждения живого подключения. Минимальный интервал — 15 минут.",
+            ["MailUpdatesTimingNote"] = "Для экономии заряда Windows может отложить проверку. Для мгновенной доставки используется отдельное соединение.",
+            ["DeliveryCheck"] = "Проверить доставку почты",
+            ["RepairSync"] = "Сбросить синхронизацию текущего аккаунта",
+            ["RepairExplanation"] = "Данные синхронизации повреждены. После сброса при следующей проверке уведомления об уже полученных письмах не поступят. Письма останутся в Gmail.",
+            ["SyncReadFailed"] = "Не удалось прочитать данные синхронизации. Повторим при следующей проверке.",
+            ["DeliverySlot"] = "Аккаунт {0}",
+            ["DeliveryNote"] = "Время указано в UTC. * — текущий аккаунт. Submitted означает, что запрос передан Windows. Проверьте центр уведомлений.",
             ["SocketNever"] = "Ещё не было",
             ["LastMailToast"] = "Последнее уведомление о письме передано Windows {0:g}",
             ["SocketHandoffStatus"] = "Статус последней передачи",
@@ -442,6 +520,37 @@ namespace GmailMobile.Localization
         public event PropertyChangedEventHandler PropertyChanged;
         public event EventHandler LanguageChanged;
 
+        public string SearchMail => T(nameof(SearchMail));
+        public string AppUpdates => T(nameof(AppUpdates));
+        public string InstalledVersion => T(nameof(InstalledVersion));
+        public string CheckRelease => T(nameof(CheckRelease));
+        public string CheckingRelease => T(nameof(CheckingRelease));
+        public string ReleaseCurrent => T(nameof(ReleaseCurrent));
+        public string ReleaseAvailable => T(nameof(ReleaseAvailable));
+        public string ReleaseUnavailable => T(nameof(ReleaseUnavailable));
+        public string DownloadRelease => T(nameof(DownloadRelease));
+        public string ReleaseHistory => T(nameof(ReleaseHistory));
+        public string SearchHint => T(nameof(SearchHint));
+        public string SearchCount => T(nameof(SearchCount));
+        public string SearchNone => T(nameof(SearchNone));
+        public string SearchHelp => T(nameof(SearchHelp));
+        public string UnreadOnly => T(nameof(UnreadOnly));
+        public string CloseSearch => T(nameof(CloseSearch));
+        public string FromLabel => T(nameof(FromLabel));
+        public string ReaderDetails => T(nameof(ReaderDetails));
+        public string ReaderWhen => T(nameof(ReaderWhen));
+        public string DiscardDraft => T(nameof(DiscardDraft));
+        public string DiscardPrompt => T(nameof(DiscardPrompt));
+        public string DiscardFailed => T(nameof(DiscardFailed));
+        public string DraftSavedLocal => T(nameof(DraftSavedLocal));
+        public string DraftRestoredLocal => T(nameof(DraftRestoredLocal));
+        public string DraftEditing => T(nameof(DraftEditing));
+        public string ComposeFiles => T(nameof(ComposeFiles));
+        public string DeliveryTools => T(nameof(DeliveryTools));
+        public string DeliveryHide => T(nameof(DeliveryHide));
+        public string AlertSettings => T(nameof(AlertSettings));
+        public string AccountPickerHint => T(nameof(AccountPickerHint));
+        public string ReaderProgress => T(nameof(ReaderProgress));
         public string AppSubtitle => T("AppSubtitle");
         public string Back => T("Back");
         public string MailboxLoadMore => T(nameof(MailboxLoadMore));
@@ -529,6 +638,8 @@ namespace GmailMobile.Localization
         public string SignInRejected => T("SignInRejected");
         public string SignInRefused => T("SignInRefused");
         public string SignInRequired => T("SignInRequired");
+        public string ImapUnreachable => T(nameof(ImapUnreachable));
+        public string SavedMail => T(nameof(SavedMail));
         public string MailTimedOut => T("MailTimedOut");
         public string MessageMoved => T("MessageMoved");
         public string SettingsTitle => T("SettingsTitle");
@@ -553,6 +664,12 @@ namespace GmailMobile.Localization
         public string MailUpdatesDetailsTitle => T("MailUpdatesDetailsTitle");
         public string MailUpdatesDetailsDescription => T("MailUpdatesDetailsDescription");
         public string MailUpdatesTimingNote => T("MailUpdatesTimingNote");
+        public string DeliveryCheck => T(nameof(DeliveryCheck));
+        public string RepairSync => T(nameof(RepairSync));
+        public string RepairExplanation => T(nameof(RepairExplanation));
+        public string SyncReadFailed => T(nameof(SyncReadFailed));
+        public string DeliverySlot => T(nameof(DeliverySlot));
+        public string DeliveryNote => T(nameof(DeliveryNote));
         public string LastMailToast => T(nameof(LastMailToast));
         public string SocketNever => T(nameof(SocketNever));
         public string SocketHandoffStatus => T(nameof(SocketHandoffStatus));
@@ -674,6 +791,9 @@ namespace GmailMobile.Localization
         public string ReaderInlineImageOnly => T(nameof(ReaderInlineImageOnly));
         public string ReaderKiB => T(nameof(ReaderKiB));
 
+        internal static bool IsPreviewPlaceholder(string text) => string.IsNullOrWhiteSpace(text) ||
+            text == EnglishStrings["NoPreview"] || text == RussianStrings["NoPreview"];
+
         private string T(string key)
         {
             var table = IsRussian ? RussianStrings : EnglishStrings;
@@ -727,6 +847,37 @@ namespace GmailMobile.Localization
             Raise(nameof(ReaderInlineImage));
             Raise(nameof(ReaderInlineImageOnly));
             Raise(nameof(ReaderKiB));
+            Raise(nameof(SearchMail));
+            Raise(nameof(AppUpdates));
+            Raise(nameof(InstalledVersion));
+            Raise(nameof(CheckRelease));
+            Raise(nameof(CheckingRelease));
+            Raise(nameof(ReleaseCurrent));
+            Raise(nameof(ReleaseAvailable));
+            Raise(nameof(ReleaseUnavailable));
+            Raise(nameof(DownloadRelease));
+            Raise(nameof(ReleaseHistory));
+            Raise(nameof(SearchHint));
+            Raise(nameof(SearchCount));
+            Raise(nameof(SearchNone));
+            Raise(nameof(SearchHelp));
+            Raise(nameof(UnreadOnly));
+            Raise(nameof(CloseSearch));
+            Raise(nameof(FromLabel));
+            Raise(nameof(ReaderDetails));
+            Raise(nameof(ReaderWhen));
+            Raise(nameof(DiscardDraft));
+            Raise(nameof(DiscardPrompt));
+            Raise(nameof(DiscardFailed));
+            Raise(nameof(DraftSavedLocal));
+            Raise(nameof(DraftRestoredLocal));
+            Raise(nameof(DraftEditing));
+            Raise(nameof(ComposeFiles));
+            Raise(nameof(DeliveryTools));
+            Raise(nameof(DeliveryHide));
+            Raise(nameof(AlertSettings));
+            Raise(nameof(AccountPickerHint));
+            Raise(nameof(ReaderProgress));
             Raise(nameof(AppSubtitle));
             Raise(nameof(Back));
             Raise(nameof(MailboxLoadMore));
@@ -814,12 +965,20 @@ namespace GmailMobile.Localization
             Raise(nameof(SignInRejected));
             Raise(nameof(SignInRefused));
             Raise(nameof(SignInRequired));
+            Raise(nameof(ImapUnreachable));
+            Raise(nameof(SavedMail));
             Raise(nameof(MailTimedOut));
             Raise(nameof(MessageMoved));
             Raise(nameof(SettingsTitle));
             Raise(nameof(SettingsSubtitle));
             Raise(nameof(LanguageTitle));
             Raise(nameof(LanguageDescription));
+            Raise(nameof(DeliveryCheck));
+            Raise(nameof(RepairSync));
+            Raise(nameof(RepairExplanation));
+            Raise(nameof(SyncReadFailed));
+            Raise(nameof(DeliverySlot));
+            Raise(nameof(DeliveryNote));
             Raise(nameof(MailUpdatesTitle));
             Raise(nameof(MailUpdatesDescription));
             Raise(nameof(MailUpdatesBackgroundTitle));

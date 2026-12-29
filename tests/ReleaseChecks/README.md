@@ -6,18 +6,29 @@ Run from the source checkout with the .NET 8 SDK:
 dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj
 ```
 
-After the first restore, `--no-restore` can be added. The current run passes all **130/130** groups against the shipping `1.1.0.0` manifest version (publisher `CN=GmailMobile Lumia`), including the Goal D manifest assertion. Failures produce a nonzero exit code.
+After the first restore, `--no-restore` can be added. The current run passes all **150/150** groups against the `1.2.0.0` manifest version (publisher `CN=GmailMobile Lumia`), including the Goal D manifest assertion. Failures produce a nonzero exit code.
 
-This standalone console program has no test-framework or NuGet package dependencies. It compiles the shipping mail services, reader, models, localization, commands, view models and both native/HTML body presenters with C# 7.3 enabled. Roslyn from the installed SDK also parses every application C# file, including the Windows-only pages.
+This standalone console program has no test-framework or NuGet package dependencies. It compiles the shipping mail services, reader, models, localization, commands, view models and the compact Pivot and both native/HTML body presenters with C# 7.3 enabled. Roslyn from the installed SDK also parses every application C# file, including the Windows-only pages.
 
-The checks cover:
+The checks cover the following areas.
 
+- A fixed unread marker, the focus state of the editor template, the first HTML layout without linked stylesheets, delayed WebView creation, late callbacks after timeout and readable-first handling of large newsletters.
+
+- Search and unread filtering across loaded categories, multilingual names, reply addresses, duplicate removal and account boundaries.
+- Header-only preview recovery, stable row reuse, single-page reading, user paging during prefetch, hidden category changes and durable removal after Trash.
+- Attachment preparation before Send, refusal to replace a valid draft with an oversized one and source checks for autosave, discard and settings controls.
+
+- Mislabeled or escaped HTML, quoted-printable folds across hex escapes, nested multipart boundary prefixes, attachment exclusion and offline preview repair.
+- Gmail font faces and sizes across MIME chunks, nested CSS, links, paged records, line heights and original HTML.
+- Themed native text, optional original HTML, tracking pixel handling, subject-first alerts, missing subjects and summaries in descending UID order.
 - Streaming MIME across seven chunk sizes, exact attachment bytes, character sets, alternate-body recovery, buffered Base64, sanitize-first malformed/truncated previews and malformed padding.
 - Unicode paging, progressive reading, retry/cancellation, original preservation, temporary-file cleanup and stale-folder removal.
 - HTML layout/dimension retention, filtering, print/template/noscript handling, progressive CID resources, local-stream origin restrictions, readable image previews, safe links and native WinRT `IInputStream` resources (no managed wrapper that breaks white-reader interop).
 - Deferred WebView navigation, both Loaded/Load request orders, initial about:blank suppression, readiness notifications and readable fallback. The substitutes intentionally omit IsLoaded to catch the reported SDK mismatch.
 - Scripted IMAP/SMTP operations, folder discovery, streamed multi-megabyte SEARCH responses, UID/UIDVALIDITY pagination, load-more retries, category cycling and independent bounded Pivot data.
-- Category header selection on startup, wraparound in both directions, rapid switching, returning from a folder, carousel sizing and compact phone padding. Settings checks use each UWP configuration’s compiler symbols to verify that only Debug and DesktopDiagnostic display notification diagnostics.
+- Category header selection on startup, wraparound in both directions, rapid switching, returning from a folder, carousel sizing and compact phone padding. The fixed indicator is checked for centering across viewport widths and rapid wraparound. Release exposes diagnostics on demand. Debug and DesktopDiagnostic also subscribe to automatic updates.
+- Cold vault restore without duplicate loads, IMAP refusal with a cached Inbox, automatic recovery and bounded retry after repeated failure. A successful mailbox fetch interrupts the matching foreground listener’s reconnect delay.
+- Cursor read failure, invalid data repair, retry after an empty search, sparse batches larger than 25, repeated toast failures across restarts, scoped dismissal and rotating scheduled checks with partial failures.
 - SMTP account binding and delivery-unknown handling; attachment count/read checks and multipart MIME with exact binary bytes, encoded filenames and 76-column Base64.
 - Mail-update settings defaults, persistence, validation, independent Live-connection/timer toggles and string parity.
 - Multiple saved accounts: PasswordVault migration, durable vault tombstones/sign-out markers preventing removed credentials from returning, add/duplicate update, switch, remove/sign-out fallback, wrong-account isolation and account picker/UI flows. Account-scoped caches, sync state, notifications and purge.
@@ -46,6 +57,6 @@ The checks remain separate from the UWP build and add no dependencies to the app
 
 ## Category and Settings checks on Windows
 
-1. Start in the Inbox. Confirm the underline appears under Primary immediately. Swipe back to Forums, then forward to Primary. Tap another category, swipe several times and return from Settings. Check that the line always marks the category whose mail is visible.
-2. On a narrow Lumia screen, compare read and unread rows in the Inbox and Sent. Check that the unread marker stays visible and the text has more room. Resize the desktop window across 480 effective pixels to check the wider inset.
-3. In Release, open Settings → Mail updates. Check that both notification test buttons still work and the diagnostic rows are hidden. Repeat in Debug or DesktopDiagnostic and check that registration details and timestamps appear.
+1. Start in the Inbox. Confirm the underline appears under Primary immediately. Swipe back to Forums, then forward to Primary. Tap another category, swipe several times and return from Settings. Check that the tabs stay fixed, the line slides to the visible category and the selected tab survives rotation. Repeat with animations disabled and with Russian labels.
+2. On a narrow Lumia screen, compare read and unread rows in the Inbox and Sent. Check that the unread marker stays visible and the text has more room. Resize the desktop window across 480 effective pixels and check that the text stays aligned with the header. Confirm the separator stays still when hovering over or pressing a row.
+3. In Release, open … → Settings → Delivery status and tests. Check that both notification test buttons work. Tap Check mail delivery status and verify the redacted snapshot, then return after a sync and check again. Repeat in Debug or DesktopDiagnostic and check that registration details and timestamps appear.
