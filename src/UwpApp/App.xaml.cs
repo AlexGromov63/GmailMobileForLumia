@@ -577,6 +577,12 @@ namespace GmailMobile
 
         private void OnBackRequested(object sender, BackRequestedEventArgs e)
         {
+            if (e.Handled) return;
+            if (Window.Current.Content is Frame shell && shell.Content is Views.MainPage main && main.CloseSearch())
+            {
+                e.Handled = true;
+                return;
+            }
             if (Window.Current.Content is Frame rootFrame && rootFrame.CanGoBack)
             {
                 e.Handled = true;

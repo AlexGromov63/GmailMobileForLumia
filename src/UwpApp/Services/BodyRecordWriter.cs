@@ -21,7 +21,8 @@ namespace GmailMobile.Services
         // (always last, runs to the end).
         internal static string Flags(bool bold, bool italic, bool underline, bool mono,
             bool secondary, bool large, int quoteDepth, int markerLevel, string link,
-            string imageAlt = null, string imageSource = null, int imageWidth = 0, int imageHeight = 0)
+            string imageAlt = null, string imageSource = null, int imageWidth = 0, int imageHeight = 0,
+            int face = 0, int fontPixels = 0)
         {
             var flags = new StringBuilder();
             if (bold) flags.Append('B');
@@ -30,6 +31,8 @@ namespace GmailMobile.Services
             if (mono) flags.Append('M');
             if (secondary) flags.Append('S');
             if (large) flags.Append('D');
+            if (face > 0) flags.Append('F').Append(face);
+            if (fontPixels > 0) flags.Append('J').Append(fontPixels);
             if (quoteDepth > 0) flags.Append('Q').Append(quoteDepth);
             if (markerLevel >= 0) flags.Append('L').Append(markerLevel);
             if (imageAlt != null)

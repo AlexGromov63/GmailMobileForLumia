@@ -39,6 +39,7 @@ namespace GmailMobile.Services
         // Total new UIDs seen after the high-water mark. It can exceed
         // NewMessages.Length because only the newest 25 previews are fetched.
         internal int NewMessageCount;
+        internal long FirstMatchedUid;
         internal long HighestFetchedUid;
         // True for a first run, UIDVALIDITY change, or an invalid persisted
         // high-water cursor at/above UIDNEXT. Consumers must reset with us.
@@ -399,6 +400,7 @@ namespace GmailMobile.Services
             await SearchCommandAsync("UID SEARCH UID " + first.ToString(CultureInfo.InvariantCulture) + ":*", uid =>
             {
                 if (uid <= afterUid) return;
+                if (seen == 0 || uid < snapshot.FirstMatchedUid) snapshot.FirstMatchedUid = uid;
                 if (seen < int.MaxValue) seen++;
                 newest.Add(uid);
                 if (newest.Count > wanted) newest.Remove(newest.Min);

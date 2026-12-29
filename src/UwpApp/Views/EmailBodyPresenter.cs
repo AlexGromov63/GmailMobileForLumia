@@ -24,13 +24,15 @@ namespace GmailMobile.Views
         // page falls back to a single selectable plain-text block.
         private const int MaxElements = 3000;
 
-        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines, Func<string, CancellationToken, Task<Uri>> resolveImage = null)
+        internal static FrameworkElement Build(IReadOnlyList<BodyLine> lines,
+            Func<string, CancellationToken, Task<Uri>> resolveImage = null, Brush foreground = null)
         {
             if (lines == null || lines.Count == 0) return new StackPanel();
+            foreground = foreground ?? Brush("AppPrimaryTextBrush");
             int estimate = lines.Count;
             for (int i = 0; i < lines.Count && estimate <= MaxElements; i++)
                 estimate += lines[i].Spans.Count;
-            if (estimate > MaxElements) return PlainText(lines);
+            if (estimate > MaxElements) return PlainText(lines, foreground);
 
             var panel = new StackPanel();
             int images = 0;
@@ -59,13 +61,13 @@ namespace GmailMobile.Views
                     { fragment.Spans.Add(span); continue; }
                     if (fragment.Spans.Count > 0)
                     {
-                        panel.Children.Add(LineElement(fragment));
+                        panel.Children.Add(LineElement(fragment, foreground));
                         fragment = new BodyLine { QuoteDepth = line.QuoteDepth };
                     }
                     images++;
                     panel.Children.Add(ImageElement(span, resolveImage));
                 }
-                if (fragment.Spans.Count > 0) panel.Children.Add(LineElement(fragment));
+                if (fragment.Spans.Count > 0) panel.Children.Add(LineElement(fragment, foreground));
             }
             return panel;
         }
@@ -101,7 +103,7 @@ namespace GmailMobile.Views
             catch (Exception) { /* Keep the image's alt label when unavailable. */ }
         }
 
-        private static FrameworkElement LineElement(BodyLine line)
+        private static FrameworkElement LineElement(BodyLine line, Brush foreground)
         {
             bool quoted = line.QuoteDepth > 0;
             var block = new TextBlock
@@ -111,7 +113,7 @@ namespace GmailMobile.Views
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                 TextWrapping = TextWrapping.Wrap,
                 IsTextSelectionEnabled = true,
-                Foreground = quoted ? Brush("AppSecondaryTextBrush") : Brush("AppPrimaryTextBrush")
+                Foreground = quoted ? Brush("AppSecondaryTextBrush") : foreground
             };
             for (int i = 0; i < line.Spans.Count;)
             {
@@ -140,7 +142,7 @@ namespace GmailMobile.Views
                         while (stop < line.Spans.Count && line.Spans[stop].MarkerLevel < 0 &&
                             line.Spans[stop].Link == span.Link && SameFormat(styled, line.Spans[stop]))
                             label.Append(DisplayText(line.Spans[stop++]));
-                        link.Inlines.Add(StyledRun(label.ToString(), styled, block.Foreground));
+                        link.Inlines.Add(StyledRun(label.ToString(), styled, link.Foreground));
                         j = stop;
                     }
                     link.Click += (sender, args) => _ = OpenLink(target);
@@ -157,6 +159,8 @@ namespace GmailMobile.Views
                 block.Inlines.Add(StyledRun(text.ToString(), span, block.Foreground));
                 i = end;
             }
+            foreach (var span in line.Spans)
+                if (span.FontPixels > 15) block.LineHeight = Math.Max(block.LineHeight, Math.Ceiling(span.FontPixels * 1.45));
             double indent = line.MarkerLevel >= 0 ? 6 + 14 * line.MarkerLevel : 0;
             block.Margin = new Thickness(indent, 0, 0, 3);
             if (!quoted) return block;
@@ -172,7 +176,7 @@ namespace GmailMobile.Views
             };
         }
 
-        private static FrameworkElement PlainText(IReadOnlyList<BodyLine> lines)
+        private static FrameworkElement PlainText(IReadOnlyList<BodyLine> lines, Brush foreground)
         {
             var text = new StringBuilder();
             foreach (var line in lines)
@@ -199,12 +203,13 @@ namespace GmailMobile.Views
                 LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                 TextWrapping = TextWrapping.Wrap,
                 IsTextSelectionEnabled = true,
-                Foreground = Brush("AppPrimaryTextBrush")
+                Foreground = foreground
             };
         }
 
         private static bool SameFormat(BodySpan a, BodySpan b) =>
             b.MarkerLevel < 0 &&
+            a.Face == b.Face && a.FontPixels == b.FontPixels &&
             a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline &&
             a.Mono == b.Mono && a.Secondary == b.Secondary && a.Large == b.Large;
 
@@ -226,8 +231,10 @@ namespace GmailMobile.Views
             if (span.Bold) run.FontWeight = FontWeights.SemiBold;
             if (span.Italic) run.FontStyle = FontStyle.Italic;
             if (span.Underline) run.TextDecorations = TextDecorations.Underline;
-            if (span.Large) run.FontSize = 17;
-            if (span.Mono) run.FontFamily = new FontFamily("Consolas");
+            if (span.FontPixels > 0) run.FontSize = span.FontPixels;
+            else if (span.Large) run.FontSize = 17;
+            string family = span.Mono ? "Consolas" : MailFonts.Name(span.Face);
+            if (family != null) run.FontFamily = new FontFamily(family);
             return run;
         }
 

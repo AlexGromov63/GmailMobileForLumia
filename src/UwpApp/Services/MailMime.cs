@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using GmailMobile.Localization;
@@ -43,20 +42,28 @@ namespace GmailMobile.Services
                 bytes = FromBase64(text);
                 if (bytes == null) return "";
             }
+            else if (transfer == "quoted-printable")
+            {
+                // A decoded payload is never larger than its encoded octets.
+                bytes = new byte[text.Length];
+                int used = 0;
+                var decoder = new MimeTransferDecoder(transfer, (block, count) =>
+                {
+                    Buffer.BlockCopy(block, 0, bytes, used, count);
+                    used += count;
+                }, text.Length);
+                decoder.Write(text);
+                decoder.Finish();
+                Array.Resize(ref bytes, used);
+            }
             else
             {
-                if (transfer == "quoted-printable")
-                {
-                    text = text.Replace("=\r\n", "").Replace("=\n", "");
-                    text = Regex.Replace(text, @"=([0-9A-Fa-f]{2})", m =>
-                        ((char)Convert.ToByte(m.Groups[1].Value, 16)).ToString());
-                }
                 bytes = new byte[text.Length];
                 for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)text[i];
             }
             if (!string.IsNullOrEmpty(charset))
             {
-                try { return Encoding.GetEncoding(charset).GetString(bytes); }
+                try { return MimeStreamReader.EncodingFor(charset).GetString(bytes); }
                 catch (ArgumentException) { }
                 catch (NotSupportedException) { }
             }
@@ -107,31 +114,50 @@ namespace GmailMobile.Services
                     : Decode(m.Groups[3].Value.Replace('_', ' '), "quoted-printable", m.Groups[1].Value));
         }
 
-        private static string Param(string type, string key)
+        // Match an entire MIME delimiter line. A prefix of a nested boundary
+        // (e.g. --outer-alt) is not a delimiter for --outer.
+        private static int Boundary(string raw, string marker, int start, int end,
+            out int childStart, out bool closing)
         {
-            var match = Regex.Match(type, ";\\s*" + key + "\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))", RegexOptions.IgnoreCase);
-            return match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            childStart = end;
+            closing = false;
+            while (start < end)
+            {
+                int pos = raw.IndexOf(marker, start, end - start, StringComparison.Ordinal);
+                if (pos < 0) break;
+                start = pos + marker.Length;
+                if (pos > 0 && raw[pos - 1] != '\n') continue;
+                int tail = start;
+                closing = tail + 1 < end && raw[tail] == '-' && raw[tail + 1] == '-';
+                if (closing) tail += 2;
+                while (tail < end && (raw[tail] == ' ' || raw[tail] == '\t')) tail++;
+                if (tail < end && raw[tail] == '\r') tail++;
+                if (tail < end && raw[tail] != '\n') continue;
+                childStart = Math.Min(end, tail + 1);
+                return pos;
+            }
+            return -1;
         }
 
-        private static int IndexOf(string raw, string value, int start, int end)
+        // Choose one readable branch locally. A later text attachment cannot
+        // replace an earlier HTML body, even in a nested multipart/mixed.
+        private static string ReadPart(string raw, int start, int end, int depth,
+            ref int budget, Email message)
         {
-            int count = end - start;
-            if (count < value.Length) return -1;
-            return raw.IndexOf(value, start, count, StringComparison.Ordinal);
-        }
-
-        // Traverse MIME parts as ranges. Only a part that will actually be read
-        // is copied into a new string; attachments are never materialized.
-        private static void ReadPart(string raw, int start, int length, int depth,
-            ref int budget, ref string plain, ref string html, Email message)
-        {
-            if (length <= 0 || depth > 10 || --budget < 0 || plain != null) return;
-            int end = start + length;
-            int split = IndexOf(raw, "\r\n\r\n", start, end);
-            int headerLength = split < 0
-                ? Math.Min(length, MaxHeaderChars)
-                : Math.Min(split - start, MaxHeaderChars);
-            string headers = Regex.Replace(raw.Substring(start, headerLength), @"\r\n[ \t]+", " ");
+            if (start >= end || depth > 10 || --budget < 0) return null;
+            int split = start, bodyStart = end;
+            while (split < end)
+            {
+                int lf = raw.IndexOf('\n', split, end - split);
+                if (lf < 0) { split = end; break; }
+                if (lf == split || (lf == split + 1 && raw[split] == '\r'))
+                {
+                    bodyStart = lf + 1;
+                    break;
+                }
+                split = lf + 1;
+            }
+            string headers = Regex.Replace(raw.Substring(start, Math.Min(split - start, MaxHeaderChars)), @"\r?\n[ \t]+", " ");
             if (depth == 0)
             {
                 message.Subject = Words(Header(headers, "Subject"));
@@ -142,53 +168,43 @@ namespace GmailMobile.Services
                 if (DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out date))
                     message.Timestamp = date.UtcDateTime;
             }
-            if (split < 0 || Header(headers, "Content-Disposition").StartsWith("attachment", StringComparison.OrdinalIgnoreCase)) return;
+            if (bodyStart >= end) return null;
             string type = Header(headers, "Content-Type");
+            string disposition = Header(headers, "Content-Disposition");
+            if (disposition.StartsWith("attachment", StringComparison.OrdinalIgnoreCase) ||
+                MimeStreamReader.Parameter(disposition, "filename").Length != 0 ||
+                MimeStreamReader.Parameter(type, "name").Length != 0) return null;
             string media = type.Split(';')[0].Trim().ToLowerInvariant();
-            int bodyStart = split + 4;
-            if (bodyStart > end) return;
-
-            if (media.StartsWith("multipart/"))
+            if (media.StartsWith("multipart/", StringComparison.Ordinal))
             {
-                string boundary = Param(type, "boundary");
-                if (boundary.Length == 0 || boundary.Length > 120) return;
-                string delimiter = "\r\n--" + boundary;
-                // The blank line after the headers already supplies the CRLF that
-                // precedes the first boundary, so search from split + 2.
-                int part = IndexOf(raw, delimiter, split + 2, end);
-                while (part >= 0 && budget > 0 && plain == null)
+                string boundary = MimeStreamReader.Parameter(type, "boundary");
+                if (boundary.Length == 0 || boundary.Length > 200) return null;
+                string marker = "--" + boundary;
+                int child;
+                bool closing;
+                int pos = Boundary(raw, marker, bodyStart, end, out child, out closing);
+                while (pos >= 0 && !closing && child < end && budget > 0)
                 {
-                    int after = part + delimiter.Length;
-                    if (after + 1 >= end || raw[after] == '-') break;
-                    int lineEnd = IndexOf(raw, "\r\n", after, end);
-                    if (lineEnd < 0) break;
-                    int childStart = lineEnd + 2;
-                    int next = IndexOf(raw, delimiter, childStart, end);
-                    int childEnd = next < 0 ? end : next;
-                    ReadPart(raw, childStart, childEnd - childStart, depth + 1,
-                        ref budget, ref plain, ref html, message);
-                    part = next;
+                    int nextStart;
+                    pos = Boundary(raw, marker, child, end, out nextStart, out closing);
+                    string body = ReadPart(raw, child, pos < 0 ? end : pos, depth + 1, ref budget, message);
+                    if (!string.IsNullOrWhiteSpace(body)) return body;
+                    child = nextStart;
                 }
-                return;
+                return null;
             }
-
-            if (media != "" && media != "text/plain" && media != "text/html") return;
-            if (bodyStart >= end) return;
+            if (media != "" && media != "text/plain" && media != "text/html") return null;
             string text = Decode(raw.Substring(bodyStart, end - bodyStart),
-                Header(headers, "Content-Transfer-Encoding").ToLowerInvariant(), Param(type, "charset"));
-            if (string.IsNullOrWhiteSpace(text)) return;
-            if (media == "text/html") html = text;
-            else plain = text;
+                Header(headers, "Content-Transfer-Encoding").ToLowerInvariant(), MimeStreamReader.Parameter(type, "charset"));
+            return MailPreviewText.Readable(text, media == "text/html");
         }
 
         internal static Email Parse(byte[] raw)
         {
             var message = new Email();
             int budget = 100;
-            string plain = null, html = null;
             string text = Octets(raw);
-            ReadPart(text, 0, text.Length, 0, ref budget, ref plain, ref html, message);
-            string body = plain ?? (html == null ? string.Empty : MailPreviewText.FromHtml(html, 65536));
+            string body = ReadPart(text, 0, text.Length, 0, ref budget, message) ?? string.Empty;
             message.Body = body.Trim();
             string preview = MailPreviewText.Plain(body);
             message.Snippet = preview.Length == 0 ? AppStrings.Current.NoPreview : preview;

@@ -15,7 +15,6 @@
                       IsSwipeEnabled="False"
                       ItemClick="EmailList_ItemClick"
                       Loaded="MailboxList_Loaded"
-                      SizeChanged="MailboxList_SizeChanged"
                       Unloaded="MailboxList_Unloaded"
                       LayoutUpdated="MailboxList_LayoutUpdated"
                       Style="{StaticResource AppMessageListStyle}"
@@ -23,7 +22,7 @@
                 <ListView.Footer>
                     <Button Content="{Binding MailboxLoadMore, Source={StaticResource Strings}}"
                             Command="{Binding LoadMoreCommand}"
-                            Margin="8,12,10,20"
+                            Margin="12,12,12,20"
                             HorizontalAlignment="Stretch"
                             Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </ListView.Footer>
@@ -35,18 +34,15 @@
                 </ListView.ItemsPanel>
                 <ListView.ItemTemplate>
                     <DataTemplate>
-                        <Grid Padding="8,12,10,12" Background="Transparent">
+                        <Grid Padding="4,7,12,7">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-
-                            <!-- Unread marker uses the current phone accent color. -->
-                            <Border Width="3"
-                                    Margin="0,2,6,2"
+                            <!-- The gutter stays fixed when a message becomes read. -->
+                            <Border Width="3" CornerRadius="1.5" Margin="0,2,0,2"
+                                    HorizontalAlignment="Left" VerticalAlignment="Stretch"
                                     Background="{ThemeResource SystemControlBackgroundAccentBrush}"
-                                    CornerRadius="2"
-                                    VerticalAlignment="Stretch"
                                     Visibility="{Binding IsRead, Converter={StaticResource UnreadVisibilityConverter}}" />
 
                             <Grid Grid.Column="1">
@@ -61,7 +57,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding DisplaySender}"
+                                    <TextBlock Text="{Binding ListName}"
                                                FontSize="14"
                                                FontWeight="{Binding IsRead, Converter={StaticResource UnreadFontWeightConverter}}"
                                                Foreground="{ThemeResource AppPrimaryTextBrush}"
@@ -70,23 +66,25 @@
                                     <TextBlock Grid.Column="1"
                                                Text="{Binding DisplayDate}"
                                                Style="{StaticResource AppSecondaryTextStyle}"
-                                               Margin="12,1,0,0"
+                                               Margin="8,1,0,0"
                                                VerticalAlignment="Top" />
                                 </Grid>
 
                                 <TextBlock Grid.Row="1"
                                            Text="{Binding DisplaySubject}"
+                                           FontWeight="{Binding IsRead, Converter={StaticResource UnreadFontWeightConverter}}"
                                            FontSize="16"
                                            Foreground="{ThemeResource AppPrimaryTextBrush}"
-                                           Margin="0,3,0,0"
+                                           Margin="0,2,0,0"
                                            TextWrapping="Wrap"
                                            MaxLines="2"
                                            TextTrimming="CharacterEllipsis" />
 
                                 <TextBlock Grid.Row="2"
-                                           Text="{Binding Snippet}"
+                                           Text="{Binding PreviewLine}"
+                                           Visibility="{Binding PreviewLine, Converter={StaticResource StringVisibilityConverter}}"
                                            Style="{StaticResource AppSecondaryTextStyle}"
-                                           Margin="0,3,0,0"
+                                           Margin="0,2,0,0"
                                            MaxLines="2"
                                            TextTrimming="CharacterEllipsis" />
                             </Grid>
@@ -95,21 +93,29 @@
                 </ListView.ItemTemplate>
             </ListView>
         </DataTemplate>
-        <DataTemplate x:Key="CategoryHeaderTemplate">
-            <!-- The underline travels with the native Pivot header during a
-                 swipe. Reserve its height even on unselected headers. -->
-            <StackPanel Width="{Binding HeaderWidth}" Padding="0,6,0,3"
-                        AutomationProperties.Name="{Binding Name}">
+        <!-- Preserve a measurable overflow strip for the native cyclic Pivot.
+             Visible buttons and the shared indicator live outside its recycled headers. -->
+        <DataTemplate x:Key="CarouselSpacer">
+            <Grid Width="{Binding HeaderWidth}" Height="1" />
+        </DataTemplate>
+        <DataTemplate x:Key="CategoryTab">
+            <StackPanel HorizontalAlignment="Stretch" Margin="2,0">
                 <SymbolIcon Symbol="{Binding Symbol}" Foreground="{Binding AccentBrush}" HorizontalAlignment="Center" />
-                <TextBlock Text="{Binding Name}" FontSize="12" TextAlignment="Center" TextTrimming="CharacterEllipsis"
-                           MaxLines="1" Margin="0,4,0,0" />
-                <Grid Height="3" Margin="0,4,0,0" IsHitTestVisible="False">
-                    <Border Width="26" HorizontalAlignment="Center" CornerRadius="1.5"
-                            Background="{ThemeResource SystemControlForegroundAccentBrush}"
-                            Visibility="{Binding IsSelected, Converter={StaticResource BooleanVisibilityConverter}}" />
-                </Grid>
+                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" Height="18" Margin="0,2,0,0">
+                    <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" />
+                </Viewbox>
             </StackPanel>
         </DataTemplate>
+        <Style x:Key="CategoryButton" TargetType="Button">
+            <Setter Property="ContentTemplate" Value="{StaticResource CategoryTab}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Height" Value="46" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
     </Page.Resources>
 
     <Grid>
@@ -117,11 +123,12 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
         <!-- Compact Windows 10 Mobile header: identity, mailbox state and folder. -->
-        <Grid Grid.Row="0" Padding="20,18,20,12">
+        <Grid Grid.Row="0" Padding="12,6,12,3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -129,12 +136,12 @@
 
             <StackPanel VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="Gmail" Style="{StaticResource AppPageTitleStyle}" />
-                    <ProgressRing IsActive="{Binding IsLoading}"
+                    <TextBlock Text="Gmail" FontSize="24" Style="{StaticResource AppPageTitleStyle}" />
+                    <ProgressRing IsActive="{Binding IsMailboxLoading}"
                                   Width="20"
                                   Height="20"
                                   Margin="10,4,0,0"
-                                  Visibility="{Binding IsLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
+                                  Visibility="{Binding IsMailboxLoading, Converter={StaticResource BooleanVisibilityConverter}}" />
                 </StackPanel>
                 <!-- Read-only identity line: full account management lives in
                      the bottom Account button's dialog, never in the header. -->
@@ -175,13 +182,13 @@
 
         <!-- Errors stay out of the message list so a refresh failure is easy to scan. -->
         <Border Grid.Row="2"
-                Margin="20,8,20,8"
+                Margin="12,4,12,4"
                 Padding="12,9"
                 Background="{ThemeResource AppWarningBackgroundBrush}"
                 BorderBrush="{ThemeResource AppWarningBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="2"
-                Visibility="{Binding LastError, Converter={StaticResource StringVisibilityConverter}}">
+                Visibility="{Binding MailboxBanner, Converter={StaticResource StringVisibilityConverter}}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -193,92 +200,159 @@
                           VerticalAlignment="Top"
                           Margin="0,1,8,0" />
                 <TextBlock Grid.Column="1"
-                           Text="{Binding LastError}"
+                           Text="{Binding MailboxBanner}"
                            Foreground="{ThemeResource AppWarningTextBrush}"
                            FontSize="13"
                            TextWrapping="Wrap" />
             </Grid>
         </Border>
 
-        <Grid Grid.Row="3" Background="Transparent">
-            <Pivot x:Name="MailboxPivot" ItemsSource="{Binding Categories}"
-                   SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
-                   IsHeaderItemsCarouselEnabled="True"
-                   HeaderTemplate="{StaticResource CategoryHeaderTemplate}"
-                   ItemTemplate="{StaticResource MailboxListTemplate}"
-                   SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
-                   SelectionChanged="MailboxPivot_SelectionChanged"
-                   Padding="0" Margin="0"
-                   Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
-                <Pivot.ItemContainerStyle>
-                    <Style TargetType="PivotItem">
-                        <Setter Property="Margin" Value="0" />
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
-                    </Style>
-                </Pivot.ItemContainerStyle>
-                <Pivot.Resources>
-                    <Style TargetType="PivotHeaderItem">
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="Margin" Value="0" />
-                        <Setter Property="MinWidth" Value="0" />
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    </Style>
-                </Pivot.Resources>
-            </Pivot>
-            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MailboxListTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />
+        <Grid x:Name="MailboxSurface" Grid.Row="3" Grid.RowSpan="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" x:Name="CategoryStrip" Height="50"
+                  Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}"
+                  SizeChanged="CategoryStrip_SizeChanged" Loaded="CategoryStrip_Loaded">
+                <Grid x:Name="CategoryButtons" VerticalAlignment="Top" />
+                <Border Height="1" VerticalAlignment="Bottom" Background="{ThemeResource AppDividerBrush}"
+                        IsHitTestVisible="False" />
+                <Border x:Name="CategoryIndicator" Width="30" Height="3" CornerRadius="1.5"
+                        VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"
+                        Background="{ThemeResource SystemControlForegroundAccentBrush}">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="IndicatorTranslation" />
+                    </Border.RenderTransform>
+                </Border>
+            </Grid>
 
-            <Button x:Name="ReturnToTopButton" Visibility="Collapsed" Width="44" Height="44" Padding="0"
-                    Margin="0,0,16,16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                    Background="{ThemeResource AppPageBackgroundBrush}"
-                    Foreground="{ThemeResource AppPrimaryTextBrush}"
-                    AutomationProperties.Name="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
-                    ToolTipService.ToolTip="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
-                    Click="ReturnToTop_Click">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="TopButtonBorder" CornerRadius="22" Background="{TemplateBinding Background}"
-                                BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1">
-                            <VisualStateManager.VisualStateGroups>
-                                <VisualStateGroup x:Name="CommonStates">
-                                    <VisualState x:Name="Normal" />
-                                    <VisualState x:Name="PointerOver">
-                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.85" /></VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Pressed">
-                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.65" /></VisualState.Setters>
-                                    </VisualState>
-                                    <VisualState x:Name="Disabled">
-                                        <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.4" /></VisualState.Setters>
-                                    </VisualState>
-                                </VisualStateGroup>
-                            </VisualStateManager.VisualStateGroups>
-                            <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                    </ControlTemplate>
-                </Button.Template>
-                <SymbolIcon Symbol="Up" />
-            </Button>
-            <StackPanel HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        MaxWidth="300"
-                        Margin="32"
-                        Visibility="{Binding ShowEmptyState, Converter={StaticResource BooleanVisibilityConverter}}">
-                <FontIcon Glyph="&#xE715;"
-                          FontSize="40"
-                          Foreground="{ThemeResource SystemControlForegroundAccentBrush}"
-                          HorizontalAlignment="Center" />
-                <TextBlock Text="{Binding EmptyStateTitle}"
-                           Style="{StaticResource AppSectionTitleStyle}"
-                           FontSize="18"
-                           TextAlignment="Center"
-                           Margin="0,12,0,4" />
-                <TextBlock Text="{Binding EmptyStateMessage}"
-                           Style="{StaticResource AppSecondaryTextStyle}"
-                           TextAlignment="Center" />
+            <Grid Grid.Row="1" Background="Transparent">
+                <local:CompactPivot x:Name="MailboxPivot" ItemsSource="{Binding Categories}"
+                       SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
+                       IsHeaderItemsCarouselEnabled="True"
+                       HeaderTemplate="{StaticResource CarouselSpacer}"
+                       ItemTemplate="{StaticResource MailboxListTemplate}"
+                       SizeChanged="MailboxPivot_SizeChanged" Loaded="MailboxPivot_Loaded"
+                       SelectionChanged="MailboxPivot_SelectionChanged"
+                       Padding="0" Margin="0"
+                       Visibility="{Binding ShowCategories, Converter={StaticResource BooleanVisibilityConverter}}">
+                    <local:CompactPivot.ItemContainerStyle>
+                        <Style TargetType="PivotItem">
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </local:CompactPivot.ItemContainerStyle>
+                    <local:CompactPivot.Resources>
+                        <Style TargetType="PivotHeaderItem">
+                            <Setter Property="Height" Value="1" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="IsHitTestVisible" Value="False" />
+                            <Setter Property="IsTabStop" Value="False" />
+                            <Setter Property="Opacity" Value="0" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="MinWidth" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </local:CompactPivot.Resources>
+                </local:CompactPivot>
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MailboxListTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                Visibility="{Binding ShowFolder, Converter={StaticResource BooleanVisibilityConverter}}" />
+
+                <Button x:Name="ReturnToTopButton" Visibility="Collapsed" Width="44" Height="44" Padding="0"
+                        Margin="0,0,16,16" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                        Background="{ThemeResource AppPageBackgroundBrush}"
+                        Foreground="{ThemeResource AppPrimaryTextBrush}"
+                        AutomationProperties.Name="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                        ToolTipService.ToolTip="{Binding ReaderBackToTop, Source={StaticResource Strings}}"
+                        Click="ReturnToTop_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="TopButtonBorder" CornerRadius="22" Background="{TemplateBinding Background}"
+                                    BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.85" /></VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.65" /></VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters><Setter Target="TopButtonBorder.Opacity" Value="0.4" /></VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <SymbolIcon Symbol="Up" />
+                </Button>
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            MaxWidth="300"
+                            IsHitTestVisible="False"
+                            Margin="32"
+                            Visibility="{Binding ShowEmptyState, Converter={StaticResource BooleanVisibilityConverter}}">
+                    <FontIcon Glyph="&#xE715;"
+                              FontSize="40"
+                              Foreground="{ThemeResource SystemControlForegroundAccentBrush}"
+                              HorizontalAlignment="Center" />
+                    <TextBlock Text="{Binding EmptyStateTitle}"
+                               Style="{StaticResource AppSectionTitleStyle}"
+                               FontSize="18"
+                               TextAlignment="Center"
+                               Margin="0,12,0,4" />
+                    <TextBlock Text="{Binding EmptyStateMessage}"
+                               Style="{StaticResource AppSecondaryTextStyle}"
+                               TextAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+        <Grid x:Name="SearchPanel" Grid.Row="3" Grid.RowSpan="2" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Margin="12,4,8,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SearchBox" Style="{StaticResource AppEditorStyle}" InputScope="Search" MaxLength="160" MinHeight="44"
+                         PlaceholderText="{Binding SearchHint, Source={StaticResource Strings}}"
+                         AutomationProperties.Name="{Binding SearchHint, Source={StaticResource Strings}}"
+                         TextChanged="SearchBox_TextChanged" />
+                <Button Grid.Column="1" Click="Search_Click" Background="Transparent" Width="44" Height="44"
+                        AutomationProperties.Name="{Binding CloseSearch, Source={StaticResource Strings}}">
+                    <FontIcon Glyph="&#xE711;" FontSize="16" />
+                </Button>
+            </Grid>
+            <Grid Grid.Row="1" Margin="12,4,12,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SearchStatus" Style="{StaticResource AppSecondaryTextStyle}"
+                           AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ToggleButton Grid.Column="1" x:Name="UnreadFilter" Click="UnreadFilter_Click"
+                              Content="{Binding UnreadOnly, Source={StaticResource Strings}}" MinHeight="40" FontSize="13" />
+            </Grid>
+            <ContentControl Grid.Row="2" x:Name="SearchListHost" HorizontalContentAlignment="Stretch"
+                            VerticalContentAlignment="Stretch" IsTabStop="False" />
+            <StackPanel Grid.Row="2" x:Name="SearchEmpty" Visibility="Collapsed" IsHitTestVisible="False"
+                        VerticalAlignment="Center" Margin="20">
+                <TextBlock Text="{Binding SearchNone, Source={StaticResource Strings}}" TextWrapping="Wrap"
+                           FontSize="18" FontWeight="SemiBold" TextAlignment="Center" />
+                <TextBlock Text="{Binding SearchHelp, Source={StaticResource Strings}}" Margin="0,6,0,0"
+                           Style="{StaticResource AppSecondaryTextStyle}" TextAlignment="Center" />
             </StackPanel>
         </Grid>
     </Grid>
@@ -288,19 +362,29 @@
             <AppBarButton Icon="Refresh"
                           Label="{Binding Refresh, Source={StaticResource Strings}}"
                           Command="{Binding RefreshCommand}" />
-            <AppBarButton Icon="Mail"
-                          Label="{Binding Compose, Source={StaticResource Strings}}"
-                          IsEnabled="{Binding CanCompose}"
-                          Click="ComposeButton_Click" />
-            <AppBarButton Icon="Setting"
-                          Label="{Binding Settings, Source={StaticResource Strings}}"
-                          Click="SettingsButton_Click" />
+            <AppBarButton Label="{Binding Compose, Source={StaticResource Strings}}"
+                          IsEnabled="{Binding CanCompose}" Click="ComposeButton_Click">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE70F;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
+            <AppBarButton Label="{Binding SearchMail, Source={StaticResource Strings}}"
+                          IsEnabled="{Binding CanCompose}" Click="Search_Click">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE721;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
             <!-- One account entry point: opens the management dialog when
                  signed in, the normal sign-in flow when signed out. The short
                  localized label keeps a long address from reflowing the bar. -->
             <AppBarButton Icon="Contact"
                           Label="{Binding AccountButtonText}"
                           Command="{Binding AccountCommand}" />
+            <CommandBar.SecondaryCommands>
+                <AppBarButton Icon="Setting"
+                          Label="{Binding Settings, Source={StaticResource Strings}}"
+                          Click="SettingsButton_Click" />
+            </CommandBar.SecondaryCommands>
         </CommandBar>
     </Page.BottomAppBar>
 </Page>

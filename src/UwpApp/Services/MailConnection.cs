@@ -16,6 +16,32 @@ namespace GmailMobile.Services
         internal MailLoginException() : base(AppStrings.Current.SignInRefused) { }
     }
 
+    // Only a transient failure opening IMAP can schedule a mailbox retry.
+    // Never retry credential rejection, certificate errors or SMTP submission here.
+    internal sealed class ImapConnectionException : IOException
+    {
+        internal ImapConnectionException(Exception cause)
+            : base(AppStrings.Current.ImapUnreachable, cause)
+        {
+            HResult = cause.HResult;
+        }
+
+        internal static bool IsTransient(int code)
+        {
+            switch (unchecked((uint)code))
+            {
+                case 0x800704C9: // ERROR_CONNECTION_REFUSED (WinRT)
+                case 0x8007274D: // WSAECONNREFUSED
+                case 0x8007274C: // WSAETIMEDOUT
+                case 0x80072743: // WSAENETUNREACH
+                case 0x80072AF9: // WSAHOST_NOT_FOUND
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
     // IMAP literal sizes count bytes. Never let a text reader prefetch a MIME body.
     internal sealed class MailConnection : IDisposable
     {
@@ -88,8 +114,24 @@ namespace GmailMobile.Services
         {
             beforeConnect?.Invoke(socket);
             ArmTimeout();
-            await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
-                smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
+            // Bound just the IMAP handshake. Commands and attachment transfers
+            // retain their existing budgets and IDLE retains its untimed read.
+            if (!smtp) timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            try
+            {
+                await socket.ConnectAsync(new HostName(smtp ? "smtp.gmail.com" : "imap.gmail.com"),
+                    smtp ? "465" : "993", SocketProtectionLevel.Tls12).AsTask(timeout.Token);
+            }
+            catch (OperationCanceledException ex) when (!smtp && !lifetime.IsCancellationRequested &&
+                timeout.IsCancellationRequested)
+            {
+                throw new ImapConnectionException(ex);
+            }
+            catch (Exception ex) when (!smtp && !lifetime.IsCancellationRequested &&
+                ImapConnectionException.IsTransient(ex.HResult))
+            {
+                throw new ImapConnectionException(ex);
+            }
             InitStreams(beforeConnect != null);
         }
 

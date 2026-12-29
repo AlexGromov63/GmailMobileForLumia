@@ -1,0 +1,32 @@
+name: Gmail Mobile checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gmail-mobile-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Unit tests and release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      # ReleaseChecks references the Roslyn assemblies from the selected SDK.
+      - name: Select .NET 8 even when newer SDKs are installed
+        run: dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+      - name: Test email and JSON parsing
+        run: dotnet test tests/GmailMobile.Tests/GmailMobile.Tests.csproj --configuration Release
+      - name: Check mail delivery, updates, UI and package metadata
+        run: dotnet run --project tests/ReleaseChecks/ReleaseChecks.csproj --configuration Release

@@ -57,7 +57,7 @@ namespace GmailMobile.Services
                 From = From ?? string.Empty,
                 To = To ?? string.Empty,
                 Subject = Subject ?? string.Empty,
-                Snippet = Snippet ?? string.Empty,
+                Snippet = MailPreviewText.Readable(Snippet),
                 Body = Body ?? string.Empty,
                 Timestamp = Timestamp,
                 IsPartial = IsPartial,

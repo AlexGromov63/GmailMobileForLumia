@@ -47,6 +47,8 @@ namespace GmailMobile.Services
                         throw new InvalidDataException("The saved draft is too large.");
                     memory.Write(buffer, 0, read);
                 }
+                if (memory.Length > MaxDraftBytes)
+                    throw new InvalidDataException("This draft is too large to restore.");
                 bytes = memory.ToArray();
             }
             if (bytes.Length == 0) throw new InvalidDataException("The saved draft is empty.");
@@ -78,6 +80,8 @@ namespace GmailMobile.Services
                     Subject = content.Subject,
                     Body = content.Body
                 });
+                if (memory.Length > MaxDraftBytes)
+                    throw new InvalidDataException("This draft is too large to restore.");
                 bytes = memory.ToArray();
             }
 

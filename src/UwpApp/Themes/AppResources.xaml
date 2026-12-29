@@ -23,8 +23,6 @@
             <SolidColorBrush x:Key="AppWarningTextBrush" Color="#FF5C4700" />
             <SolidColorBrush x:Key="AppErrorTextBrush" Color="#FFC42B1C" />
             <SolidColorBrush x:Key="AppLinkBrush" Color="{ThemeResource SystemAccentColor}" />
-            <SolidColorBrush x:Key="AppAvatarBrush" Color="{ThemeResource SystemAccentColor}" />
-            <SolidColorBrush x:Key="AppAvatarTextBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AppQuoteBarBrush" Color="{ThemeResource SystemAccentColor}" />
         </ResourceDictionary>
 
@@ -41,8 +39,6 @@
             <SolidColorBrush x:Key="AppWarningTextBrush" Color="#FFFFE8A3" />
             <SolidColorBrush x:Key="AppErrorTextBrush" Color="#FFFF8A80" />
             <SolidColorBrush x:Key="AppLinkBrush" Color="{ThemeResource SystemAccentColor}" />
-            <SolidColorBrush x:Key="AppAvatarBrush" Color="{ThemeResource SystemAccentColor}" />
-            <SolidColorBrush x:Key="AppAvatarTextBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AppQuoteBarBrush" Color="{ThemeResource SystemAccentColor}" />
         </ResourceDictionary>
 
@@ -59,8 +55,6 @@
             <SolidColorBrush x:Key="AppWarningTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="AppErrorTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="AppLinkBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
-            <SolidColorBrush x:Key="AppAvatarBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
-            <SolidColorBrush x:Key="AppAvatarTextBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="AppQuoteBarBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
@@ -116,6 +110,81 @@
         <Setter Property="Padding" Value="12,10" />
     </Style>
 
+    <!-- The old mobile TextBox template switches the editing surface to
+         white on focus. Keep the native text host, caret and clear button,
+         and indicate focus with an accent rule without changing the fill. -->
+    <Style x:Key="AppEditorStyle" TargetType="TextBox" BasedOn="{StaticResource AppTextBoxStyle}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Grid x:Name="EditorRoot">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="EditorRule.Background" Value="{ThemeResource AppSecondaryTextBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Focused">
+                                    <VisualState.Setters>
+                                        <Setter Target="EditorRule.Height" Value="2" />
+                                        <Setter Target="EditorRule.Background" Value="{ThemeResource SystemControlBackgroundAccentBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="EditorRoot.Opacity" Value="0.6" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                            <VisualStateGroup x:Name="ButtonStates">
+                                <VisualState x:Name="ButtonCollapsed" />
+                                <VisualState x:Name="ButtonVisible">
+                                    <VisualState.Setters>
+                                        <Setter Target="DeleteButton.Visibility" Value="Visible" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <ContentPresenter x:Name="HeaderContentPresenter" Grid.ColumnSpan="2"
+                                          Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                          Foreground="{ThemeResource AppSecondaryTextBrush}" FontWeight="SemiBold"
+                                          FontSize="13" Visibility="Collapsed" Margin="0,0,0,4" />
+                        <Border x:Name="BackgroundElement" Grid.Row="1" Grid.ColumnSpan="2"
+                                Background="{TemplateBinding Background}" MinHeight="44" />
+                        <ScrollViewer x:Name="ContentElement" Grid.Row="1" Padding="{TemplateBinding Padding}"
+                                      IsTabStop="False" AutomationProperties.AccessibilityView="Raw"
+                                      HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                                      VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                                      HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
+                                      VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}"
+                                      ZoomMode="Disabled" />
+                        <ContentControl x:Name="PlaceholderTextContentPresenter" Grid.Row="1"
+                                        Content="{TemplateBinding PlaceholderText}" Padding="{TemplateBinding Padding}"
+                                        Foreground="{ThemeResource AppSecondaryTextBrush}" IsHitTestVisible="False"
+                                        IsTabStop="False" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                        HorizontalContentAlignment="Left" />
+                        <Button x:Name="DeleteButton" Grid.Row="1" Grid.Column="1" Width="44" MinHeight="44"
+                                Visibility="Collapsed" Background="Transparent" BorderThickness="0" IsTabStop="False">
+                            <FontIcon Glyph="&#xE711;" FontSize="14" />
+                        </Button>
+                        <Border x:Name="EditorRule" Grid.Row="1" Grid.ColumnSpan="2" Height="1"
+                                VerticalAlignment="Bottom" Background="{TemplateBinding BorderBrush}" IsHitTestVisible="False" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="AppPasswordBoxStyle" TargetType="PasswordBox">
         <Setter Property="MinHeight" Value="48" />
         <Setter Property="FontSize" Value="16" />
@@ -136,8 +205,45 @@
 
     <Style x:Key="AppMessageListItemStyle" TargetType="ListViewItem">
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="VerticalContentAlignment" Value="Top" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="MinHeight" Value="72" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="FocusVisualMargin" Value="0,0,0,3" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <!-- Only the message surface takes pointer feedback. The
+                     divider stays fixed at the bottom of each measured row. -->
+                <ControlTemplate TargetType="ListViewItem">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="MessageSurface.Background" Value="{ThemeResource SystemControlHighlightListLowBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="MessageSurface.Background" Value="{ThemeResource SystemControlHighlightListMediumBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <ContentPresenter x:Name="MessageSurface" Grid.Row="0" MinHeight="60"
+                                          Background="Transparent" Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                        <Border Grid.Row="1" Height="1" Margin="0,1,0,1" IsHitTestVisible="False"
+                                Background="{ThemeResource AppDividerBrush}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 </ResourceDictionary>

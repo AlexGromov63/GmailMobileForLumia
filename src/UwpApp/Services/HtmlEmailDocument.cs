@@ -25,10 +25,14 @@ namespace GmailMobile.Services
         private static readonly Regex Attribute = new Regex(
             @"([a-zA-Z_:][a-zA-Z0-9_.:\-]*)(?:\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'=<>`]+)))?",
             RegexOptions.CultureInvariant);
+        private static readonly Regex CssImport = new Regex(
+            @"@import\b(?:[^""';{}]|""[^""]*""|'[^']*')*(?:;|\z)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex ImageCss = new Regex(@"url\(\s*(?:""([^""]*)""|'([^']*)'|([^\s)]*))\s*\)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        internal static string Read(string path, CancellationToken cancellation = default(CancellationToken))
+        internal static string Read(string path, CancellationToken cancellation = default(CancellationToken),
+            bool externalStyles = false)
         {
             using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.Read), Encoding.UTF8))
@@ -42,11 +46,12 @@ namespace GmailMobile.Services
                     if (text.Length + count > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
                     text.Append(chars, 0, count);
                 }
-                return Build(text.ToString(), cancellation);
+                return Build(text.ToString(), cancellation, externalStyles);
             }
         }
 
-        internal static string Build(string source, CancellationToken cancellation = default(CancellationToken))
+        internal static string Build(string source, CancellationToken cancellation = default(CancellationToken),
+            bool externalStyles = false)
         {
             cancellation.ThrowIfCancellationRequested();
             if (source.Length > MaxSourceChars) throw new InvalidDataException("HTML email exceeds the phone layout limit.");
@@ -55,11 +60,13 @@ namespace GmailMobile.Services
             var htmlAttributes = new Dictionary<string, string>();
             var bodyAttributes = new Dictionary<string, string>();
             head.Append("<meta charset='utf-8'>")
-                .Append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src http: https: data: ms-local-stream:; style-src 'unsafe-inline' http: https:; font-src http: https: data:\">")
+                .Append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src http: https: data: ms-local-stream:; style-src 'unsafe-inline'")
+                .Append(externalStyles ? " http: https:; font-src http: https: data:" : "; font-src data:")
+                .Append("\">")
                 .Append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
                 // Defaults precede sender styles, which retain their precedence.
                 // Do not force every image to a width, height, or block display.
-                .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word}</style>");
+                .Append("<style>body{margin:0;padding:0;overflow-wrap:break-word;font-family:'Segoe UI',sans-serif;font-size:15px}</style>");
             int position = 0;
             int tags = 0;
             while (position < source.Length)
@@ -68,13 +75,19 @@ namespace GmailMobile.Services
                 int start = source.IndexOf('<', position);
                 if (start < 0) { output.Append(source, position, source.Length - position); break; }
                 output.Append(source, position, start - position);
-                if (source.IndexOf("<!--", start, StringComparison.Ordinal) == start)
+                if (start + 4 <= source.Length && string.CompareOrdinal(source, start, "<!--", 0, 4) == 0)
                 {
-                    int commentEnd = source.IndexOf("-->", start + 4, StringComparison.Ordinal);
-                    int alternateEnd = source.IndexOf("--!>", start + 4, StringComparison.Ordinal);
-                    bool alternate = alternateEnd >= 0 && (commentEnd < 0 || alternateEnd < commentEnd);
-                    if (alternate) commentEnd = alternateEnd;
-                    position = commentEnd < 0 ? source.Length : commentEnd + (alternate ? 4 : 3);
+                    // Scan only this comment, including the alternate --!> ending.
+                    position = start + 4;
+                    while (position < source.Length)
+                    {
+                        int close = source.IndexOf('>', position);
+                        if (close < 0) { position = source.Length; break; }
+                        position = close + 1;
+                        if ((close >= start + 6 && source[close - 2] == '-' && source[close - 1] == '-') ||
+                            (close >= start + 7 && source[close - 3] == '-' && source[close - 2] == '-' &&
+                             source[close - 1] == '!')) break;
+                    }
                     continue;
                 }
                 int end = TagEnd(source, start + 1, cancellation);
@@ -102,13 +115,28 @@ namespace GmailMobile.Services
                         var styleAttrs = ReadAttributes(source.Substring(cursor, end - cursor));
                         string type = Get(styleAttrs, "type");
                         if (type.Length == 0 || type.Equals("text/css", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string css = source.Substring(position, rawEnd - position);
+                            // Do not wait for an external stylesheet before the
+                            // first layout. The CSP also blocks escaped imports.
+                            if (!externalStyles && css.IndexOf("@import", StringComparison.OrdinalIgnoreCase) >= 0)
+                                css = CssImport.Replace(css, "");
                             head.Append("<style media=\"").Append(WebUtility.HtmlEncode(Get(styleAttrs, "media")))
-                                .Append("\">").Append(RewriteCss(source.Substring(position, rawEnd - position))).Append("</style>");
+                                .Append("\">").Append(RewriteCss(css)).Append("</style>");
+                        }
                     }
                     if (rawEnd < 0) position = source.Length;
                     else { int stop = TagEnd(source, rawEnd + 2, cancellation); position = stop < 0 ? source.Length : stop + 1; }
                     continue;
                 }
+                if (closing)
+                {
+                    if (name != "html" && name != "body" && name != "head" && Tags.Contains(name))
+                        output.Append("</").Append(name).Append('>');
+                    continue;
+                }
+                if (name == "link" && !externalStyles) continue;
+                if (!Tags.Contains(name) && name != "link" && name != "meta") continue;
                 var attrs = ReadAttributes(source.Substring(cursor, end - cursor));
                 if (name == "html" || name == "body" || name == "head")
                 {
@@ -134,9 +162,7 @@ namespace GmailMobile.Services
                             .Append("\" media=\"").Append(WebUtility.HtmlEncode(Get(attrs, "media"))).Append("\">");
                     continue;
                 }
-                if (!Tags.Contains(name)) continue;
                 output.Append('<');
-                if (closing) { output.Append('/').Append(name).Append('>'); continue; }
                 output.Append(name);
                 AppendAttributes(output, name, attrs);
                 output.Append('>');
@@ -244,7 +270,8 @@ namespace GmailMobile.Services
             }
             return candidates.Count == 0 ? null : string.Join(", ", candidates);
         }
-        private static string RewriteCss(string css) => ImageCss.Replace(css, match =>
+        private static string RewriteCss(string css) =>
+            css.IndexOf("url", StringComparison.OrdinalIgnoreCase) < 0 ? css : ImageCss.Replace(css, match =>
         {
             string url = match.Groups[1].Success ? match.Groups[1].Value :
                 match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value;

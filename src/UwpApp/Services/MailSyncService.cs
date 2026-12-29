@@ -74,6 +74,7 @@ namespace GmailMobile.Services
         /// <summary>True when this run established a baseline and reported no history.</summary>
         public bool IsBaseline { get; internal set; }
 
+        internal string Stage { get; set; } = "IMAP";
         public bool IsSuccess { get; internal set; }
 
         /// <summary>Gmail rejected the credentials; the account was removed.</summary>
@@ -379,6 +380,8 @@ namespace GmailMobile.Services
         {
             internal MailSyncTrigger Trigger;
             internal MailSyncScope Scope;
+            internal string ScheduleSource;
+            internal bool IncludesLive;
             internal string AccountKey;
             private List<CancellationToken> foregroundTokens;
             private List<CancellationToken> backgroundTokens;
@@ -388,6 +391,7 @@ namespace GmailMobile.Services
             {
                 Trigger = trigger;
                 Scope = scope;
+                IncludesLive = scope == MailSyncScope.ActiveOnly;
                 AccountKey = accountKey;
                 if (trigger == MailSyncTrigger.Foreground)
                 {
@@ -440,6 +444,8 @@ namespace GmailMobile.Services
             internal void Merge(SyncRequest later)
             {
                 if (later == null) return;
+                IncludesLive |= later.IncludesLive;
+                ScheduleSource = ScheduleSource ?? later.ScheduleSource;
                 if (later.foregroundTokens != null)
                 {
                     if (foregroundTokens == null)
@@ -517,7 +523,7 @@ namespace GmailMobile.Services
         }
 
         internal static Task<MailSyncRun> RequestAsync(MailSyncTrigger trigger, MailSyncScope scope,
-            string accountKey, CancellationToken cancellation)
+            string accountKey, CancellationToken cancellation, string scheduleSource = null)
         {
             string capturedKey = null;
             if (scope == MailSyncScope.ActiveOnly)
@@ -530,7 +536,7 @@ namespace GmailMobile.Services
                 }
             }
 
-            var request = new SyncRequest(trigger, scope, capturedKey, cancellation);
+            var request = new SyncRequest(trigger, scope, capturedKey, cancellation) { ScheduleSource = scheduleSource };
             Task<MailSyncRun> shared;
             lock (GateSync)
             {
@@ -660,6 +666,9 @@ namespace GmailMobile.Services
                 catch (Exception) { ordered = new List<MailAccount>(); }
             }
 
+            bool rotate = request.ScheduleSource != null && !request.IncludesLive && !hasForegroundRequest;
+            if (rotate) ordered = DeliveryStatus.Schedule(ordered);
+            string source = request.ScheduleSource ?? (request.IncludesLive ? "Live" : request.Trigger.ToString());
             var results = new List<MailSyncResult>(ordered.Count);
             bool cancelled = false;
             using (var work = new CancellationTokenSource())
@@ -693,6 +702,8 @@ namespace GmailMobile.Services
                         MailSyncResult result;
                         try
                         {
+                            work.Token.ThrowIfCancellationRequested();
+                            DeliveryStatus.Start(ordered[i].Key, source, rotate && i == 0 && ordered.Count > 1);
                             result = await SyncAccountAsync(ordered[i], request.Trigger, work.Token)
                                 .ConfigureAwait(false);
                         }
@@ -712,6 +723,7 @@ namespace GmailMobile.Services
                             cancelled = true;
                             break;
                         }
+                        DeliveryStatus.Finish(result, source);
                         results.Add(result);
                         try { AccountSynced?.Invoke(result); }
                         catch (Exception ex) { PlatformDiagnostics.Failure("Mail sync account listener", ex); }
@@ -784,7 +796,15 @@ namespace GmailMobile.Services
         {
             if (!AuthService.IsAccountUsable(account)) return null;
             var result = new MailSyncResult(account, trigger, account.Key, account.Address);
-            var state = SyncStateStore.Load(account.Key);
+            var read = SyncStateStore.Read(account.Key, out var state);
+            if (read == SyncReadStatus.Unavailable || read == SyncReadStatus.Invalid)
+            {
+                result.IsRecoverable = true;
+                result.Error = read == SyncReadStatus.Invalid ? AppStrings.Current.RepairExplanation :
+                    AppStrings.Current.SyncReadFailed;
+                result.Stage = read.ToString();
+                return result;
+            }
             var expectedUidValidity = state.IsBaselineInitialized ? state.UidValidity : null;
             long afterUid = state.IsBaselineInitialized ? state.HighWaterUid : 0;
             if (state.IsBaselineInitialized && state.NotificationRetryUid > 0 &&
@@ -817,6 +837,7 @@ namespace GmailMobile.Services
             {
                 // A per-account deadline must not cancel other saved accounts.
                 result.IsRecoverable = true;
+                result.Stage = "Timeout";
                 result.Error = "The Gmail check timed out.";
                 result.CompletedUtc = DateTime.UtcNow;
                 return result;
@@ -832,6 +853,7 @@ namespace GmailMobile.Services
             {
                 // Offline, timeout, TLS or server errors are recoverable: the
                 // stored high-water mark is untouched, so the next run retries.
+                if (ex is ImapConnectionException) result.Stage = "IMAP connect 0x" + ex.HResult.ToString("X8");
                 PlatformDiagnostics.Failure("MailSyncService sync", ex);
                 result.IsRecoverable = true;
                 result.Error = ex.Message;
@@ -882,11 +904,13 @@ namespace GmailMobile.Services
             // check between saving the mailbox and submitting its toast.
             // Persist both cursors together so the next check can replay it.
             long retryUid = baseline ? 0 : state.NotificationRetryUid;
-            if (!MailUpdateSettings.Current.NotificationsEnabled || snapshot.NewMessageCount == 0)
+            // A different Gmail connection can briefly return an empty SEARCH.
+            // Confirm the absence once before dropping an undelivered batch.
+            if (!MailUpdateSettings.Current.NotificationsEnabled ||
+                (snapshot.NewMessageCount == 0 && state.LastNewMessageCount == 0))
                 retryUid = 0;
-            else if (result.HasNewArrivals && retryUid == 0 && result.NewMessages.Count > 0 &&
-                NotificationLaunchStore.TryParseStableId(result.NewMessages[0].Id, out _, out _, out long firstUid))
-                retryUid = firstUid;
+            else if (result.HasNewArrivals && retryUid == 0)
+                retryUid = snapshot.FirstMatchedUid; // SEARCH includes arrivals outside the preview page.
 
             var next = new SyncState
             {
@@ -924,11 +948,14 @@ namespace GmailMobile.Services
                 result.IsBaseline = false;
                 result.NewMessages = MailSyncResult.NoMessages;
                 result.NewMessageCount = 0;
+                result.Stage = "Save";
                 result.Error = "Could not save synchronization state.";
                 result.CompletedUtc = DateTime.UtcNow;
                 return result;
             }
 
+            result.Stage = !baseline ? "OK" : string.IsNullOrEmpty(expectedUidValidity) ?
+                "First sync" : expectedUidValidity != snapshot.UidValidity ? "UIDVALIDITY reset" : "UIDNEXT reset";
             result.IsSuccess = true;
             result.CompletedUtc = DateTime.UtcNow;
             PlatformDiagnostics.Step("mail sync completed: trigger=" + trigger +

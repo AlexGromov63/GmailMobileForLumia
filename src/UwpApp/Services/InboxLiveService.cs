@@ -56,6 +56,7 @@ namespace GmailMobile.Services
             internal Task RecoveryTask;
             internal TaskCompletionSource<bool> SuspendGate;
             internal int ConsecutiveFailures;
+            internal CancellationTokenSource ReconnectDelay;
 
             internal LiveRuntime(MailAccount account, int generation)
             {
@@ -420,8 +421,8 @@ namespace GmailMobile.Services
                     ? InboxLiveConnectionState.Idle
                     : InboxLiveConnectionState.Connecting;
                 startCount++;
+                rt.LoopTask = Task.Run(() => RunRuntimeAsync(rt));
             }
-            rt.LoopTask = Task.Run(() => RunRuntimeAsync(rt));
             return true;
         }
 
@@ -434,6 +435,16 @@ namespace GmailMobile.Services
                 catch (Exception) { }
             }
             SocketBrokerService.ReleaseClaim(reclaimed.SocketId);
+        }
+
+        // The loop normally closes its own session in finally. Give the
+        // WinRT read time to acknowledge cancellation before disposing its
+        // DataReader. A stalled driver must still release the old socket.
+        internal static async Task CloseSessionAfterLoopAsync(GmailIdleSession session, Task loop)
+        {
+            if (loop != null && !loop.IsCompleted)
+                await Task.WhenAny(loop, Task.Delay(500)).ConfigureAwait(false);
+            session?.Dispose();
         }
 
         private static void StopCurrentRuntime(string reason)
@@ -473,10 +484,7 @@ namespace GmailMobile.Services
                 state = InboxLiveConnectionState.Stopped;
             }
             if (session != null)
-            {
-                try { session.Dispose(); }
-                catch (Exception) { }
-            }
+                _ = CloseSessionAfterLoopAsync(session, old.LoopTask);
             if (initialSession != null && !ReferenceEquals(initialSession, session))
             {
                 try { initialSession.Dispose(); }
@@ -495,6 +503,21 @@ namespace GmailMobile.Services
             var current = AuthService.Current;
             return key != null && current != null &&
                 string.Equals(current.Key, key, StringComparison.Ordinal);
+        }
+
+        // A successful mailbox fetch proves that IMAP is reachable again.
+        // Interrupt only the current retry delay, never the session lifetime.
+        internal static void MailboxReachable(MailAccount account)
+        {
+            CancellationTokenSource delay;
+            lock (Sync)
+            {
+                if (current == null || current.Stopped || current.Suspending || suspended ||
+                    !appActive || !ReferenceEquals(current.Account, account)) return;
+                delay = current.ReconnectDelay;
+            }
+            try { delay?.Cancel(); }
+            catch (ObjectDisposedException) { } // The timer won the race.
         }
 
         private static bool CanRun(LiveRuntime rt)
@@ -539,6 +562,7 @@ namespace GmailMobile.Services
                     GmailIdleSession session = null;
                     EventHandler activityHandler = (sender, args) => ScheduleActivity(rt);
                     bool attachedActivity = false;
+                    System.Diagnostics.Stopwatch connected = null;
                     try
                     {
                         bool adopted = false;
@@ -622,6 +646,7 @@ namespace GmailMobile.Services
                             }
                         }
 
+                        lock (Sync) { lastError = null; }
                         session.MailboxActivity += activityHandler;
                         attachedActivity = true;
                         // SELECT reports arrivals that occurred while disconnected;
@@ -629,7 +654,7 @@ namespace GmailMobile.Services
                         bool catchUp = rt.SyncNeedsRetry || session.NeedsCatchUp(rt.AccountKey);
                         PlatformDiagnostics.Step("mail live: IDLE connected; catch-up=" + catchUp);
                         if (catchUp) ScheduleActivity(rt);
-                        StartStableReset(rt, session, cancellation);
+                        connected = System.Diagnostics.Stopwatch.StartNew();
                         await session.RunIdleAsync(cancellation, adopted).ConfigureAwait(false);
 
                         Task gateWait = null;
@@ -670,33 +695,7 @@ namespace GmailMobile.Services
                         if (stoppedOrSuspending) break;
                         if (!CanRun(rt)) break;
                         PlatformDiagnostics.Failure("InboxLiveService live session", ex);
-
-                        TimeSpan delay;
-                        lock (Sync)
-                        {
-                            int[] backoff = Options.BackoffSeconds;
-                            if (backoff == null || backoff.Length == 0)
-                                backoff = new[] { 5, 10, 30, 60, 120 };
-                            int index = Math.Min(rt.ConsecutiveFailures, backoff.Length - 1);
-                            delay = TimeSpan.FromSeconds(backoff[index]);
-                            rt.ConsecutiveFailures++;
-                            reconnectAttempts++;
-                            lastReconnectDelay = delay;
-                            state = InboxLiveConnectionState.Backoff;
-                        }
-
-                        try
-                        {
-                            var backoffHook = Options.BackoffDelayAsync;
-                            if (backoffHook != null)
-                                await backoffHook(delay, cancellation).ConfigureAwait(false);
-                            else
-                                await Task.Delay(delay, cancellation).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-                        {
-                            break;
-                        }
+                        connected?.Stop();
                     }
                     finally
                     {
@@ -711,6 +710,11 @@ namespace GmailMobile.Services
                             catch (Exception) { }
                         }
                     }
+
+                    // Only a recoverable failure reaches here. The failed
+                    // listener must be closed before entering backoff, so
+                    // suspension cannot hand a dead socket to Windows.
+                    await WaitBeforeReconnectAsync(rt, connected, cancellation).ConfigureAwait(false);
                 }
             }
             finally
@@ -818,35 +822,49 @@ namespace GmailMobile.Services
             PlatformDiagnostics.Step("mail live: sync completed; success=" + success);
         }
 
-        private static void StartStableReset(LiveRuntime rt, GmailIdleSession session,
-            CancellationToken cancellation)
+        private static async Task WaitBeforeReconnectAsync(LiveRuntime rt,
+            System.Diagnostics.Stopwatch connected, CancellationToken cancellation)
         {
-            TimeSpan stable = Options.StableConnectionDuration;
-            if (stable <= TimeSpan.Zero)
+            using (var retry = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
+                TimeSpan delay;
                 lock (Sync)
                 {
-                    if (ReferenceEquals(rt.Session, session)) rt.ConsecutiveFailures = 0;
+                    if (rt.Stopped || rt.Suspending || !ReferenceEquals(current, rt) ||
+                        cancellation.IsCancellationRequested) return;
+                    // Count only time connected. A timer running during backoff
+                    // could incorrectly reset the next retry after a short session.
+                    if (connected != null && connected.Elapsed >= Options.StableConnectionDuration)
+                        rt.ConsecutiveFailures = 0;
+                    int[] backoff = Options.BackoffSeconds;
+                    if (backoff == null || backoff.Length == 0)
+                        backoff = new[] { 5, 10, 30, 60, 120 };
+                    int index = Math.Min(rt.ConsecutiveFailures, backoff.Length - 1);
+                    delay = TimeSpan.FromSeconds(backoff[index]);
+                    rt.ConsecutiveFailures++;
+                    reconnectAttempts++;
+                    lastReconnectDelay = delay;
+                    rt.ReconnectDelay = retry;
+                    state = InboxLiveConnectionState.Backoff;
                 }
-                return;
-            }
-            _ = Task.Run(async () =>
-            {
                 try
                 {
-                    await Task.Delay(stable, cancellation).ConfigureAwait(false);
+                    var backoffHook = Options.BackoffDelayAsync;
+                    if (backoffHook != null)
+                        await backoffHook(delay, retry.Token).ConfigureAwait(false);
+                    else
+                        await Task.Delay(delay, retry.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) { return; }
-                catch (Exception) { return; }
-                lock (Sync)
+                catch (OperationCanceledException) when (retry.IsCancellationRequested)
                 {
-                    if (!cancellation.IsCancellationRequested &&
-                        ReferenceEquals(rt.Session, session))
-                    {
-                        rt.ConsecutiveFailures = 0;
-                    }
+                    // A mailbox fetch succeeded or the runtime stopped.
+                    // The loop rechecks ownership before opening a socket.
                 }
-            });
+                finally
+                {
+                    lock (Sync) { rt.ReconnectDelay = null; }
+                }
+            }
         }
 
         private static async Task RunNoIdleFallbackAsync(LiveRuntime rt,
@@ -1182,19 +1200,7 @@ namespace GmailMobile.Services
                     }
                 }
 
-                if (rt.LoopTask != null)
-                {
-                    try
-                    {
-                        await Task.WhenAny(rt.LoopTask, Task.Delay(500)).ConfigureAwait(false);
-                    }
-                    catch (Exception) { }
-                }
-                if (session != null)
-                {
-                    try { session.Dispose(); }
-                    catch (Exception) { }
-                }
+                await CloseSessionAfterLoopAsync(session, rt.LoopTask).ConfigureAwait(false);
             }
         }
 
@@ -1346,13 +1352,12 @@ namespace GmailMobile.Services
                     state = InboxLiveConnectionState.Idle;
                     startCount++;
                     handBackCount++;
+                    session.RebindLifetime(replacement.Cancellation.Token);
+                    replacement.LoopTask = Task.Run(() => RunRuntimeAsync(replacement));
                 }
 
                 if (oldSession != null && !ReferenceEquals(oldSession, session))
-                {
-                    try { oldSession.Dispose(); }
-                    catch (Exception) { }
-                }
+                    _ = CloseSessionAfterLoopAsync(oldSession, oldRuntime.LoopTask);
                 if (oldInitialSession != null && !ReferenceEquals(oldInitialSession, session) &&
                     !ReferenceEquals(oldInitialSession, oldSession))
                 {
@@ -1364,8 +1369,6 @@ namespace GmailMobile.Services
                     try { oldInitialSocket.Dispose(); }
                     catch (Exception) { }
                 }
-                session.RebindLifetime(replacement.Cancellation.Token);
-                replacement.LoopTask = Task.Run(() => RunRuntimeAsync(replacement));
                 return true;
             }
             finally

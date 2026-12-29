@@ -9,6 +9,8 @@ using Windows.Storage;
 
 namespace GmailMobile.Services
 {
+    internal enum SyncReadStatus { Present, Absent, Unavailable, Invalid }
+
     /// <summary>
     /// Password-free incremental synchronization state for one saved account.
     /// Every value is a bounded scalar, so the persisted record stays a few
@@ -101,19 +103,26 @@ namespace GmailMobile.Services
             [DataMember(Name = "retry_validity")] public string NotificationRetryUidValidity { get; set; }
         }
 
-        /// <summary>
-        /// Returns the saved state for one account, or an uninitialized state
-        /// when nothing valid is stored. A corrupt or foreign record is treated
-        /// as a first run instead of throwing.
-        /// </summary>
+        // Read-only consumers may display an empty snapshot on failure.
+        // Writers must distinguish a first launch from a failed read.
         public static SyncState Load(string accountKey)
         {
+            Read(accountKey, out var state);
+            return state;
+        }
+
+        internal static SyncReadStatus Read(string accountKey, out SyncState state)
+        {
             var normalized = AccountStore.NormalizeKey(accountKey);
-            if (normalized == null) return new SyncState { AccountKey = accountKey };
+            state = new SyncState { AccountKey = normalized };
+            if (normalized == null) return SyncReadStatus.Invalid;
+            lock (Sync) return ReadLocked(normalized, out state);
+        }
+
+        internal static bool RepairInvalid(string accountKey)
+        {
             lock (Sync)
-            {
-                return LoadLocked(normalized);
-            }
+                return Read(accountKey, out _) == SyncReadStatus.Invalid && Clear(accountKey);
         }
 
         /// <summary>
@@ -167,8 +176,9 @@ namespace GmailMobile.Services
             if (normalized == null) return false;
             lock (Sync)
             {
-                var state = LoadLocked(normalized);
-                if (!state.IsBaselineInitialized) return false;
+                if (ReadLocked(normalized, out var state) != SyncReadStatus.Present ||
+                    !state.IsBaselineInitialized || (uidValidity != null && state.UidValidity != uidValidity))
+                    return false;
                 state.NotifiedUidValidity = uidValidity ?? state.UidValidity;
                 state.LastNotifiedUid = Math.Max(0L, lastUid);
                 state.LastNotificationUtc = DateTime.UtcNow;
@@ -185,8 +195,9 @@ namespace GmailMobile.Services
             if (normalized == null || firstUid <= 0) return false;
             lock (Sync)
             {
-                var state = LoadLocked(normalized);
-                if (!state.IsBaselineInitialized) return false;
+                if (ReadLocked(normalized, out var state) != SyncReadStatus.Present ||
+                    !state.IsBaselineInitialized || (uidValidity != null && state.UidValidity != uidValidity))
+                    return false;
                 if (state.NotificationRetryUid > 0 &&
                     string.Equals(state.NotificationRetryUidValidity, uidValidity, StringComparison.Ordinal))
                     state.NotificationRetryUid = Math.Min(state.NotificationRetryUid, firstUid);
@@ -197,25 +208,29 @@ namespace GmailMobile.Services
         }
 
         // Caller must hold Sync.
-        private static SyncState LoadLocked(string normalizedKey)
+        private static SyncReadStatus ReadLocked(string normalizedKey, out SyncState state)
         {
-            var empty = new SyncState { AccountKey = normalizedKey };
+            state = new SyncState { AccountKey = normalizedKey };
             try
             {
                 var values = ApplicationData.Current.LocalSettings.Values;
-                if (values == null) return empty;
+                if (values == null) return SyncReadStatus.Unavailable;
                 var storageKey = StorageKey(normalizedKey);
-                if (!values.ContainsKey(storageKey)) return empty;
+                if (!values.ContainsKey(storageKey)) return SyncReadStatus.Absent;
                 var json = values[storageKey] as string;
-                if (string.IsNullOrEmpty(json) || json.Length > MaxJsonBytes) return empty;
+                if (string.IsNullOrEmpty(json) || json.Length > MaxJsonBytes) return SyncReadStatus.Invalid;
                 var dto = Deserialize(json);
                 if (dto == null ||
-                    dto.Version != FormatVersion ||
+                    dto.Version != FormatVersion || !dto.IsBaselineInitialized ||
+                    string.IsNullOrWhiteSpace(dto.UidValidity) ||
+                    dto.HighWaterUid < 0 || dto.HighWaterUid > uint.MaxValue ||
+                    dto.NotificationRetryUid < 0 ||
+                    (dto.NotificationRetryUid > 0 && dto.NotificationRetryUidValidity != dto.UidValidity) ||
                     !string.Equals(dto.AccountKey, normalizedKey, StringComparison.Ordinal))
                 {
-                    return empty;
+                    return SyncReadStatus.Invalid;
                 }
-                return new SyncState
+                state = new SyncState
                 {
                     AccountKey = normalizedKey,
                     UidValidity = dto.UidValidity,
@@ -230,10 +245,11 @@ namespace GmailMobile.Services
                     NotificationRetryUid = dto.NotificationRetryUid,
                     NotificationRetryUidValidity = dto.NotificationRetryUidValidity
                 };
+                return SyncReadStatus.Present;
             }
             catch (Exception)
             {
-                return empty;
+                return SyncReadStatus.Unavailable;
             }
         }
 

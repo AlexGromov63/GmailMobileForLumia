@@ -17,6 +17,7 @@ namespace GmailMobile.Services
 
         private readonly StringBuilder pending = new StringBuilder();
 
+        internal bool HasPending => pending.Length != 0;
         internal void Reset() => pending.Clear();
 
         internal IReadOnlyList<BodyLine> Decode(string page, bool flush)
@@ -181,6 +182,8 @@ namespace GmailMobile.Services
                     case 'M': span.Mono = true; break;
                     case 'S': span.Secondary = true; break;
                     case 'D': span.Large = true; break;
+                    case 'F': span.Face = TakeDigits(flags, ref f); break;
+                    case 'J': span.FontPixels = Math.Min(48, Math.Max(10, TakeDigits(flags, ref f))); break;
                     case 'Q': span.QuoteDepth = Math.Max(1, TakeDigits(flags, ref f)); break;
                     case 'L': span.MarkerLevel = Math.Max(0, TakeDigits(flags, ref f)); break;
                     case 'P':
@@ -255,6 +258,7 @@ namespace GmailMobile.Services
             Mono = style.Mono,
             Secondary = style.Secondary,
             Large = style.Large,
+            Face = style.Face, FontPixels = style.FontPixels,
             MarkerLevel = style.MarkerLevel,
             QuoteDepth = style.QuoteDepth,
             IsImage = style.IsImage,

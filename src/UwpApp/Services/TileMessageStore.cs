@@ -34,8 +34,17 @@ namespace GmailMobile.Services
                 if (!ApplicationData.Current.LocalSettings.Values.TryGetValue(Key(accountKey), out raw) ||
                     !(raw is string json) || json.Length > 3500) return new List<TileMessage>();
                 using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(json)))
-                    return ((List<TileMessage>)new DataContractJsonSerializer(typeof(List<TileMessage>)).ReadObject(stream))
+                {
+                    var rows = ((List<TileMessage>)new DataContractJsonSerializer(typeof(List<TileMessage>)).ReadObject(stream))
                         .Where(m => m != null && ValidId(m.Id)).Take(5).ToList();
+                    foreach (var row in rows)
+                    {
+                        row.Subject = MailPreviewText.Header(row.Subject);
+                        row.From = MailPreviewText.Sender(row.From);
+                        row.Snippet = MailPreviewText.Readable(row.Snippet);
+                    }
+                    return rows;
+                }
             }
             catch (Exception) { return new List<TileMessage>(); }
         }
@@ -59,7 +68,7 @@ namespace GmailMobile.Services
                     string snippet = string.IsNullOrWhiteSpace(email.Snippet) ? previous?.Snippet : email.Snippet;
                     rows.RemoveAll(m => m.Id.Split(':')[1] != validity || m.Id == email.Id);
                     rows.Add(new TileMessage { Id = email.Id, Subject = MailPreviewText.Plain(email.DisplaySubject, 96),
-                        Snippet = MailPreviewText.Plain(snippet, 160), From = MailPreviewText.Plain(email.DisplaySender, 64),
+                        Snippet = MailPreviewText.Plain(MailPreviewText.Readable(snippet), 160), From = MailPreviewText.Plain(email.DisplaySender, 64),
                         Timestamp = email.Timestamp });
                 }
                 Save(account.Key, rows.OrderByDescending(m => long.Parse(m.Id.Split(':')[2])).Take(5).ToList());

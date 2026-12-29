@@ -24,16 +24,21 @@ namespace GmailMobile.Views
         internal event Action Failed;
         internal event Action Ready;
         private readonly Uri documentUri;
-        private Task<string> html;
+        private Task<byte[]> html;
+        private readonly bool externalStyles;
+        private volatile bool documentSent;
         private readonly string sourcePath;
         private readonly object htmlGate = new object();
         private readonly Func<string, bool, CancellationToken, Task<string>> findImage;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
-        private bool disposed, requested, started, ready, viewLoaded;
-        private readonly DispatcherTimer loadTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        private bool disposed, requested, started, ready, viewLoaded, failed;
+        private readonly DispatcherTimer loadTimeout = new DispatcherTimer();
 
-        internal EmailHtmlPresenter(string path, Func<string, bool, CancellationToken, Task<string>> findImage)
+        internal EmailHtmlPresenter(string path, Func<string, bool, CancellationToken, Task<string>> findImage,
+            bool originalRequested = false)
         {
+            externalStyles = originalRequested;
+            loadTimeout.Interval = TimeSpan.FromSeconds(originalRequested ? 20 : 5);
             this.findImage = findImage;
             sourcePath = path;
             View = new WebView();
@@ -51,7 +56,10 @@ namespace GmailMobile.Views
         }
         internal void Load()
         {
+            if (disposed || requested || failed) return;
             requested = true;
+            // Cover a WebView that never raises Loaded as well as navigation.
+            loadTimeout.Start();
             if (viewLoaded) StartNavigation();
         }
         private void OnLoaded(object sender, RoutedEventArgs args)
@@ -61,30 +69,27 @@ namespace GmailMobile.Views
         }
         private void StartNavigation()
         {
-            if (started || disposed) return;
+            if (started || disposed || failed) return;
             started = true;
-            loadTimeout.Start();
             try { View.NavigateToLocalStreamUri(documentUri, this); }
             catch (Exception ex)
             {
-                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation start", ex);
-                loadTimeout.Stop(); Failed?.Invoke();
+                Fail("navigation start", ex);
             }
         }
         internal void ReturnToTop()
         {
-            if (disposed || !ready) return;
+            if (disposed || failed || !ready) return;
             // Reload the already-cached sanitized document through its original
             // local resolver. This resets WebView scrolling without enabling JS
             // or handing an email-controlled script to InvokeScriptAsync.
             ready = false;
+            documentSent = false;
             loadTimeout.Start();
             try { View.NavigateToLocalStreamUri(documentUri, this); }
             catch (Exception ex)
             {
-                loadTimeout.Stop();
-                PlatformDiagnostics.Failure("EmailHtmlPresenter return to top", ex);
-                Failed?.Invoke();
+                Fail("return to top", ex);
             }
         }
 
@@ -96,21 +101,27 @@ namespace GmailMobile.Views
         }
         private void MarkReady()
         {
-            if (disposed || ready || !started) return;
+            if (disposed || ready || failed || !started) return;
             ready = true; loadTimeout.Stop(); Ready?.Invoke();
         }
         private void OnLoadTimeout(object sender, object args)
         {
+            if (disposed || failed || ready || !requested) return;
+            string stage = !viewLoaded ? "waiting for Loaded" : documentSent ? "waiting for DOM" :
+                html == null ? "waiting for document request" : "preparing document";
+            Fail("navigation timeout", new TimeoutException("HTML " + stage +
+                " after " + loadTimeout.Interval.TotalSeconds + " seconds."));
+        }
+
+        private void Fail(string stage, Exception error)
+        {
+            if (disposed || failed) return;
+            failed = true;
+            ready = false;
             loadTimeout.Stop();
-            if (!disposed && !ready)
-            {
-                // Stop sanitizer/file work as well as changing presentation; the
-                // readable fallback must not leave a dense HTML task running.
-                lifetime.Cancel();
-                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation timeout",
-                    new TimeoutException("The HTML reader WebView navigation timed out."));
-                Failed?.Invoke();
-            }
+            lifetime.Cancel();
+            PlatformDiagnostics.Failure("EmailHtmlPresenter " + stage, error);
+            Failed?.Invoke();
         }
 
         public IAsyncOperation<IInputStream> UriToStreamAsync(Uri uri) => OpenAsync(uri).AsAsyncOperation();
@@ -124,12 +135,18 @@ namespace GmailMobile.Views
             {
                 try
                 {
-                    Task<string> read;
-                    lock (htmlGate) read = html ?? (html = Task.Run(
-                        () => HtmlEmailDocument.Read(sourcePath, token), token));
-                    string content = await read;
+                    Task<byte[]> read;
+                    lock (htmlGate) read = html ?? (html = Task.Run(() =>
+                    {
+                        string safe = HtmlEmailDocument.Read(sourcePath, token, externalStyles);
+                        token.ThrowIfCancellationRequested();
+                        return Encoding.UTF8.GetBytes(safe);
+                    }, token));
+                    byte[] content = await read.ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    return await Utf8Stream(Encoding.UTF8.GetBytes(content), token);
+                    var stream = await Utf8Stream(content, token).ConfigureAwait(false);
+                    documentSent = true;
+                    return stream;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (FileNotFoundException) { throw; }
@@ -216,9 +233,7 @@ namespace GmailMobile.Views
             loadTimeout.Stop();
             if (!args.IsSuccess)
             {
-                PlatformDiagnostics.Failure("EmailHtmlPresenter navigation completed",
-                    new IOException("The HTML reader WebView navigation failed."));
-                Failed?.Invoke();
+                Fail("navigation completed", new IOException("The HTML reader WebView navigation failed."));
             }
             else MarkReady();
         }

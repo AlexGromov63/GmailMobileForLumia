@@ -857,6 +857,24 @@ namespace Windows.Security.Credentials
 }
 namespace Windows.UI.Xaml.Controls
 {
+    public class Pivot : FrameworkElement
+    {
+        internal readonly Dictionary<string, DependencyObject> Parts = new Dictionary<string, DependencyObject>();
+        protected DependencyObject GetTemplateChild(string name) =>
+            Parts.TryGetValue(name, out var part) ? part : null;
+        protected virtual void OnApplyTemplate() { }
+        internal void ApplyTemplate() => OnApplyTemplate();
+    }
+    public class Grid : FrameworkElement
+    {
+        public static int GetRow(FrameworkElement element) => element.Row;
+        public List<RowDefinition> RowDefinitions { get; } = new List<RowDefinition>();
+    }
+    public class RowDefinition
+    {
+        public double MinHeight { get; set; }
+        public double MaxHeight { get; set; } = double.PositiveInfinity;
+    }
     public enum ContentDialogResult { None, Primary }
     public enum ContentDialogButton { None, Primary, Secondary, Close }
     // Not sealed: SignInDialog derives from ContentDialog in the app, so the
@@ -997,7 +1015,7 @@ namespace Windows.Storage
         {
             get
             {
-                if (ApplicationDataContainer.FailReads)
+                if (ApplicationDataContainer.FailReads || (ApplicationDataContainer.FailCursorReads && key.StartsWith("mail_sync_state_")))
                     throw new IOException("Simulated LocalSettings read failure");
                 return base[key];
             }
@@ -1010,7 +1028,7 @@ namespace Windows.Storage
         }
         public new bool ContainsKey(string key)
         {
-            if (ApplicationDataContainer.FailReads)
+            if (ApplicationDataContainer.FailReads || (ApplicationDataContainer.FailCursorReads && key.StartsWith("mail_sync_state_")))
                 throw new IOException("Simulated LocalSettings read failure");
             return base.ContainsKey(key);
         }
@@ -1019,6 +1037,7 @@ namespace Windows.Storage
     {
         public static bool FailWrites;
         public static bool FailReads;
+        public static bool FailCursorReads;
         public SettingsValues Values { get; } = new SettingsValues();
     }
     public sealed class BasicProperties { public DateTimeOffset DateModified { get; set; } public ulong Size { get; set; } }
@@ -1052,6 +1071,12 @@ namespace Windows.Storage
             if (option == CreationCollisionOption.ReplaceExisting || !File.Exists(path))
                 using (File.Create(path)) { }
             return new global::Windows.Foundation.AsyncOperation<StorageFile>(Task.FromResult(new StorageFile(path)));
+        }
+        public global::Windows.Foundation.IAsyncOperation<IStorageItem> TryGetItemAsync(string name)
+        {
+            string path = global::System.IO.Path.Combine(Path, name);
+            return new global::Windows.Foundation.AsyncOperation<IStorageItem>(
+                Task.FromResult<IStorageItem>(File.Exists(path) ? new StorageFile(path) : null));
         }
         public global::Windows.Foundation.IAsyncOperation<StorageFile> GetFileAsync(string name)
         {
@@ -1251,6 +1276,9 @@ namespace Windows.UI.Xaml
     public enum HorizontalAlignment { Left, Center, Right, Stretch }
     public class FrameworkElement : UIElement
     {
+        public bool IsHitTestVisible { get; set; } = true;
+        public double MinHeight { get; set; }
+        internal int Row { get; set; }
         public Visibility Visibility { get; set; }
         public HorizontalAlignment HorizontalAlignment { get; set; }
         public double MaxHeight { get; set; }
@@ -1284,7 +1312,7 @@ namespace Windows.UI.Xaml
 }
 namespace Windows.UI.Xaml.Media
 {
-    public class FontFamily { public FontFamily(string familyName) { } }
+    public class FontFamily { public string Source { get; } public FontFamily(string familyName) { Source = familyName; } }
 
     // Minimal native-tree stand-in. Null children and one-shot failures model
     // Pivot layout/recycling between GetChildrenCount and GetChild.
@@ -1673,8 +1701,10 @@ namespace Windows.UI.Xaml
 #pragma warning disable 67
         public event global::System.EventHandler<object> Tick;
 #pragma warning restore 67
-        public void Start() { }
-        public void Stop() { }
+        internal bool Running { get; private set; }
+        public void Start() { Running = true; }
+        public void Stop() { Running = false; }
+        internal void RaiseTick() => Tick?.Invoke(this, EventArgs.Empty);
     }
 }
 

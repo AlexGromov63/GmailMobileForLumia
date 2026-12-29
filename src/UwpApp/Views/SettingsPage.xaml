@@ -93,7 +93,7 @@
 
     <ScrollViewer VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Padding="20,18,20,28"
+        <StackPanel Padding="14,10,14,24"
                     MaxWidth="680"
                     HorizontalAlignment="Stretch">
 
@@ -147,7 +147,7 @@
 
             <Border Height="1"
                     Background="{ThemeResource AppDividerBrush}"
-                    Margin="0,20,0,18" />
+                    Margin="0,14,0,12" />
 
             <TextBlock Text="{Binding MailUpdatesTitle, Source={StaticResource Strings}}"
                        Style="{StaticResource AppSectionTitleStyle}"
@@ -242,9 +242,17 @@
                         </ComboBox>
                     </Grid>
 
-                    <Border Height="1"
-                            Background="{ThemeResource AppDividerBrush}" />
+                </StackPanel>
+            </Border>
+            <TextBlock Text="{Binding MailUpdatesTimingNote, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="2,8,2,0" />
 
+            <TextBlock Text="{Binding AlertSettings, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}" Margin="0,16,0,8" TextWrapping="Wrap" />
+            <Border Background="{ThemeResource AppElevatedBackgroundBrush}"
+                    BorderBrush="{ThemeResource AppDividerBrush}" BorderThickness="1" CornerRadius="2">
+                <StackPanel Padding="12,2">
                     <Grid Margin="0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -325,52 +333,66 @@
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="{Binding MailUpdatesTimingNote, Source={StaticResource Strings}}"
-                       Style="{StaticResource AppSecondaryTextStyle}"
-                       Margin="2,8,2,0" />
-            <TextBlock x:Name="MailUpdatesBrokerStatusText"
-                       Visibility="Collapsed"
-                       Style="{StaticResource AppSecondaryTextStyle}"
-                       Margin="2,6,2,0"
-                       TextWrapping="Wrap"
-                       AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="RepairButton" Visibility="Collapsed" Click="RepairButton_Click"
+                    MinHeight="44" Margin="0,8,0,0" HorizontalAlignment="Stretch">
+                <TextBlock TextWrapping="Wrap" Text="{Binding RepairSync, Source={StaticResource Strings}}" />
+            </Button>
 
-            <Button x:Name="TestNotificationButton"
-                    HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    MinHeight="44"
-                    Margin="0,14,0,0"
-                    Padding="12,8"
-                    Click="TestNotificationButton_Click"
-                    AutomationProperties.Name="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
-                    AutomationProperties.HelpText="{Binding MailUpdatesTestDescription, Source={StaticResource Strings}}">
-                <TextBlock Text="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+            <Button Click="DeliveryTools_Click" Margin="0,8,0,0" MinHeight="44" HorizontalAlignment="Stretch">
+                <Grid>
+                    <TextBlock x:Name="OpenTools" TextWrapping="Wrap" Text="{Binding DeliveryTools, Source={StaticResource Strings}}" />
+                    <TextBlock x:Name="CloseTools" TextWrapping="Wrap" Visibility="Collapsed" Text="{Binding DeliveryHide, Source={StaticResource Strings}}" />
+                </Grid>
+            </Button>
+            <StackPanel x:Name="DeliveryToolsPanel" Visibility="Collapsed">
+                <TextBlock x:Name="MailUpdatesBrokerStatusText"
+                           Visibility="Collapsed"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Margin="2,6,2,0"
                            TextWrapping="Wrap"
-                           TextAlignment="Center"
-                           VerticalAlignment="Center" />
-            </Button>
-            <Button x:Name="DelayedTestButton" Click="TestNotificationButton_Click"
-                    HorizontalAlignment="Stretch" MinHeight="44" Margin="0,8,0,0" Padding="12,8">
-                <TextBlock Text="{Binding DelayedTest, Source={StaticResource Strings}}" TextWrapping="Wrap" />
-            </Button>
-            <TextBlock x:Name="TestNotificationStatusText"
-                       Style="{StaticResource AppSecondaryTextStyle}"
-                       Margin="2,8,0,0"
-                       TextWrapping="Wrap"
-                       Visibility="Collapsed"
-                       AutomationProperties.LiveSetting="Polite" />
+                           AutomationProperties.LiveSetting="Polite" />
 
-            <TextBlock x:Name="TestNotificationErrorText"
-                       Style="{StaticResource AppSecondaryTextStyle}"
-                       Foreground="{ThemeResource AppErrorTextBrush}"
-                       Margin="2,8,0,0"
-                       TextWrapping="Wrap"
-                       Visibility="Collapsed"
-                       AutomationProperties.LiveSetting="Polite" />
+                <Button Click="DeliveryCheck_Click" Margin="0,8,0,0" MinHeight="44" HorizontalAlignment="Stretch"
+                        Content="{Binding DeliveryCheck, Source={StaticResource Strings}}" />
+                <TextBlock x:Name="DeliveryReport" TextWrapping="Wrap" Visibility="Collapsed"
+                           Style="{StaticResource AppSecondaryTextStyle}" Margin="2,6,2,0" />
+                <Button x:Name="TestNotificationButton"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        MinHeight="44"
+                        Margin="0,14,0,0"
+                        Padding="12,8"
+                        Click="TestNotificationButton_Click"
+                        AutomationProperties.Name="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                        AutomationProperties.HelpText="{Binding MailUpdatesTestDescription, Source={StaticResource Strings}}">
+                    <TextBlock Text="{Binding MailUpdatesTestButton, Source={StaticResource Strings}}"
+                               TextWrapping="Wrap"
+                               TextAlignment="Center"
+                               VerticalAlignment="Center" />
+                </Button>
+                <Button x:Name="DelayedTestButton" Click="TestNotificationButton_Click"
+                        HorizontalAlignment="Stretch" MinHeight="44" Margin="0,8,0,0" Padding="12,8">
+                    <TextBlock Text="{Binding DelayedTest, Source={StaticResource Strings}}" TextWrapping="Wrap" />
+                </Button>
+                <TextBlock x:Name="TestNotificationStatusText"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Margin="2,8,0,0"
+                           TextWrapping="Wrap"
+                           Visibility="Collapsed"
+                           AutomationProperties.LiveSetting="Polite" />
+
+                <TextBlock x:Name="TestNotificationErrorText"
+                           Style="{StaticResource AppSecondaryTextStyle}"
+                           Foreground="{ThemeResource AppErrorTextBrush}"
+                           Margin="2,8,0,0"
+                           TextWrapping="Wrap"
+                           Visibility="Collapsed"
+                           AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
 
             <Border Height="1"
                     Background="{ThemeResource AppDividerBrush}"
-                    Margin="0,20,0,18" />
+                    Margin="0,14,0,12" />
 
             <TextBlock Text="{Binding AppearanceTitle, Source={StaticResource Strings}}"
                        Style="{StaticResource AppSectionTitleStyle}"
@@ -400,7 +422,7 @@
 
             <Border Height="1"
                     Background="{ThemeResource AppDividerBrush}"
-                    Margin="0,20,0,18" />
+                    Margin="0,14,0,12" />
 
             <TextBlock Text="{Binding StorageTitle, Source={StaticResource Strings}}"
                        Style="{StaticResource AppSectionTitleStyle}"
@@ -498,6 +520,24 @@
                                AutomationProperties.LiveSetting="Assertive" />
                 </StackPanel>
             </Border>
+
+            <Border Height="1" Background="{ThemeResource AppDividerBrush}" Margin="0,14,0,12" />
+            <TextBlock Text="{Binding AppUpdates, Source={StaticResource Strings}}"
+                       Style="{StaticResource AppSectionTitleStyle}" FontSize="18" />
+            <TextBlock x:Name="InstalledVersionText" Style="{StaticResource AppSecondaryTextStyle}"
+                       Margin="0,3,0,10" />
+            <Button x:Name="CheckReleaseButton" Click="CheckRelease_Click"
+                    Content="{Binding CheckRelease, Source={StaticResource Strings}}"
+                    HorizontalAlignment="Stretch" MinHeight="44" />
+            <TextBlock x:Name="ReleaseStatusText" Style="{StaticResource AppSecondaryTextStyle}"
+                       TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+            <HyperlinkButton x:Name="DownloadReleaseButton" Visibility="Collapsed"
+                             Content="{Binding DownloadRelease, Source={StaticResource Strings}}"
+                             MinHeight="44" />
+            <HyperlinkButton NavigateUri="https://github.com/AlexGromov63/GmailMobileForLumia/releases"
+                             Content="{Binding ReleaseHistory, Source={StaticResource Strings}}"
+                             MinHeight="44" />
         </StackPanel>
     </ScrollViewer>
 

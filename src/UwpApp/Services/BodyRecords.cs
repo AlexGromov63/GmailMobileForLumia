@@ -48,11 +48,42 @@ namespace GmailMobile.Services
         }
     }
 
+    // Only local, known family names reach XAML. The numeric identifier
+    // stays in the temporary presentation stream, never in the raw message.
+    internal static class MailFonts
+    {
+        private static readonly string[] Names = { null, "Arial", "Arial Narrow", "Arial Black",
+            "Comic Sans MS", "Courier New", "Garamond", "Georgia", "Tahoma", "Times New Roman",
+            "Trebuchet MS", "Verdana", "Segoe UI", "Calibri", "Cambria", "Consolas", "Impact" };
+
+        internal static string Name(int id) => id > 0 && id < Names.Length ? Names[id] : null;
+
+        internal static int Find(string families)
+        {
+            foreach (var family in families.Split(','))
+            {
+                string name = family.Trim().Trim('\'', '"').Trim();
+                switch (name.ToLowerInvariant())
+                {
+                    case "sans-serif": case "helvetica": name = "Arial"; break;
+                    case "serif": case "times": name = "Times New Roman"; break;
+                    case "monospace": case "courier": name = "Courier New"; break;
+                    case "arial narrow sans-serif": name = "Arial Narrow"; break;
+                    case "comic sans": name = "Comic Sans MS"; break;
+                }
+                for (int i = 1; i < Names.Length; i++)
+                    if (string.Equals(name, Names[i], System.StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            return 0;
+        }
+    }
+
     public sealed class BodySpan
     {
         internal string Text;
         internal string Link;
         internal bool Bold, Italic, Underline, Mono, Secondary, Large;
+        internal int Face, FontPixels;
         internal int MarkerLevel = -1;   // >= 0: this span is a list marker at that indent
         internal int QuoteDepth;
         internal bool IsImage;           // an image placeholder, localized when rendered

@@ -180,6 +180,7 @@ namespace GmailMobile.Services
                     session.EnsureCurrent();
                     using (var imap = new GmailImap(cancellation))
                         await imap.MarkReadAsync(session.Account, session.Id);
+                    MailNotificationService.DismissMessage(session.Account.Key, session.Id);
                     session.EnsureCurrent();
                 }, cancellation);
             }
@@ -217,6 +218,7 @@ namespace GmailMobile.Services
 
             // The mutation used only the captured account. Purge that same scope
             // even if the active account changed while IMAP was in flight.
+            MailNotificationService.DismissMessage(session.Account.Key, session.Id);
             _ = MessageCacheService.DeleteAsync(session.Account.Key, session.Id);
             if (session.IsCurrent)
             {

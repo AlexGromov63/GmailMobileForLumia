@@ -167,7 +167,8 @@ namespace GmailMobile.Services
 
             var settings = CurrentSettings();
 
-            var state = SyncStateStore.Load(key);
+            var read = SyncStateStore.Read(key, out var state);
+            if (read == SyncReadStatus.Unavailable || read == SyncReadStatus.Invalid) return 0;
             long floor = 0;
             if (state.IsBaselineInitialized && result.UidValidity != null &&
                 string.Equals(state.NotifiedUidValidity, result.UidValidity, StringComparison.Ordinal))
@@ -175,6 +176,7 @@ namespace GmailMobile.Services
 
             var candidates = new List<Email>();
             var seenInBatch = new HashSet<string>(StringComparer.Ordinal);
+            Email latest = null;
             long maxUid = 0;
             long minUid = long.MaxValue;
             for (int i = 0; i < result.NewMessages.Count; i++)
@@ -193,13 +195,14 @@ namespace GmailMobile.Services
                 lock (Sync) { if (Seen.Contains(identity)) continue; }
                 seenInBatch.Add(identity);
                 candidates.Add(email);
-                if (uid > maxUid) maxUid = uid;
+                if (uid > maxUid) { maxUid = uid; latest = email; }
                 if (uid < minUid) minUid = uid;
             }
             if (candidates.Count == 0) return 0;
 
             if (!settings.NotificationsEnabled)
             {
+                DeliveryStatus.Toast(key, "Disabled");
                 PlatformDiagnostics.Step("mail toast skipped: app notifications disabled");
                 return 0;
             }
@@ -217,27 +220,29 @@ namespace GmailMobile.Services
                 notifier = ToastNotificationManager.CreateToastNotifier();
                 if (notifier == null)
                 {
+                    DeliveryStatus.Toast(key, "No notifier");
                     PlatformDiagnostics.Step("mail toast skipped: Windows returned no notifier");
                     return 0;
                 }
                 var setting = notifier.Setting;
                 if (setting != NotificationSetting.Enabled)
                 {
+                    DeliveryStatus.Toast(key, setting.ToString());
                     PlatformDiagnostics.Step("mail toast blocked: " + setting + " — " + DescribeNotificationSetting(setting));
                     return 0;
                 }
             }
             catch (Exception ex)
             {
+                DeliveryStatus.Toast(key, "Setting unavailable");
                 PlatformDiagnostics.Failure("MailNotificationService notifier settings", ex);
                 // A setting that cannot be read must not crash sync.
                 // Keep the retry cursor so a later pass can try again.
                 return 0;
             }
 
-            bool retrying = state.NotificationRetryUid > 0 && !result.HasNewArrivals;
-            int effectiveCount = retrying ? candidates.Count :
-                result.NewMessageCount > 0 ? result.NewMessageCount : candidates.Count;
+            // SEARCH already starts at the pending floor, including on a retry.
+            int effectiveCount = Math.Max(candidates.Count, result.NewMessageCount);
             bool summary = effectiveCount > 1 || candidates.Count > 1;
             // A full or temporarily unavailable preview cache must not
             // prevent a banner. The account Inbox route needs no preview.
@@ -253,15 +258,16 @@ namespace GmailMobile.Services
                 var email = candidates[0];
                 argument = previewSaved ? BuildMessageArgument(key, email.Id) : BuildSummaryArgument(key);
                 tag = GetMessageTag(email.Id);
-                title = strings.NotificationNewMessageTitle;
                 if (details)
                 {
-                    line1 = string.Format(strings.Culture, strings.NotificationNewMessageBody,
-                        email.DisplaySender, email.DisplaySubject);
+                    string subject = MailPreviewText.Header(email.Subject);
+                    title = subject.Length > 0 ? subject : email.DisplaySender;
+                    line1 = subject.Length > 0 ? email.DisplaySender : strings.NotificationNewMessageTitle;
                     line2 = result.Address ?? key;
                 }
                 else
                 {
+                    title = strings.NotificationNewMessageTitle;
                     line1 = strings.NotificationPrivateMessageBody;
                     line2 = strings.NotificationTapToOpenInbox;
                 }
@@ -273,7 +279,6 @@ namespace GmailMobile.Services
                 title = string.Format(strings.Culture, strings.NotificationMultipleTitle, effectiveCount);
                 if (details)
                 {
-                    var latest = candidates[candidates.Count - 1];
                     line1 = string.Format(strings.Culture, strings.NotificationNewMessageBody,
                         latest.DisplaySender, latest.DisplaySubject);
                     line2 = result.Address ?? key;
@@ -304,6 +309,7 @@ namespace GmailMobile.Services
             }
             catch (Exception ex)
             {
+                DeliveryStatus.Toast(key, "Show failed");
                 PlatformDiagnostics.Failure("MailNotificationService toast publication", ex);
                 // Leave the batch uncommitted so the next sync retries it.
                 return 0;
@@ -313,6 +319,7 @@ namespace GmailMobile.Services
             // actually handed to the platform.
             if (!SyncStateStore.RecordNotification(key, result.UidValidity, maxUid, effectiveCount))
                 PlatformDiagnostics.Step("mail toast dedupe persistence failed; notification may replay after restart");
+            DeliveryStatus.Toast(key, suppressPopup ? "Submitted (silent)" : "Submitted");
             lock (Sync)
             {
                 foreach (var candidate in candidates)
@@ -326,7 +333,15 @@ namespace GmailMobile.Services
             return 1;
         }
 
-        /// <summary>Removes one account's toasts and in-memory dedupe identities. Never throws.</summary>
+        internal static void DismissMessage(string accountKey, string id)
+        {
+            if (string.IsNullOrEmpty(accountKey) ||
+                !NotificationLaunchStore.TryParseStableId(id, out var folder, out _, out _) ||
+                !string.Equals(folder, "INBOX", StringComparison.OrdinalIgnoreCase)) return;
+            try { ToastNotificationManager.History.Remove(GetMessageTag(id), GetGroup(accountKey)); }
+            catch (Exception ex) { PlatformDiagnostics.Failure("Dismiss mail toast", ex); }
+        }
+
         public static void ClearAccount(string accountKey)
         {
             var key = AccountStore.NormalizeKey(accountKey);

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text;
 
 namespace GmailMobile.Services
 {
@@ -9,16 +8,18 @@ namespace GmailMobile.Services
     {
         private readonly string encoding;
         private readonly Action<byte[], int> consume;
-        private readonly StringBuilder pending = new StringBuilder(4);
-        private readonly byte[] output = new byte[8192];
+        private int softBreak;
+        private char quoted;
+        private readonly byte[] output;
         private int count;
         private int base64Digits, base64Value, base64Padding;
         private bool base64Ended;
 
-        internal MimeTransferDecoder(string encoding, Action<byte[], int> consume)
+        internal MimeTransferDecoder(string encoding, Action<byte[], int> consume, int bufferSize = 8192)
         {
             this.encoding = encoding.Trim().ToLowerInvariant();
             this.consume = consume;
+            output = new byte[Math.Max(1, Math.Min(8192, bufferSize))];
             if (this.encoding != "" && this.encoding != "7bit" && this.encoding != "8bit" &&
                 this.encoding != "binary" && this.encoding != "base64" && this.encoding != "quoted-printable")
                 throw new InvalidDataException("Unsupported transfer encoding: " + this.encoding);
@@ -43,31 +44,61 @@ namespace GmailMobile.Services
                 {
                     DecodeBase64(c);
                 }
-                else if (encoding == "quoted-printable")
-                {
-                    if (pending.Length == 0)
-                    {
-                        if (c == '=') pending.Append(c);
-                        else Emit((byte)c);
-                    }
-                    else
-                    {
-                        pending.Append(c);
-                        if (pending.ToString() == "=\n" || pending.ToString() == "=\r\n") pending.Clear();
-                        else if (pending.Length == 3)
-                        {
-                            byte value;
-                            if (byte.TryParse(pending.ToString(1, 2), System.Globalization.NumberStyles.HexNumber,
-                                System.Globalization.CultureInfo.InvariantCulture, out value)) Emit(value);
-                            else foreach (char item in pending.ToString()) Emit((byte)item);
-                            pending.Clear();
-                        }
-                    }
-                }
+                else if (encoding == "quoted-printable") ReadQuoted(c);
                 else Emit((byte)c);
             }
             Flush();
         }
+        // Soft breaks belong to the transport. Remove them before interpreting
+        // hex escapes, including a fold inside a pair in badly wrapped mail.
+        private void ReadQuoted(char c)
+        {
+            if (softBreak != 0)
+            {
+                if (c == '\n') { softBreak = 0; return; }
+                if (softBreak == 1 && c == '\r') { softBreak = 2; return; }
+                ReadHex('=');
+                if (softBreak == 2) ReadHex('\r');
+                softBreak = 0;
+            }
+            if (c == '=') softBreak = 1;
+            else ReadHex(c);
+        }
+
+        private static int Hex(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        }
+
+        private void ReadHex(char c)
+        {
+            if (quoted != 0)
+            {
+                int digit = Hex(c);
+                if (digit >= 0)
+                {
+                    if (quoted == '=') { quoted = c; return; }
+                    Emit((byte)(Hex(quoted) * 16 + digit));
+                    quoted = (char)0;
+                    return;
+                }
+                FlushQuoted();
+            }
+            if (c == '=') quoted = c;
+            else Emit((byte)c);
+        }
+
+        private void FlushQuoted()
+        {
+            if (quoted == 0) return;
+            Emit((byte)'=');
+            if (quoted != '=') Emit((byte)quoted);
+            quoted = (char)0;
+        }
+
         // Image attachments are normally Base64. Decode directly into the
         // reusable output buffer instead of allocating a string and byte[] for
         // every four encoded characters (hundreds of thousands per image).
@@ -106,11 +137,13 @@ namespace GmailMobile.Services
                 if (base64Digits == 1) throw new FormatException("Incomplete Base64 quartet.");
                 while (base64Digits != 0) DecodeBase64('=');
             }
-            if (pending.Length > 0)
+            if (softBreak != 0)
             {
-                foreach (char c in pending.ToString()) Emit((byte)c);
-                pending.Clear();
+                ReadHex('=');
+                if (softBreak == 2) ReadHex('\r');
+                softBreak = 0;
             }
+            FlushQuoted();
             Flush();
         }
     }

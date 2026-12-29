@@ -14,6 +14,7 @@ namespace GmailMobile.Services
     {
         internal string FirstPage;
         internal string HtmlSourcePath;
+        internal bool PreferNative;
         internal long Characters, Downloaded, Total;
     }
 
@@ -28,6 +29,7 @@ namespace GmailMobile.Services
         private FileStream raw, text;
         private StreamWriter writer;
         private MimeStreamReader parser;
+        private string firstPageSnapshot;
         private readonly StringBuilder firstPage = new StringBuilder(PageChars + 1);
         private readonly Stopwatch reportClock = Stopwatch.StartNew();
         private readonly List<MessageAttachment> attachments = new List<MessageAttachment>();
@@ -42,10 +44,12 @@ namespace GmailMobile.Services
         private TaskCompletionSource<bool> resourceChanged = new TaskCompletionSource<bool>();
         private bool resourcesStopped;
         internal string HtmlSourcePath { get; private set; }
-        private void HtmlReady(string path)
+        internal bool PreferNative { get; private set; }
+        private void HtmlReady(string path, bool needsLayout)
         {
             htmlParts++;
             HtmlSourcePath = htmlParts == 1 ? path : null;
+            PreferNative = HtmlSourcePath != null && !needsLayout;
         }
         private void UpdateResources(bool stop = false)
         {
@@ -131,7 +135,11 @@ namespace GmailMobile.Services
             writer.Write(value);
             characters += value.Length;
             int remaining = PageChars + 1 - firstPage.Length;
-            if (remaining > 0) firstPage.Append(value, 0, Math.Min(value.Length, remaining));
+            if (remaining > 0)
+            {
+                firstPage.Append(value, 0, Math.Min(value.Length, remaining));
+                firstPageSnapshot = null;
+            }
         }
         internal async Task AppendAsync(byte[] chunk, long messageSize)
         {
@@ -155,17 +163,21 @@ namespace GmailMobile.Services
             UpdateResources();
             if (previousHtml != HtmlSourcePath || reportClock.ElapsedMilliseconds >= 250 || downloaded == chunk.Length || (!hadPreview && firstPage.Length > 0)) Publish();
         }
+        // The extra code unit belongs to page zero only when it completes
+        // a surrogate pair. Match the fixed offsets used by the disk reader.
+        private string FirstPageText()
+        {
+            if (firstPageSnapshot != null) return firstPageSnapshot;
+            int end = Math.Min(PageChars, firstPage.Length);
+            if (end > 0 && end < firstPage.Length && char.IsHighSurrogate(firstPage[end - 1]) &&
+                char.IsLowSurrogate(firstPage[end])) end++;
+            return firstPageSnapshot = firstPage.ToString(0, end);
+        }
+
         private void Publish()
         {
             writer.Flush();
-            string preview = firstPage.ToString();
-            if (preview.Length > PageChars)
-            {
-                int cut = PageChars;
-                if (char.IsHighSurrogate(preview[cut - 1])) cut--;
-                preview = preview.Substring(0, cut);
-            }
-            progress?.Report(new ReaderProgress { FirstPage = preview, HtmlSourcePath = HtmlSourcePath, Characters = characters, Downloaded = downloaded, Total = total });
+            progress?.Report(new ReaderProgress { FirstPage = FirstPageText(), HtmlSourcePath = HtmlSourcePath, PreferNative = PreferNative, Characters = characters, Downloaded = downloaded, Total = total });
             reportClock.Restart();
         }
         internal void Finish()
@@ -206,6 +218,7 @@ namespace GmailMobile.Services
         internal async Task<string> ReadPageAsync(long page)
         {
             if (page < 0) throw new ArgumentOutOfRangeException(nameof(page));
+            if (page == 0 && Complete) return FirstPageText();
             using (var input = new FileStream(TextPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 8192))
             {
                 input.Position = checked(page * PageChars * 2);

@@ -47,6 +47,9 @@ namespace GmailMobile.Services
                 WriteLine("GmailMobile failure [" + area + "]: " +
                     error.GetType().FullName + ": " + error.Message +
                     " (HRESULT 0x" + error.HResult.ToString("X8") + ")");
+                // A refused connection has a known endpoint and HRESULT. Avoid
+                // synchronous file writes for each repeated async stack frame.
+                if (error is ImapConnectionException) return;
                 WriteLine(error.ToString());
                 for (Exception inner = error.InnerException; inner != null; inner = inner.InnerException)
                 {

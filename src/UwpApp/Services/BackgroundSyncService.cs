@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.ApplicationModel.Background;
@@ -32,7 +33,8 @@ namespace GmailMobile.Services
         Cancelled = 3,
         Failed = 4,
         /// <summary>The authoritative credential vault could not be read.</summary>
-        ReadFailed = 5
+        ReadFailed = 5,
+        Partial = 6
     }
 
     public sealed class BackgroundSyncStatus
@@ -303,14 +305,17 @@ namespace GmailMobile.Services
             try
             {
                 var run = await MailSyncService.RequestAsync(MailSyncTrigger.Background,
-                    MailSyncScope.AllAccounts, null, cancellation).ConfigureAwait(false);
+                    MailSyncScope.AllAccounts, null, cancellation, periodic ? "Timer" : "Recovery").ConfigureAwait(false);
                 // The shared sync may finish independently after this activation
                 // was canceled. Report the caller's own cancelled wait while
                 // leaving that shared operation and its coalesced followers alive.
                 bool cancelled = cancellation.IsCancellationRequested || run.IsCancelled;
+                bool complete = run.Scope == MailSyncScope.AllAccounts && run.Results.Count > 0 &&
+                    run.Results.All(r => r.IsSuccess) &&
+                    AuthService.SavedAccounts.All(a => run.ResultFor(a.Key)?.IsSuccess == true);
                 return PublishRun(new BackgroundSyncRun(
-                    cancelled ? BackgroundSyncRunStatus.Cancelled : BackgroundSyncRunStatus.Completed,
-                    run, null));
+                    cancelled ? BackgroundSyncRunStatus.Cancelled :
+                    complete ? BackgroundSyncRunStatus.Completed : BackgroundSyncRunStatus.Partial, run, null));
             }
             catch (OperationCanceledException)
             {
@@ -364,7 +369,8 @@ namespace GmailMobile.Services
                 }
                 var run = await RunCheckAsync(cancellation.Token, periodic).ConfigureAwait(false);
                 var account = AuthService.Current;
-                if (run.IsCompleted && account != null && run.Sync?.ResultFor(account.Key)?.IsSuccess == true)
+                if ((run.IsCompleted || run.Status == BackgroundSyncRunStatus.Partial) &&
+                    account != null && run.Sync?.ResultFor(account.Key)?.IsSuccess == true)
                     await InboxLiveService.RepairBackgroundConnectionAsync(TimeSpan.FromSeconds(8),
                         cancellation.Token).ConfigureAwait(false);
             }
@@ -429,15 +435,12 @@ namespace GmailMobile.Services
 
         private static BackgroundSyncRun RecordRun(BackgroundSyncRun run, bool periodic)
         {
-            if (run.IsCompleted && run.Sync != null)
-                foreach (var result in run.Sync.Results)
-                    if (result.IsSuccess)
-                    {
-                        var key = periodic ? LastTimerCheckKey : LastRecoveryCheckKey;
-                        try { ApplicationData.Current.LocalSettings.Values[key] = DateTime.UtcNow.Ticks; }
-                        catch (Exception) { }
-                        break;
-                    }
+            if (run.IsCompleted)
+            {
+                var key = periodic ? LastTimerCheckKey : LastRecoveryCheckKey;
+                try { ApplicationData.Current.LocalSettings.Values[key] = DateTime.UtcNow.Ticks; }
+                catch (Exception) { }
+            }
             lock (Sync) { _lastRun = run; }
             return run;
         }

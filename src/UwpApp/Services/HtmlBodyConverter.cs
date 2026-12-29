@@ -45,19 +45,61 @@ namespace GmailMobile.Services
         // Style state is a depth count, not a boolean, so nested tags keep the
         // outer style after the inner one closes.
         private int bold, italic, underline, mono, large;
+        private int face, fontPixels;
+        private struct FontScope
+        {
+            internal string Tag;
+            internal int Face, Pixels;
+        }
+        private readonly List<FontScope> fonts = new List<FontScope>();
+        private static readonly HashSet<string> FontContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "font", "span", "div", "p", "body", "a", "b", "i", "u", "strong", "em", "blockquote", "li", "td" };
         private string link;
         private int quoteDepth, listDepth, markerLevel = -1;
         private bool inPre, secondary, pendingSpace, lineHasSpans;
 
-        internal HtmlBodyConverter(BodyRecordWriter writer) : base(writer) { }
+        // A table or image benefits from the original layout. Text formatting,
+        // links, quoted replies and lists are already handled by the native view.
+        internal bool NeedsLayout { get; private set; }
+        private readonly bool inferred, readFonts;
+        private readonly string[] tails;
+
+        internal HtmlBodyConverter(BodyRecordWriter writer, bool inferred = false, int escapedLayers = 0, bool readFonts = true)
+            : base(writer)
+        {
+            this.inferred = inferred;
+            this.readFonts = readFonts && !inferred;
+            if (escapedLayers > 0) tails = new string[escapedLayers];
+        }
+
+        // Keep only an incomplete entity at each chunk edge. Never turn
+        // escaped/inferred markup into a navigable link or remote image.
+        private void WriteEscaped(string chunk, bool finish)
+        {
+            for (int i = 0; i < tails.Length; i++)
+            {
+                chunk = tails[i] + chunk;
+                tails[i] = null;
+                int amp = chunk.LastIndexOf('&');
+                if (!finish && amp >= 0 && chunk.Length - amp <= 32 && chunk.IndexOf(';', amp) < 0)
+                {
+                    tails[i] = chunk.Substring(amp);
+                    chunk = chunk.Substring(0, amp);
+                }
+                chunk = WebUtility.HtmlDecode(chunk);
+            }
+            foreach (char c in chunk) Step(c);
+        }
 
         internal override void Write(char[] chars, int count)
         {
-            for (int i = 0; i < count; i++) Step(chars[i]);
+            if (tails != null) WriteEscaped(new string(chars, 0, count), false);
+            else for (int i = 0; i < count; i++) Step(chars[i]);
         }
 
         internal override void Finish()
         {
+            if (tails != null) WriteEscaped("", true);
             if (pendingLessThan) { pendingLessThan = false; EmitText('<'); }
             ResetTag();
             inComment = inCdata = false;
@@ -112,8 +154,10 @@ namespace GmailMobile.Services
 
         private void StepTag(char c)
         {
+            if (tag.Length >= MaxTagChars && c != '>') discardingTag = true;
             if (quote != '\0')
             {
+                if (tag.Length >= MaxTagChars) discardingTag = true;
                 if (!discardingTag) tag.Append(c);
                 if (c == quote) quote = '\0';
                 return;
@@ -187,18 +231,32 @@ namespace GmailMobile.Services
                 if (isClosing && name.Equals(skipUntil, StringComparison.OrdinalIgnoreCase)) skipUntil = null;
                 return;
             }
-            ParseAttributes(text, nameEnd);
+            if (!isClosing && !inferred && (name.Equals("table", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("picture", StringComparison.OrdinalIgnoreCase)))
+                NeedsLayout = true;
+            if (!isClosing) ParseAttributes(text, nameEnd);
+            if (readFonts && FontContainers.Contains(name)) ChangeFont(name, isClosing);
             // Raw-text elements are never self-closing in HTML: <script/> and
             // <style/> still open a skipped region until their closing tag.
             if (!isClosing && SkipContent.Contains(name)) { skipUntil = name.ToLowerInvariant(); return; }
             if (name.Equals("br", StringComparison.OrdinalIgnoreCase)) { BreakLine(); return; }
             if (name.Equals("hr", StringComparison.OrdinalIgnoreCase)) { NewLine(); Writer.Rule(); return; }
-            if (name.Equals("img", StringComparison.OrdinalIgnoreCase)) { EmitImage(); return; }
+            if (name.Equals("img", StringComparison.OrdinalIgnoreCase))
+            {
+                // A tracking pixel should not select the browser for a text message.
+                if (!isClosing && !inferred && Attribute("hidden") == null &&
+                    !(TinyDimension(Attribute("width")) && TinyDimension(Attribute("height"))))
+                {
+                    NeedsLayout = true;
+                    EmitImage();
+                }
+                return;
+            }
             if (name.Equals("a", StringComparison.OrdinalIgnoreCase))
             {
                 FlushPendingSpace();
                 FlushSpan();
-                link = isClosing ? null : SafeLink(Attribute("href"));
+                link = isClosing || inferred ? null : SafeLink(Attribute("href"));
                 return;
             }
             if (name.Equals("td", StringComparison.OrdinalIgnoreCase) || name.Equals("th", StringComparison.OrdinalIgnoreCase))
@@ -280,6 +338,101 @@ namespace GmailMobile.Services
             }
         }
 
+        // Gmail uses both legacy font tags and inline CSS. Track even
+        // unstyled nested spans so their closing tag restores the right face.
+        private void ChangeFont(string name, bool closing)
+        {
+            if (closing)
+            {
+                for (int i = fonts.Count - 1; i >= 0; i--)
+                {
+                    var previous = fonts[i];
+                    if (!name.Equals(previous.Tag, StringComparison.OrdinalIgnoreCase)) continue;
+                    fonts.RemoveRange(i, fonts.Count - i);
+                    SetFont(previous.Face, previous.Pixels);
+                    break;
+                }
+                return;
+            }
+            if (fonts.Count >= 64) { NeedsLayout = true; return; }
+            bool legacy = name.Equals("font", StringComparison.OrdinalIgnoreCase);
+            string family = legacy ? Attribute("face") : null;
+            string size = legacy ? Attribute("size") : null;
+            string style = Attribute("style");
+            bool cssSize = false;
+            if (style != null && style.IndexOf("font", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                foreach (string declaration in WebUtility.HtmlDecode(style).Split(';'))
+                {
+                    int colon = declaration.IndexOf(':');
+                    if (colon < 1) continue;
+                    string property = declaration.Substring(0, colon).Trim().ToLowerInvariant();
+                    string value = declaration.Substring(colon + 1).Split('!')[0].Trim();
+                    if (property == "font-family") family = value;
+                    else if (property == "font-size") { size = value; cssSize = true; }
+                    else if (property == "font") NeedsLayout = true;
+                }
+            }
+            if (fonts.Count == 0 && family == null && size == null) return;
+            fonts.Add(new FontScope { Tag = name, Face = face, Pixels = fontPixels });
+            int nextFace = face, nextSize = fontPixels;
+            if (!string.IsNullOrWhiteSpace(family))
+            {
+                int id = MailFonts.Find(WebUtility.HtmlDecode(family));
+                if (id == 0) NeedsLayout = true;
+                else nextFace = id;
+            }
+            if (!string.IsNullOrWhiteSpace(size))
+            {
+                int pixels = FontSize(size.Trim().ToLowerInvariant(), cssSize);
+                if (pixels == 0) NeedsLayout = true;
+                else nextSize = pixels;
+            }
+            SetFont(nextFace, nextSize);
+        }
+
+        private void SetFont(int family, int pixels)
+        {
+            if (face == family && fontPixels == pixels) return;
+            FlushPendingSpace();
+            FlushSpan();
+            face = family;
+            fontPixels = pixels;
+        }
+
+        private static int FontSize(string size, bool css)
+        {
+            if (!css)
+            {
+                switch (size)
+                {
+                    case "1": return 11;
+                    case "2": return 13;
+                    case "3": return 15;
+                    case "4": return 18;
+                    case "5": return 24;
+                    case "6": return 32;
+                    case "7": return 48;
+                    default: return 0;
+                }
+            }
+            switch (size)
+            {
+                case "x-small": return 11;
+                case "small": return 13;
+                case "medium": return 15;
+                case "large": return 18;
+                case "x-large": return 24;
+                case "xx-large": return 32;
+            }
+            bool points = size.EndsWith("pt", StringComparison.Ordinal);
+            if (!points && !size.EndsWith("px", StringComparison.Ordinal)) return 0;
+            double number;
+            if (!double.TryParse(size.Substring(0, size.Length - 2), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out number) || !(number > 0)) return 0;
+            return (int)Math.Round(Math.Min(48, Math.Max(10, points ? number * 4 / 3 : number)));
+        }
+
         private bool ToggleStyle(string name, bool closing)
         {
             int flag;
@@ -358,6 +511,14 @@ namespace GmailMobile.Services
                 || lower.StartsWith("mailto:", StringComparison.Ordinal)) return trimmed;
             if (lower.StartsWith("www.", StringComparison.Ordinal)) return "https://" + trimmed;
             return null;
+        }
+
+        private static bool TinyDimension(string size)
+        {
+            if (string.IsNullOrEmpty(size)) return false;
+            size = size.Trim();
+            return size == "0" || size == "1" || size.Equals("1px", StringComparison.OrdinalIgnoreCase) ||
+                size.Equals("0px", StringComparison.OrdinalIgnoreCase);
         }
 
         private void EmitImage()
@@ -443,7 +604,7 @@ namespace GmailMobile.Services
             string text = span.ToString();
             span.Clear();
             Writer.Span(BodyRecordWriter.Flags(bold > 0, italic > 0, underline > 0, mono > 0, secondary, large > 0,
-                quoteDepth, markerLevel, link, alt, source, width, height), text);
+                quoteDepth, markerLevel, link, alt, source, width, height, face, fontPixels), text);
             lineHasSpans = true;
             markerLevel = -1;
         }

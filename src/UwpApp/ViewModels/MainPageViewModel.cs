@@ -34,6 +34,16 @@ namespace GmailMobile.ViewModels
             }
         }
 
+        internal MailboxSearch SearchLoaded(string query, bool unread)
+        {
+            if (_cacheAccount == null || !ReferenceEquals(_cacheAccount, AuthService.Current))
+                return new MailboxSearch(new Email[0], query, unread);
+            IEnumerable<Email> source = Emails;
+            if (ShowCategories)
+                source = source.Concat(Categories.Where(c => c != SelectedCategory).SelectMany(c => c.Emails));
+            return new MailboxSearch(source, query, unread);
+        }
+
         private void SetActiveEmails(ObservableCollection<Email> value)
         {
             if (ReferenceEquals(_emails, value)) return;
@@ -66,6 +76,16 @@ namespace GmailMobile.ViewModels
         }
 
         private string _lastError;
+        private bool _imapUnavailable;
+        private bool ShowingSavedMail => _imapUnavailable && _lastLoadedUtc.HasValue && Emails.Count > 0;
+        public string MailboxBanner => ShowingSavedMail ? null : LastError;
+
+        private void NotifyConnectionState()
+        {
+            OnPropertyChanged(nameof(MailboxBanner));
+            OnPropertyChanged(nameof(HeaderSubtitle));
+        }
+
         // Distinguishes an account-operation failure (add/sign-in/sign-out)
         // from an ordinary mailbox load failure. A mailbox reload must keep
         // the account error visible until a later successful refresh instead
@@ -77,8 +97,10 @@ namespace GmailMobile.ViewModels
             private set
             {
                 _accountError = false;
+                _imapUnavailable = false;
                 _lastError = value;
                 OnPropertyChanged();
+                NotifyConnectionState();
                 NotifyEmptyState();
             }
         }
@@ -89,8 +111,10 @@ namespace GmailMobile.ViewModels
         private void SetAccountError(string message)
         {
             _accountError = !string.IsNullOrEmpty(message);
+            _imapUnavailable = false;
             _lastError = message;
             OnPropertyChanged(nameof(LastError));
+            NotifyConnectionState();
             NotifyEmptyState();
         }
 
@@ -102,13 +126,17 @@ namespace GmailMobile.ViewModels
             {
                 _isLoading = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(IsMailboxLoading));
                 RefreshCommand.RaiseCanExecuteChanged();
                 LoadMoreCommand.RaiseCanExecuteChanged();
                 NotifyEmptyState();
             }
         }
 
-        public bool ShowEmptyState => !IsLoading && Emails.Count == 0;
+        // The other four tabs load in sequence after the visible page renders.
+        // Keep the selected page interactive during that speculative work.
+        public bool IsMailboxLoading => IsLoading && !_isPrefetchLoading;
+        public bool ShowEmptyState => !IsMailboxLoading && Emails.Count == 0;
 
         public string EmptyStateTitle
         {
@@ -201,7 +229,9 @@ namespace GmailMobile.ViewModels
             }
         }
 
-        public string HeaderSubtitle => HasNewMailNotice ? AppStrings.Current.NewMailNotice : AccountSubtitle;
+        public string HeaderSubtitle => ShowingSavedMail
+            ? string.Format(AppStrings.Current.Culture, AppStrings.Current.SavedMail, _lastLoadedUtc.Value.ToLocalTime())
+            : HasNewMailNotice ? AppStrings.Current.NewMailNotice : AccountSubtitle;
         public string AccountSubtitle => AuthService.Current?.Address ?? AppStrings.Current.SignInToGmail;
         public bool CanCompose => AuthService.IsAuthenticated;
         // Short fixed label for the single bottom Account button: a long
@@ -471,6 +501,7 @@ namespace GmailMobile.ViewModels
         {
             if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             _cacheAccount = AuthService.Current;
+            _imapUnavailable = false;
             HasNewMailNotice = false;
             ++_noticeVersion;
             _activeLoadGeneration = ++_generationCounter;
@@ -585,6 +616,10 @@ namespace GmailMobile.ViewModels
             _uidValidity = cached.UidValidity;
             _purgedIds = cached.PurgedIds ?? new string[0];
             _lastLoadedUtc = cached.Loaded;
+            // Disk can finish after a failed network request. Re-evaluate the
+            // overlay now so it cannot cover the newly restored rows.
+            NotifyConnectionState();
+            NotifyEmptyState();
             _revision = cached.Revision;
             _dirty = cached.Dirty || _dirtyMailboxes.Contains(MailboxKey);
         }
@@ -694,6 +729,8 @@ namespace GmailMobile.ViewModels
         private bool _prefetchStarted;
         private bool _prefetchCancelled;
         private bool _isPrefetchLoading;
+        private TaskCompletionSource<bool> _prefetchFinished;
+        private bool _restoringAccount;
         private bool _switchingMailbox;
 
         public MainPageViewModel()
@@ -715,13 +752,13 @@ namespace GmailMobile.ViewModels
             _emails = Categories[0].Emails;
 
             LoadMoreCommand = new RelayCommand(async () => await LoadMoreAsync(),
-                () => _isActive && !IsLoading && HasMore && AuthService.IsAuthenticated);
+                () => _isActive && !IsMailboxLoading && HasMore && AuthService.IsAuthenticated);
             foreach (var category in Categories) category.LoadMoreCommand = LoadMoreCommand;
             RefreshCommand = new RelayCommand(async () =>
             {
                 ResetScrollPositions();
                 await LoadEmailsAsync();
-            }, () => !IsLoading);
+            }, () => !IsMailboxLoading);
             AccountCommand = new RelayCommand(async () => await AccountActionAsync(),
                 () => !IsAccountOperationBusy);
             RefreshSavedAccounts();
@@ -780,6 +817,10 @@ namespace GmailMobile.ViewModels
         private void OnAuthChanged(object sender, AuthChangedEventArgs args) => RunOnUi(() =>
         {
             if (!_isActive) return;
+            // InitializeAsync raises AuthChanged synchronously on a cold launch.
+            // The load that restored this account will adopt it below. Cancelling
+            // that load here used to enqueue a second startup pass.
+            if (_restoringAccount && _cacheAccount == null && AuthService.Current != null) return;
             RefreshSavedAccounts();
             if (ReferenceEquals(_cacheAccount, AuthService.Current)) return;
             // Rejection/fallback and external account switches may arrive on an
@@ -1011,6 +1052,8 @@ namespace GmailMobile.ViewModels
             var queue = Categories.Where(category => !ReferenceEquals(category, initial)).ToArray();
             var cancellation = new CancellationTokenSource();
             _loadCancellation = cancellation;
+            var finished = new TaskCompletionSource<bool>();
+            _prefetchFinished = finished;
             _isPrefetchLoading = true;
             IsLoading = true;
             MailCategory current = null;
@@ -1057,7 +1100,9 @@ namespace GmailMobile.ViewModels
             finally
             {
                 _isPrefetchLoading = false;
-                FinishMailboxLoad(cancellation);
+                _prefetchFinished = null;
+                try { FinishMailboxLoad(cancellation); }
+                finally { finished.TrySetResult(true); }
             }
         }
 
@@ -1095,10 +1140,11 @@ namespace GmailMobile.ViewModels
                 _reloadWhenIdle = false;
                 _ = LoadMailboxAsync(false);
             }
-            else if (_queueAfterLoad && ShowCategories && SelectedCategory != null &&
+            else if (!_imapUnavailable && _queueAfterLoad && ShowCategories && SelectedCategory != null &&
                 AuthService.IsAuthenticated)
             {
                 _queueAfterLoad = false;
+                _prefetchStarted = true;
                 _prefetchCancelled = false;
                 _ = PrefetchCategoriesAsync(SelectedCategory, _cacheAccount);
             }
@@ -1164,9 +1210,11 @@ namespace GmailMobile.ViewModels
             // account switch, but this selected-mailbox marker stays pending
             // until the next refresh is actually queued.
             _pendingInboxDirty = true;
+            // Keep the category pass pending even when the reader owns the
+            // frame. Activate refreshes the selected page before draining it.
+            _queueAfterLoad |= prefetch;
             if (!_isActive) return;
 
-            _queueAfterLoad |= prefetch;
             if (IsLoading || _accountOperationBusy)
             {
                 _pendingInboxDirty = false;
@@ -1203,8 +1251,13 @@ namespace GmailMobile.ViewModels
         private void ApplyLanguage()
         {
             foreach (var folder in Folders) folder.RefreshLanguage();
-            foreach (var category in Categories) category.RefreshLanguage();
-            foreach (var email in Emails) email.RefreshLanguage();
+            foreach (var category in Categories)
+            {
+                category.RefreshLanguage();
+                foreach (var email in category.Emails) email.RefreshLanguage();
+            }
+            foreach (var email in _folderEmails) email.RefreshLanguage();
+            OnPropertyChanged(nameof(HeaderSubtitle));
 
             OnPropertyChanged(nameof(AccountButtonText));
             OnPropertyChanged(nameof(AccountSubtitle));
@@ -1215,11 +1268,24 @@ namespace GmailMobile.ViewModels
 
         private void OnEmailChanged(object sender, EmailChangeEventArgs args) => RunOnUi(() =>
         {
-            if (!_isActive || !ReferenceEquals(args.Account, _cacheAccount) ||
+            if (_isActive) ApplyMailboxChange(args);
+        });
+
+        // While a message is open, the cached list is detached from service
+        // events. The reader forwards confirmed mutations on the UI thread.
+        // Keep all affected tabs consistent without starting a hidden fetch.
+        internal void RecordReaderChange(EmailChangeEventArgs args)
+        {
+            if (!_isActive) ApplyMailboxChange(args);
+        }
+
+        private void ApplyMailboxChange(EmailChangeEventArgs args)
+        {
+            if (args?.Account == null || !ReferenceEquals(args.Account, _cacheAccount) ||
                 !ReferenceEquals(args.Account, AuthService.Current)) return;
             if (args.Kind == EmailChangeKind.Read) OnEmailRead(args);
             else OnEmailDeleted(args);
-        });
+        }
 
         private void OnEmailRead(EmailChangeEventArgs args)
         {
@@ -1592,11 +1658,29 @@ namespace GmailMobile.ViewModels
             return LoadMailboxAsync(false);
         }
 
-        public Task LoadMoreAsync()
+        public async Task LoadMoreAsync()
         {
             CheckCacheAccount();
-            return !IsLoading && HasMore && _isActive && AuthService.IsAuthenticated
-                ? LoadMailboxAsync(true) : Task.CompletedTask;
+            if (!_isActive || !HasMore || !AuthService.IsAuthenticated || IsMailboxLoading) return;
+
+            // Yield the IMAP slot to an explicit page request. A queued
+            // live refresh, account switch or navigation takes precedence.
+            if (_isPrefetchLoading)
+            {
+                var finished = _prefetchFinished;
+                if (finished == null) return;
+                var account = _cacheAccount;
+                var generation = _activeLoadGeneration;
+                string key = MailboxKey, cursor = _cursor;
+                _prefetchCancelled = true;
+                CancelLoad();
+                await finished.Task;
+                if (!_isActive || IsLoading || !HasMore || _accountOperationBusy ||
+                    !ReferenceEquals(account, AuthService.Current) || generation != _activeLoadGeneration ||
+                    key != MailboxKey || cursor != _cursor) return;
+                _queueAfterLoad = true;
+            }
+            await LoadMailboxAsync(true);
         }
 
         private const int MaxSelectedEmailRows = 100;
@@ -1741,6 +1825,23 @@ namespace GmailMobile.ViewModels
                 hadOlderPages = false;
             }
             else if (!string.IsNullOrEmpty(validity)) _folderValidity[folder] = validity;
+
+            // Keep unchanged rows and their realized containers on refresh.
+            // A full read may have recovered a preview beyond the IMAP prefix.
+            // Only reuse it for the same immutable folder/validity/UID.
+            if (!uidValidityChanged && oldRows.Length != 0)
+            {
+                var known = new Dictionary<string, Email>(StringComparer.Ordinal);
+                foreach (var row in oldRows) known[row.Id] = row;
+                for (int i = 0; i < serverRows.Length; i++)
+                {
+                    var incoming = serverRows[i];
+                    if (!known.TryGetValue(incoming.Id, out var existing)) continue;
+                    if (incoming.IsPartial && incoming.PreviewLine.Length == 0 && existing.PreviewLine.Length > 0)
+                        incoming.Body = incoming.Snippet = existing.PreviewLine;
+                    if (existing.SamePreview(incoming)) serverRows[i] = existing;
+                }
+            }
 
             // When the server says there are no older rows, its response is the
             // complete mailbox window and obsolete session rows can be removed.
@@ -1905,7 +2006,20 @@ namespace GmailMobile.ViewModels
             }
         }
 
-        private async Task LoadMailboxAsync(bool append)
+        internal TimeSpan MailboxRetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+        private async Task RetryMailboxAsync(long generation, string key)
+        {
+            // Leave cached mail usable and Refresh enabled during backoff.
+            // Any subsequent load, navigation or account change supersedes this attempt.
+            await Task.Delay(MailboxRetryDelay);
+            if (!_isActive || !_imapUnavailable || _activeLoadGeneration != generation ||
+                IsLoading || _accountOperationBusy || key != MailboxKey ||
+                !ReferenceEquals(_cacheAccount, AuthService.Current)) return;
+            await LoadMailboxAsync(false, retry: true);
+        }
+
+        private async Task LoadMailboxAsync(bool append, bool retry = false)
         {
             if (IsLoading)
             {
@@ -1928,7 +2042,12 @@ namespace GmailMobile.ViewModels
             MailAccount account = null;
             try
             {
-                if (!AuthService.IsAuthenticated) await AuthService.InitializeAsync();
+                if (!AuthService.IsAuthenticated)
+                {
+                    _restoringAccount = true;
+                    try { await AuthService.InitializeAsync(); }
+                    finally { _restoringAccount = false; }
+                }
                 CheckCacheAccount();
                 // Account synchronization invalidates older load generations. A
                 // load that initialized/restored this account belongs to the new
@@ -1960,6 +2079,7 @@ namespace GmailMobile.ViewModels
                     folder != SelectedFolder?.Id || category != CurrentCategoryId ||
                     !ReferenceEquals(account, AuthService.Current) ||
                     !ReferenceEquals(account, _cacheAccount)) return;
+                InboxLiveService.MailboxReachable(account);
                 if (append)
                 {
                     if (FolderValidityChanged(folder, result.UidValidity))
@@ -2009,7 +2129,16 @@ namespace GmailMobile.ViewModels
                     string key = KeyFor(folder, category);
                     _dirtyMailboxes.Add(key);
                     if (_cache.TryGetValue(key, out CachedMailbox cached)) cached.Dirty = true;
-                    LastError = ex.Message;
+                    if (ex is ImapConnectionException && !append && !_accountError)
+                    {
+                        _imapUnavailable = true;
+                        _lastError = ex.Message;
+                        OnPropertyChanged(nameof(LastError));
+                        NotifyConnectionState();
+                        NotifyEmptyState();
+                        if (!retry && _isActive) _ = RetryMailboxAsync(loadGeneration, key);
+                    }
+                    else if (!_accountError) LastError = ex.Message;
                 }
             }
             finally
